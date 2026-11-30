@@ -5,7 +5,16 @@
 #   board-ro notebook TOPIC make a Livebook notebook for TOPIC, print its path
 #   board-ro check          check the MCP and database logins of the board, print each
 #                           failure with its fix (exit 1)
+# BOARD_RESOURCES_BOARD=<board> gives the board, in place of the board of the folder.
 # Exit 2: no board, an unknown database or a wrong use.
+#
+# A line of the databases file: NAME PASS-ENTRY [JOB LABEL]. Line 1 of the pass entry is the
+# connection URL of a read-only role. JOB and LABEL name the Nomad job of the database and
+# the label of its port. When a connection to such a database fails, board-ro reads the
+# host and the port from Nomad, keeps them for the next queries and tries again. The board
+# file nomad gives the Nomad address and namespace (lines "addr URL" and "namespace NS"),
+# else NOMAD_ADDR and NOMAD_NAMESPACE. NOMAD_TOKEN goes in a header, only to the address of
+# NOMAD_ADDR. The fallback needs a postgres:// URL in the pass entry.
 set -euo pipefail
 here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 # shellcheck source=../lib.sh source-path=SCRIPTDIR
@@ -25,28 +34,160 @@ die() {
 PG_RO_OPTIONS='-c default_transaction_read_only=on -c statement_timeout=30s'
 
 board=""
+# need_board: the board of the current folder, or BOARD_RESOURCES_BOARD when it is set (a
+# board triage worker runs in the vault, which is in no board folder).
 need_board() {
+  if [ -n "${BOARD_RESOURCES_BOARD:-}" ]; then
+    board=$BOARD_RESOURCES_BOARD
+    case $board in */* | . | ..) die "BOARD_RESOURCES_BOARD is not a board name: $board" ;; esac
+    [ -d "$BOARD_RESOURCES_HOME/$board" ] || die "no board $board in $BOARD_RESOURCES_HOME"
+    return 0
+  fi
   board=$(board_of "$PWD") || die "no board holds $PWD (see $BOARD_RESOURCES_HOME/*/roots)"
 }
 
-# databases: print "name entry" for each database line of the board.
+# databases: print "name entry [job label]" for each database line of the board.
 databases() {
   local f
   f=$(board_file "$board" databases) || return 0
   grep -vE '^[[:space:]]*(#|$)' "$f" || true
 }
 
+# psql_ro URL SQL: run SQL on URL in a read-only transaction with a timeout, print CSV.
+psql_ro() {
+  PGCONNECT_TIMEOUT=${PGCONNECT_TIMEOUT:-10} PGOPTIONS=$PG_RO_OPTIONS \
+    psql -X --csv -v ON_ERROR_STOP=1 -d "$1" -c "$2"
+}
+
+# url_split URL: set u_head (scheme and user), u_addr (host and port) and u_tail (the
+# rest). Exit 1 when URL is not a postgres URL. Like libpq, the user part ends at the
+# first @ before a /.
+url_split() {
+  local rest pre
+  case $1 in postgres://* | postgresql://*) ;; *) return 1 ;; esac
+  u_head="${1%%://*}://"
+  rest=${1#*://}
+  pre=${rest%%[@/]*}
+  if [ "${rest:${#pre}:1}" = @ ]; then
+    u_head="$u_head$pre@"
+    rest=${rest:${#pre}+1}
+  fi
+  u_addr=${rest%%[/?]*}
+  u_tail=${rest:${#u_addr}}
+}
+
+# addr_file NAME: the file that keeps the address from Nomad of the database NAME.
+addr_file() {
+  printf '%s/board-ro/%s/%s.addr\n' "${XDG_STATE_HOME:-$HOME/.local/state}" "$board" "$1"
+}
+
+# nomad_conf KEY: the value of the line KEY of the board file nomad. Exit 1 with no value.
+nomad_conf() {
+  local f key value
+  f=$(board_file "$board" nomad) || return 1
+  while read -r key value _ || [ -n "$key" ]; do
+    if [ "$key" = "$1" ] && [ -n "$value" ]; then
+      printf '%s\n' "$value"
+      return 0
+    fi
+  done <"$f"
+  return 1
+}
+
+# uri TEXT: TEXT encoded for a URL.
+uri() {
+  jq -rn --arg s "$1" '$s | @uri'
+}
+
+# nomad_get PATH: GET PATH of the Nomad API of the board, print the JSON. The time limit of
+# each read is NOMAD_READ_TIMEOUT seconds (default 10).
+nomad_get() {
+  local base ns url secs=${NOMAD_READ_TIMEOUT:-10} env_addr=${NOMAD_ADDR:-}
+  base=$(nomad_conf addr) || base=${NOMAD_ADDR:-}
+  base=${base%/}
+  if [ -z "$base" ]; then
+    printf 'no address: add a line "addr URL" to %s/%s/nomad\n' "$BOARD_RESOURCES_HOME" "$board" >&2
+    return 1
+  fi
+  ns=$(nomad_conf namespace) || ns=${NOMAD_NAMESPACE:-default}
+  url="$base$1?namespace=$(uri "$ns")"
+  # The token goes on stdin, so no process list shows it. It goes only to the Nomad of
+  # NOMAD_ADDR, not to another address of a board file.
+  if [ -n "${NOMAD_TOKEN:-}" ] && [ "$base" = "${env_addr%/}" ]; then
+    printf 'X-Nomad-Token: %s\n' "$NOMAD_TOKEN" | curl -fsS -m "$secs" -H @- "$url"
+  else
+    curl -fsS -m "$secs" "$url" </dev/null
+  fi
+}
+
+# nomad_addr JOB LABEL: print HOST:PORT of the port LABEL of the newest running allocation
+# of the Nomad job JOB.
+nomad_addr() {
+  local job=$1 label=$2 json id
+  json=$(nomad_get "/v1/job/$(uri "$job")/allocations") || return 1
+  if ! id=$(jq -er 'map(select(.ClientStatus == "running")) | sort_by(.CreateIndex) | last | .ID' <<<"$json"); then
+    printf 'no running allocation of the job %s\n' "$job" >&2
+    return 1
+  fi
+  json=$(nomad_get "/v1/allocation/$(uri "$id")") || return 1
+  if ! jq -er --arg l "$label" 'first(.AllocatedResources.Shared.Ports[]? | select(.Label == $l)
+      | (if (.HostIP | contains(":")) then "[\(.HostIP)]" else .HostIP end) + ":\(.Value)")' <<<"$json"; then
+    printf 'the job %s has no port %s\n' "$job" "$label" >&2
+    return 1
+  fi
+}
+
+# db_query NAME URL JOB LABEL ERR SQL: run SQL on the database NAME at URL. A database of a
+# Nomad JOB uses the address kept from Nomad. When its connection fails (psql exit 2), get
+# the address of the port LABEL from Nomad. When it is a new address, keep it and run SQL
+# again. Write the stderr of psql to the file ERR, then each line of the Nomad read with
+# the prefix "board-ro: Nomad: ".
+db_query() {
+  local name=$1 url=$2 job=$3 label=$4 err=$5 sql=$6 kept addr file status=0 note=""
+  if [ -n "$job" ] && url_split "$url"; then
+    file=$(addr_file "$name")
+    if kept=$(head -n 1 "$file" 2>/dev/null) && [ -n "$kept" ]; then
+      url="$u_head$kept$u_tail"
+    fi
+  elif [ -n "$job" ]; then
+    note="board-ro: $name: the pass entry is not a postgres:// URL, so no Nomad fallback"
+    job=""
+  fi
+  psql_ro "$url" "$sql" 2>"$err" || status=$?
+  [ -z "$note" ] || printf '%s\n' "$note" >>"$err"
+  [ "$status" -eq 2 ] && [ -n "$job" ] || return "$status"
+  url_split "$url"
+  if ! addr=$(nomad_addr "$job" "$label" 2>"$err.nomad"); then
+    sed 's/^/board-ro: Nomad: /' "$err.nomad" >>"$err"
+    rm -f "$err.nomad"
+    return "$status"
+  fi
+  rm -f "$err.nomad"
+  [ "$addr" != "$u_addr" ] || return "$status"
+  mkdir -p "${file%/*}"
+  printf '%s\n' "$addr" >"$file"
+  status=0
+  psql_ro "$u_head$addr$u_tail" "$sql" 2>"$err" || status=$?
+  printf 'board-ro: %s moved to %s (from Nomad), the query ran again\n' "$name" "$addr" >>"$err"
+  return "$status"
+}
+
 cmd_sql() {
   [ $# -eq 2 ] || usage
-  local db=$1 query=$2 name entry found="" url
+  local db=$1 query=$2 name entry job label found="" url err status=0
   need_board
-  while read -r name entry _; do
+  while read -r name entry job label _; do
     if [ "$name" = "$db" ]; then found=$entry; break; fi
   done < <(databases)
   [ -n "$found" ] || die "no database $db in the board $board (run board-ro list)"
   url=$(pass show "$found" | head -n 1)
   [ -n "$url" ] || die "the pass entry of $db is empty"
-  PGOPTIONS=$PG_RO_OPTIONS psql -X --csv -v ON_ERROR_STOP=1 -d "$url" -c "$query"
+  err=$(mktemp "${TMPDIR:-/tmp}/board-ro.XXXXXX")
+  # shellcheck disable=SC2064 # Expand err now.
+  trap "rm -f '$err'" EXIT
+  db_query "$db" "$url" "$job" "$label" "$err" "$query" || status=$?
+  cat "$err" >&2
+  return "$status"
 }
 
 cmd_list() {
@@ -111,7 +252,9 @@ check_mcp() {
   [ -n "$names" ] || return 0
   printf '%s\n' "$names" | wc -l | tr -d ' ' >"$tmp/mcp.n"
   # In the scratch folder, the merged servers are project servers: approve them all.
-  list=$(cd "$dir" && export BOARD_RESOURCES_OFF=1 && with_timeout "$timeout" \
+  # MCP_KEEP_DIRECT=1: mcp-keep runs the real server, so a server that is down shows here.
+  # Else mcp-keep answers for it and claude mcp list always tells "Connected".
+  list=$(cd "$dir" && export BOARD_RESOURCES_OFF=1 MCP_KEEP_DIRECT=1 && with_timeout "$timeout" \
     claude --settings '{"enableAllProjectMcpServers":true}' mcp list 2>&1 </dev/null) || code=$?
   if [ "$code" -eq 124 ]; then
     printf 'mcp: the check did not end in %s s. Fix: run /mcp in this pane to see each server.\n' "$timeout"
@@ -141,8 +284,8 @@ check_mcp() {
 # check_dbs TMP: print a line for each database of the board whose login fails. Write the
 # number of databases to TMP/db.n.
 check_dbs() {
-  local tmp=$1 n=0 name entry url err
-  while read -r name entry _ <&3; do
+  local tmp=$1 n=0 name entry job label url err nomad
+  while read -r name entry job label _ <&3; do
     n=$((n + 1))
     # No pinentry: a locked gpg agent fails at once.
     if ! url=$(PASSWORD_STORE_GPG_OPTS='--pinentry-mode error' pass show "$entry" 2>"$tmp/db.err" </dev/null | head -n 1) \
@@ -152,10 +295,17 @@ check_dbs() {
       printf 'db %s: %s. Fix: run gpg-unlock, or add the pass entry %s.\n' "$name" "${err:-the pass entry is empty}" "$entry"
       continue
     fi
-    if ! PGCONNECT_TIMEOUT=5 PGOPTIONS=$PG_RO_OPTIONS \
-      psql -X --csv -v ON_ERROR_STOP=1 -d "$url" -c 'select 1' >/dev/null 2>"$tmp/db.err" </dev/null; then
+    if ! PGCONNECT_TIMEOUT=5 NOMAD_READ_TIMEOUT=5 \
+      db_query "$name" "$url" "$job" "$label" "$tmp/db.err" 'select 1' >/dev/null </dev/null; then
       err=$(grep -v '^[[:space:]]*$' "$tmp/db.err" | head -n 1) || true
       err=${err%.}
+      nomad=$(grep '^board-ro: Nomad: ' "$tmp/db.err" | head -n 1) || true
+      if [ -n "$nomad" ]; then
+        nomad=${nomad#board-ro: }
+        printf 'db %s: %s. %s. Fix: check the Nomad job %s and the board file nomad.\n' \
+          "$name" "${err:-psql failed}" "${nomad%.}" "$job"
+        continue
+      fi
       printf 'db %s: %s. Fix: renew the read-only login in the pass entry %s.\n' "$name" "${err:-psql failed}" "$entry"
     fi
   done 3< <(databases)

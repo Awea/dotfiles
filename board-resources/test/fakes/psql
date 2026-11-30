@@ -1,7 +1,17 @@
 #!/usr/bin/env bash
-# Fake psql: log the call and PGOPTIONS, print a CSV, or fail with FAKE_PSQL_FAIL=1.
+# Fake psql: log the call and PGOPTIONS, print a CSV, or fail with FAKE_PSQL_FAIL=1. A URL
+# whose host part starts with FAKE_PSQL_DOWN fails to connect (exit 2).
 printf 'psql %s\n' "$*" >>"$FAKE_LOG"
 printf 'PGOPTIONS=%s\n' "${PGOPTIONS:-}" >>"$FAKE_LOG"
+url=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = -d ]; then url=$2; break; fi
+  shift
+done
+if [ -n "${FAKE_PSQL_DOWN:-}" ] && [[ $url == *"@$FAKE_PSQL_DOWN"* ]]; then
+  printf 'psql: error: connection to server at "%s" failed: Connection refused\n' "$FAKE_PSQL_DOWN" >&2
+  exit 2
+fi
 if [ "${FAKE_PSQL_FAIL:-}" = 1 ]; then
   echo 'ERROR:  cannot execute DELETE in a read-only transaction' >&2
   exit 1

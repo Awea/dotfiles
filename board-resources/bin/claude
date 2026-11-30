@@ -20,7 +20,59 @@ if [ -z "$real" ]; then
   exit 127
 fi
 
-[ "${BOARD_RESOURCES_OFF:-}" != 1 ] || exec "$real" "$@"
+# envrc_dir: the folder whose .envrc the session needs, as dispatch.sh main_dir: the same
+# folder in the main checkout when PWD is in a linked git worktree (a new worktree has no
+# direnv allow), else PWD. Exit 1 when that folder has no .envrc.
+envrc_dir() {
+  local dir=$PWD top common
+  if top=$(git rev-parse --show-toplevel 2>/dev/null) &&
+    common=$(git rev-parse --git-common-dir 2>/dev/null) && common=$(cd -- "$common" && pwd -P) &&
+    [ "$(basename "$common")" = .git ] && [ -d "$(dirname "$common")${PWD#"$top"}" ]; then
+    dir="$(dirname "$common")${PWD#"$top"}"
+  fi
+  [ -f "$dir/.envrc" ] || return 1
+  printf '%s\n' "$dir"
+}
+
+# run_real ARGS...: run the real claude with ARGS. A claude that Rex resumes after a server
+# restart starts with the env of a new terminal, with no direnv env (the MCP tokens of a nix
+# devshell): when no direnv env is loaded (DIRENV_DIR empty) and the folder has an .envrc,
+# run it through direnv exec. direnv exec execs: Rex still sees claude under the shell.
+# direnv exec refuses a blocked .envrc and does not run the command: only an allowed one
+# (direnv status: "Found RC allowed true" in direnv 2.25, "... 0" in newer ones).
+run_real() {
+  local dir allowed
+  if [ -z "${DIRENV_DIR:-}" ] && command -v direnv >/dev/null 2>&1 && dir=$(envrc_dir); then
+    allowed=$(cd -- "$dir" && direnv status 2>/dev/null | awk '/^Found RC allowed/ { print $NF }')
+    if [ "$allowed" = true ] || [ "$allowed" = 0 ]; then
+      exec direnv exec "$dir" "$real" "$@"
+    fi
+  fi
+  exec "$real" "$@"
+}
+
+# resources_off ARGS...: exit 0 when a --settings value of ARGS is JSON with
+# env.BOARD_RESOURCES_OFF "1". The board orchestrator gives its workers their board flags
+# itself; a worker that Rex resumes has that value only in its --settings env, which only
+# claude reads (a read worker has only the forge servers of its board).
+resources_off() {
+  local a next=""
+  for a in "$@"; do
+    if [ -n "$next" ]; then
+      next=""
+    else
+      case $a in
+        --settings) next=1; continue ;;
+        --settings=*) a=${a#--settings=} ;;
+        *) continue ;;
+      esac
+    fi
+    jq -e '.env.BOARD_RESOURCES_OFF == "1"' <<<"$a" >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
+[ "${BOARD_RESOURCES_OFF:-}" != 1 ] || run_real "$@"
 # A subcommand or an info flag takes no session flags.
 case ${1:-} in
   agents | attach | auth | auto-mode | doctor | gateway | import | install | logs | mcp | \
@@ -31,15 +83,21 @@ esac
 
 # shellcheck source=../lib.sh source-path=SCRIPTDIR
 source "$self_dir/../lib.sh"
-board=$(board_of "$PWD") || exec "$real" "$@"
+board=$(board_of "$PWD") || run_real "$@"
+! resources_off "$@" || run_real "$@"
 extra=()
-# --mcp-config FILE takes the next arguments as files too: one --mcp-config=FILE argument.
-if f=$(board_file "$board" mcp.json); then extra+=("--mcp-config=$f"); fi
-has_settings=""
+has_settings="" mcp=""
+f=$(board_file "$board" mcp.json) && mcp=$f
 for a in "$@"; do
-  case $a in --settings | --settings=*) has_settings=1 ;; esac
+  case $a in
+    --settings | --settings=*) has_settings=1 ;;
+    # A claude that Rex resumes has the board MCP file in its args already.
+    "$mcp" | "--mcp-config=$mcp") [ -z "$mcp" ] || mcp="" ;;
+  esac
 done
+# --mcp-config FILE takes the next arguments as files too: one --mcp-config=FILE argument.
+[ -z "$mcp" ] || extra+=("--mcp-config=$mcp")
 if [ -z "$has_settings" ] && f=$(board_file "$board" settings.json); then
   extra+=(--settings "$f")
 fi
-exec "$real" ${extra[@]+"${extra[@]}"} "$@"
+run_real ${extra[@]+"${extra[@]}"} "$@"

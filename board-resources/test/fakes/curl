@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Fake curl for the Nomad API: log the call and a header read from stdin (-H @-). Answer
+# the allocations of a job and an allocation whose port "pg" is at FAKE_NOMAD_AT
+# (default 10.0.0.2:6000). Fail with FAKE_NOMAD_FAIL=1.
+printf 'curl %s\n' "$*" >>"$FAKE_LOG"
+case " $* " in *" @- "*) printf 'header %s\n' "$(cat)" >>"$FAKE_LOG" ;; esac
+if [ "${FAKE_NOMAD_FAIL:-}" = 1 ]; then
+  echo 'curl: (7) Failed to connect to nomad.test port 443' >&2
+  exit 7
+fi
+at=${FAKE_NOMAD_AT:-10.0.0.2:6000}
+url=${*: -1}
+case $url in
+  */v1/job/*/allocations\?*)
+    printf '[{"ID":"a2","ClientStatus":"running","CreateIndex":5},{"ID":"a0","ClientStatus":"complete","CreateIndex":9},{"ID":"a1","ClientStatus":"running","CreateIndex":3}]\n' ;;
+  */v1/allocation/a2\?*)
+    printf '{"AllocatedResources":{"Shared":{"Ports":[{"HostIP":"10.9.9.9","Label":"metrics","Value":1},{"HostIP":"%s","Label":"pg","Value":%s}]}}}\n' "${at%:*}" "${at##*:}" ;;
+  *)
+    echo 'curl: (22) The requested URL returned error: 404' >&2
+    exit 22 ;;
+esac

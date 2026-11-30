@@ -54,6 +54,29 @@ setup() {
   [[ "$output" == *"no board"* ]]
 }
 
+@test "BOARD_RESOURCES_BOARD gives the board outside its roots" {
+  cd "$HOME"
+  BOARD_RESOURCES_BOARD=alpha run board-ro list
+  [ "$status" -eq 0 ]
+  [[ "$output" == "board: alpha"* ]]
+}
+
+@test "BOARD_RESOURCES_BOARD wins over the board of the folder" {
+  cd "$HOME/ws/beta"
+  BOARD_RESOURCES_BOARD=alpha run board-ro list
+  [[ "$output" == "board: alpha"* ]]
+}
+
+@test "an unknown BOARD_RESOURCES_BOARD or one with a slash exits 2" {
+  cd "$HOME/ws/alpha"
+  BOARD_RESOURCES_BOARD=gamma run board-ro list
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"no board gamma"* ]]
+  BOARD_RESOURCES_BOARD=../config/alpha run board-ro list
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"not a board name"* ]]
+}
+
 @test "sql with a missing query exits 2" {
   cd "$HOME/ws/alpha"
   run board-ro sql db1
@@ -76,6 +99,17 @@ setup() {
   [[ "$output" == *"databases: db1"* ]]
   [[ "$output" == *"notebooks: $HOME/ws/alpha/notebooks"* ]]
   [[ "$output" != *"db-readonly"* ]]
+}
+
+@test "list in a git worktree outside the roots shows the board of its main repo" {
+  git init -q "$HOME/ws/alpha/repo"
+  git -C "$HOME/ws/alpha/repo" -c user.name=t -c user.email=t@t.test -c commit.gpgsign=false \
+    commit -q --allow-empty -m first
+  git -C "$HOME/ws/alpha/repo" worktree add -q -b wt "$HOME/worktrees/repo/wt"
+  cd "$HOME/worktrees/repo/wt"
+  run board-ro list
+  [ "$status" -eq 0 ]
+  [[ "$output" == "board: alpha"* ]]
 }
 
 @test "list in a board with no database says none" {
@@ -171,6 +205,15 @@ HTTP_A='{"aiven":{"type":"http","url":"https://a.test/mcp"}}'
   ! grep -q -- '--mcp-config' "$FAKE_LOG"
 }
 
+@test "check starts the servers with no mcp-keep in front" {
+  cd "$HOME/ws/alpha/db1"
+  board_mcp '{"forgejo":{"command":"mcp-keep","args":["--","f"]}}'
+  mcp_list 'forgejo: mcp-keep -- f - ✔ Connected'
+  run board-ro check
+  [ "$status" -eq 0 ]
+  grep -qx 'env MCP_KEEP_DIRECT=1' "$FAKE_LOG"
+}
+
 @test "check ignores the servers of other scopes" {
   cd "$HOME/ws/alpha/db1"
   board_mcp "$HTTP_A"
@@ -261,4 +304,222 @@ HTTP_A='{"aiven":{"type":"http","url":"https://a.test/mcp"}}'
   cd "$HOME"
   run board-ro check
   [ "$status" -eq 2 ]
+}
+
+# A database of a Nomad job: its host port changes when Nomad moves the job.
+nomad_db() {
+  printf 'db1 alpha/db-readonly/db1 db1-job pg\n' >"$BOARD_RESOURCES_HOME/alpha/databases"
+  printf '# Nomad of the databases\naddr https://nomad.test/\nnamespace ns1\n' >"$BOARD_RESOURCES_HOME/alpha/nomad"
+}
+
+@test "sql gets the new address from Nomad when the connection fails, and runs the query again" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'a,b\n1,2'* ]]
+  [[ "$output" == *"db1 moved to 10.0.0.2:6000"* ]]
+  [[ "$output" != *"Connection refused"* ]]
+  grep -qx 'curl .* https://nomad.test/v1/job/db1-job/allocations?namespace=ns1' "$FAKE_LOG"
+  grep -qx 'curl .* https://nomad.test/v1/allocation/a2?namespace=ns1' "$FAKE_LOG"
+  grep -q -- '-d postgres://ro:secret@10.0.0.2:6000/x -c select 1' "$FAKE_LOG"
+}
+
+@test "sql does not ask Nomad when the connection works" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  run board-ro sql db1 "select 1"
+  [ "$status" -eq 0 ]
+  ! grep -q '^curl' "$FAKE_LOG"
+}
+
+@test "sql does not ask Nomad for a database line with no job" {
+  printf 'addr https://nomad.test\n' >"$BOARD_RESOURCES_HOME/alpha/nomad"
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"Connection refused"* ]]
+  ! grep -q '^curl' "$FAKE_LOG"
+}
+
+@test "sql does not ask Nomad for an error that is not a connection error" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_FAIL=1 run board-ro sql db1 "delete from x"
+  [ "$status" -eq 1 ]
+  ! grep -q '^curl' "$FAKE_LOG"
+}
+
+@test "sql keeps the address from Nomad for the next query" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
+  [ "$status" -eq 0 ]
+  : >"$FAKE_LOG"
+  FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 2"
+  [ "$status" -eq 0 ]
+  [ "$output" = $'a,b\n1,2' ]
+  ! grep -q '^curl' "$FAKE_LOG"
+  [ "$(grep -c '^psql' "$FAKE_LOG")" -eq 1 ]
+  grep -q -- '-d postgres://ro:secret@10.0.0.2:6000/x -c select 2' "$FAKE_LOG"
+  [ "$(cat "$HOME/.local/state/board-ro/alpha/db1.addr")" = 10.0.0.2:6000 ]
+}
+
+@test "sql keeps the psql error when Nomad gives the same address" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
+  : >"$FAKE_LOG"
+  FAKE_PSQL_DOWN=10.0.0.2 run board-ro sql db1 "select 1"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"Connection refused"* ]]
+  grep -q '^curl' "$FAKE_LOG"
+  [ "$(grep -c '^psql' "$FAKE_LOG")" -eq 1 ]
+}
+
+@test "sql keeps the psql error and tells the Nomad error when Nomad fails" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test FAKE_NOMAD_FAIL=1 run board-ro sql db1 "select 1"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"Connection refused"* ]]
+  [[ "$output" == *"Failed to connect to nomad.test"* ]]
+  [[ "$output" != *"postgres://"* ]]
+  [ ! -e "$HOME/.local/state/board-ro/alpha/db1.addr" ]
+}
+
+@test "sql tells a job with no port of that label" {
+  nomad_db
+  printf 'db1 alpha/db-readonly/db1 db1-job nope\n' >"$BOARD_RESOURCES_HOME/alpha/databases"
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"no port nope"* ]]
+}
+
+@test "sql reads the Nomad address and namespace from the env when the board has no nomad file" {
+  nomad_db
+  rm "$BOARD_RESOURCES_HOME/alpha/nomad"
+  cd "$HOME/ws/alpha"
+  NOMAD_ADDR=https://env.test NOMAD_NAMESPACE=ns2 FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
+  [ "$status" -eq 0 ]
+  grep -qx 'curl .* https://env.test/v1/job/db1-job/allocations?namespace=ns2' "$FAKE_LOG"
+}
+
+@test "sql tells how to give the Nomad address when it has none" {
+  nomad_db
+  rm "$BOARD_RESOURCES_HOME/alpha/nomad"
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"board-ro: Nomad: no address"* ]]
+  ! grep -q '^curl' "$FAKE_LOG"
+}
+
+@test "sql sends NOMAD_TOKEN in a header, not in the arguments" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  NOMAD_ADDR=https://nomad.test NOMAD_TOKEN=tok123 FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
+  [ "$status" -eq 0 ]
+  grep -qx 'header X-Nomad-Token: tok123' "$FAKE_LOG"
+  ! grep -q '^curl .*tok123' "$FAKE_LOG"
+}
+
+@test "sql puts the Nomad address in place of the host and port only" {
+  nomad_db
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'echo "postgresql://ro:s%40c@old.test:5432/x?sslmode=disable"' >"$BATS_TEST_TMPDIR/pass"
+  chmod +x "$BATS_TEST_TMPDIR/pass"
+  cd "$HOME/ws/alpha"
+  PATH="$BATS_TEST_TMPDIR:$PATH" FAKE_PSQL_DOWN=old.test run board-ro sql db1 "select 1"
+  [ "$status" -eq 0 ]
+  grep -q -- '-d postgresql://ro:s%40c@10.0.0.2:6000/x?sslmode=disable -c' "$FAKE_LOG"
+}
+
+@test "check gets the new address from Nomad when the connection fails" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test run board-ro check
+  [ "$status" -eq 0 ]
+  [ "$output" = "board-ro check: all logins work (0 MCP servers, 1 databases)" ]
+  [ "$(cat "$HOME/.local/state/board-ro/alpha/db1.addr")" = 10.0.0.2:6000 ]
+}
+
+@test "check reports the connection error when Nomad fails" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test FAKE_NOMAD_FAIL=1 run board-ro check
+  [ "$status" -eq 1 ]
+  [[ "$output" == "db db1: psql: error: connection to server"* ]]
+}
+
+@test "sql reads a nomad file with no newline at the end" {
+  nomad_db
+  printf 'addr https://nomad.test' >"$BOARD_RESOURCES_HOME/alpha/nomad"
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
+  [ "$status" -eq 0 ]
+  grep -qx 'curl .* https://nomad.test/v1/job/db1-job/allocations?namespace=default' "$FAKE_LOG"
+}
+
+@test "sql gets a newer address from Nomad when the kept address fails" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
+  : >"$FAKE_LOG"
+  FAKE_PSQL_DOWN=10.0.0.2 FAKE_NOMAD_AT=10.0.0.3:7000 run board-ro sql db1 "select 1"
+  [ "$status" -eq 0 ]
+  grep -q -- '-d postgres://ro:secret@10.0.0.3:7000/x -c' "$FAKE_LOG"
+  [ "$(cat "$HOME/.local/state/board-ro/alpha/db1.addr")" = 10.0.0.3:7000 ]
+}
+
+@test "sql sends NOMAD_TOKEN only to the address of NOMAD_ADDR" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  NOMAD_ADDR=https://other.test NOMAD_TOKEN=tok123 FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
+  [ "$status" -eq 0 ]
+  ! grep -q 'tok123' "$FAKE_LOG"
+}
+
+@test "sql gives a time limit to the Nomad read" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
+  grep -qx 'curl .*-m 10 .*' "$FAKE_LOG"
+}
+
+@test "sql tells that a pass entry with no postgres URL has no Nomad fallback" {
+  nomad_db
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "host=db.test dbname=x"' >"$BATS_TEST_TMPDIR/pass"
+  chmod +x "$BATS_TEST_TMPDIR/pass"
+  cd "$HOME/ws/alpha"
+  PATH="$BATS_TEST_TMPDIR:$PATH" FAKE_PSQL_FAIL=1 run board-ro sql db1 "select 1"
+  [[ "$output" == *"not a postgres:// URL"* ]]
+}
+
+@test "check gives the Nomad cause and fix when Nomad gives no new address" {
+  nomad_db
+  printf 'db1 alpha/db-readonly/db1 db1-job nope\n' >"$BOARD_RESOURCES_HOME/alpha/databases"
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test run board-ro check
+  [ "$status" -eq 1 ]
+  [[ "$output" == "db db1: psql: error: connection to server"* ]]
+  [[ "$output" == *"Nomad: the job db1-job has no port nope"* ]]
+  [[ "$output" == *"Fix: check the Nomad job db1-job and the board file nomad"* ]]
+  [[ "$output" != *"renew the read-only login"* ]]
+}
+
+@test "check gives the Nomad read a shorter time limit" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  FAKE_PSQL_DOWN=db.test run board-ro check
+  grep -qx 'curl .*-m 5 .*' "$FAKE_LOG"
+}
+
+@test "sql with NOMAD_TOKEN and no NOMAD_ADDR reads the board Nomad with no token" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  NOMAD_TOKEN=tok123 FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
+  [ "$status" -eq 0 ]
+  ! grep -q 'tok123' "$FAKE_LOG"
 }

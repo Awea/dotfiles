@@ -113,6 +113,54 @@ setup() {
   [ "$output" = beta ]
 }
 
+# git_repo DIR: make a git repo with one commit in DIR.
+git_repo() {
+  git init -q "$1"
+  git -C "$1" -c user.name=t -c user.email=t@t.test -c commit.gpgsign=false \
+    commit -q --allow-empty -m first
+}
+
+@test "a git worktree outside the roots maps to the board of its main repo" {
+  git_repo "$HOME/ws/alpha/repo"
+  git -C "$HOME/ws/alpha/repo" worktree add -q -b wt "$HOME/worktrees/alpha/repo/wt"
+  mkdir -p "$HOME/worktrees/alpha/repo/wt/src"
+  run board_of "$HOME/worktrees/alpha/repo/wt/src"
+  [ "$status" -eq 0 ]
+  [ "$output" = alpha ]
+}
+
+@test "board_of runs no git when a root holds the folder" {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  # shellcheck disable=SC2016 # The fake expands FAKE_LOG when it runs.
+  printf '#!/bin/sh\necho git >>"$FAKE_LOG"\nexit 1\n' >"$BATS_TEST_TMPDIR/bin/git"
+  chmod +x "$BATS_TEST_TMPDIR/bin/git"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" run board_of "$HOME/ws/alpha/db1"
+  [ "$output" = alpha ]
+  ! grep -q git "$FAKE_LOG" || false
+}
+
+@test "a root that holds a git worktree wins over its main repo" {
+  git_repo "$HOME/ws/alpha/repo"
+  git -C "$HOME/ws/alpha/repo" worktree add -q -b wt "$HOME/ws/beta-wt"
+  run board_of "$HOME/ws/beta-wt"
+  [ "$output" = beta ]
+}
+
+@test "a git repo outside the roots maps to no board" {
+  git_repo "$HOME/other"
+  run board_of "$HOME/other"
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+}
+
+@test "a bare repo under a root gives its worktrees the board" {
+  git_repo "$HOME/src"
+  git clone -q --bare "$HOME/src" "$HOME/ws/alpha/bare.git"
+  git -C "$HOME/ws/alpha/bare.git" worktree add -q -b wt "$HOME/worktrees/bare-wt"
+  run board_of "$HOME/worktrees/bare-wt"
+  [ "$output" = alpha ]
+}
+
 # home_of ENV...: the BOARD_RESOURCES_HOME that lib.sh picks with only ENV set.
 home_of() {
   env -u BOARD_RESOURCES_HOME -u OBSIDIAN_VAULT_PATH "$@" \
@@ -125,12 +173,20 @@ home_of() {
   [ "$output" = "$BATS_TEST_TMPDIR/vault/_board-resources" ]
 }
 
-@test "with no OBSIDIAN_VAULT_PATH the config is in the vault of the Claude settings" {
+@test "with no OBSIDIAN_VAULT_PATH the config is in the vault folder of this OS" {
+  if [ "$(uname)" = Darwin ]; then v="$HOME/.syncthing/second-brain"; else v="$HOME/Dropbox/documents/second-brain"; fi
+  mkdir -p "$v"
+  run home_of HOME="$HOME"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$v/_board-resources" ]
+}
+
+@test "with no OBSIDIAN_VAULT_PATH the env of the Claude settings is not read" {
   mkdir -p "$HOME/.claude"
   printf '{"env":{"OBSIDIAN_VAULT_PATH":"%s"}}\n' "$BATS_TEST_TMPDIR/vault2" >"$HOME/.claude/settings.json"
   run home_of HOME="$HOME"
   [ "$status" -eq 0 ]
-  [ "$output" = "$BATS_TEST_TMPDIR/vault2/_board-resources" ]
+  [ "$output" = "$HOME/.config/board-resources" ]
 }
 
 @test "with no vault the config is in ~/.config/board-resources" {

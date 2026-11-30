@@ -1,16 +1,21 @@
 # shellcheck shell=bash
 # Board resources: map a folder to its board, and find the files of a board.
-# Config: $BOARD_RESOURCES_HOME/<board>/{roots,databases,notebooks,mcp.json,settings.json}.
+# Config: $BOARD_RESOURCES_HOME/<board>/{roots,databases,nomad,notebooks,mcp.json,settings.json},
+# and settings.read.json: the read rules of a triage or read worker (board-orchestrator).
 # The config names private projects, so it stays out of the dotfiles. It is in the vault,
 # which syncs it to each machine: $OBSIDIAN_VAULT_PATH/_board-resources. With no
-# OBSIDIAN_VAULT_PATH, the vault path comes from the env of the Claude settings. With no
-# vault, the config is in ~/.config/board-resources.
+# OBSIDIAN_VAULT_PATH (a Claude or a key that Rex started), the vault is the vault folder
+# of this OS from claude/vault-path.sh, when it exists. With no vault, the config is in
+# ~/.config/board-resources.
 
 # default_home: the config folder when BOARD_RESOURCES_HOME is not set.
 default_home() {
-  local vault=${OBSIDIAN_VAULT_PATH:-}
-  if [ -z "$vault" ] && [ -f "$HOME/.claude/settings.json" ]; then
-    vault=$(jq -r '.env.OBSIDIAN_VAULT_PATH // empty' "$HOME/.claude/settings.json" 2>/dev/null) || vault=""
+  local vault=${OBSIDIAN_VAULT_PATH:-} dir
+  if [ -z "$vault" ]; then
+    dir=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    # shellcheck source=../claude/vault-path.sh source-path=SCRIPTDIR
+    vault=$(. "$dir/../claude/vault-path.sh" && printf '%s' "$OBSIDIAN_VAULT_PATH")
+    [ -d "$vault" ] || vault=""
   fi
   if [ -n "$vault" ]; then
     printf '%s\n' "$vault/_board-resources"
@@ -36,12 +41,26 @@ real_dir() {
   (cd -- "$1" 2>/dev/null && pwd -P)
 }
 
-# board_of DIR: print the board whose root holds DIR (the longest root wins). Exit 1 when
-# no board holds DIR. The claude wrapper runs it at each start: it resolves each root line
-# once (a glob root: only its parent folder), not each folder that the glob matches.
+# board_of DIR: print the board of DIR. Exit 1 when no board holds DIR. A root that holds
+# DIR wins. Else, in a git worktree outside the roots, the board of its main repo: the
+# folder of the git common dir (its parent for a .git folder). The claude wrapper runs
+# it at each start: it runs git only when no root holds DIR.
 board_of() {
-  local dir roots board line root parent pattern real rest part match best="" best_len=0
+  local dir common
   dir=$(real_dir "$1") || return 1
+  board_of_real "$dir" && return 0
+  common=$(cd -- "$dir" && git rev-parse --git-common-dir 2>/dev/null) || return 1
+  common=$(cd -- "$dir" && real_dir "$common") || return 1
+  [ "${common##*/}" != .git ] || common=${common%/.git}
+  [ "$common" != "$dir" ] || return 1
+  board_of_real "$common"
+}
+
+# board_of_real DIR: print the board whose root holds the real path DIR (the longest root
+# wins). Exit 1 when no root holds DIR. It resolves each root line once (a glob root: only
+# its parent folder), not each folder that the glob matches.
+board_of_real() {
+  local dir=$1 roots board line root parent pattern real rest part match best="" best_len=0
   for roots in "$BOARD_RESOURCES_HOME"/*/roots; do
     [ -f "$roots" ] || continue
     board=${roots%/roots}
