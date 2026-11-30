@@ -6,8 +6,26 @@ set -o pipefail
 
 [[ "$(uname)" == Linux ]] || { echo "Skip: Linux only"; exit 0; }
 
-# VirtualBox
-# https://www.virtualbox.org/
-# Vagrant
-# https://www.vagrantup.com/
-sudo apt install -y virtualbox vagrant
+# Pop!_OS gives its own name in VERSION_CODENAME: use the Ubuntu name.
+codename=$(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+arch=$(dpkg --print-architecture)
+# Download each key to a file first: a failed curl must not empty a keyring in use.
+key=$(mktemp)
+trap 'rm -f "$key"' EXIT
+
+# VirtualBox 7.2 from the Oracle repo. The Ubuntu package is older.
+# https://www.virtualbox.org/wiki/Linux_Downloads
+curl -fsSL -o "$key" https://www.virtualbox.org/download/oracle_vbox_2016.asc
+sudo gpg --dearmor --yes -o /usr/share/keyrings/oracle-virtualbox-2016.gpg "$key"
+echo "deb [arch=$arch signed-by=/usr/share/keyrings/oracle-virtualbox-2016.gpg] https://download.virtualbox.org/virtualbox/debian $codename contrib" \
+  | sudo tee /etc/apt/sources.list.d/vbox.list > /dev/null
+
+# Vagrant from the HashiCorp repo. Ubuntu has 2.2.19, with no VirtualBox 7.2 support.
+# https://developer.hashicorp.com/vagrant/install
+curl -fsSL -o "$key" https://apt.releases.hashicorp.com/gpg
+sudo gpg --dearmor --yes -o /usr/share/keyrings/hashicorp-archive-keyring.gpg "$key"
+echo "deb [arch=$arch signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $codename main" \
+  | sudo tee /etc/apt/sources.list.d/hashicorp.list > /dev/null
+
+sudo apt update
+sudo apt install -y virtualbox-7.2 vagrant
