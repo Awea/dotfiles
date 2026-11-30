@@ -14,8 +14,8 @@
 # "exit_code", "cwd", "argv", "port"}. Exit codes: those of rex-resource.
 # An ended job closes when no live Renux block uses it: rex-resource does it at each call.
 # A job whose command runs never stops (rex-resource --keep-running).
-# --sweep only closes those jobs, and prints the name of each closed job. The board
-# watcher runs it every 10 minutes.
+# --sweep only closes those jobs, and prints the name of each closed job. A user timer
+# (config/nix/home.nix) runs it every 10 minutes.
 # --done NAME: run it after you read the end of the job. It closes the job at once when it
 # ended and no other live block uses it, and prints NAME. A job that runs stays, and the
 # first sweep after its end closes it.

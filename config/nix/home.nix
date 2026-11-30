@@ -20,6 +20,18 @@ in
   # (about 30 s), and an MCP server start goes past the 30 s Claude Code limit.
   nix.registry.nixpkgs.flake = inputs.nixpkgs;
 
+  # Remove the unused store paths every week, whatever the free space is. For
+  # example, a flake evaluation copies each worktree to the store, and these
+  # copies stay after the worktree goes. A systemd user timer (Linux) or a
+  # launchd agent (macOS) runs it. The old generations stay: prune-disk removes
+  # them when / is low. No options: the launchd agent gives nix.gc.options as
+  # one argument, so "--delete-older-than 14d" fails there.
+  nix.gc = {
+    automatic = true;
+    dates = "weekly";
+    randomizedDelaySec = "1h";
+  };
+
   # Packages installed here land on $PATH everywhere (via ~/.nix-profile/bin).
   home.packages = with pkgs; [
     ripgrep
@@ -104,6 +116,48 @@ in
       };
       Install.WantedBy = [ "timers.target" ];
     };
+
+    # Every 10 minutes, for a worker that went away with no `dispatch.sh close`:
+    # rex-job --sweep closes the ended jobs that no live Renux block uses, and
+    # dispatch.sh sweep stops the dev servers of a worktree with no worker and tells the
+    # orchestrator when the swap or the RAM is low. A sweep costs about 0.6 s of CPU, so
+    # not more often. The "-" lets the second command run when the first fails.
+    services.rex-job-sweep = {
+      Unit.Description = "Sweep the ended rex-job tabs and the worktrees with no worker";
+      Service = {
+        Type = "oneshot";
+        ExecStart = [
+          "-%h/.bin/rex-job --sweep"
+          "%h/.claude/skills/board-orchestrator/dispatch.sh sweep"
+        ];
+        Nice = 19;
+      };
+    };
+
+    timers.rex-job-sweep = {
+      Unit.Description = "Sweep the board every 10 minutes";
+      Timer = {
+        OnBootSec = "10min";
+        OnUnitActiveSec = "10min";
+      };
+      Install.WantedBy = [ "timers.target" ];
+    };
+  };
+
+  # The Rex server (the unit rex.service of the apt package) logs 4 INFO lines to the
+  # journal for each rex command: about 1 GB a day. This drop-in keeps only the warnings
+  # and the errors. It is a drop-in and not systemd.user.services.rex: sd-switch then
+  # does not restart the server on a switch, which would end each Rex session. sd-switch
+  # also does no daemon-reload for a drop-in. The new level starts after
+  # `systemctl --user daemon-reload && systemctl --user restart rex.service`, and the
+  # restart ends each Rex session. After a Rex upgrade, compare this ExecStart with the
+  # ExecStart of /usr/lib/systemd/user/rex.service: this line hides a change there.
+  xdg.configFile."systemd/user/rex.service.d/log-level.conf" = lib.mkIf isLinux {
+    text = ''
+      [Service]
+      ExecStart=
+      ExecStart=/usr/bin/rex server run --log-format text --log-level warn
+    '';
   };
 
   # macOS: the same job as a launchd user agent (~/Library/LaunchAgents).
@@ -123,6 +177,40 @@ in
         StandardOutPath = "${config.home.homeDirectory}/Library/Logs/prune-disk.log";
         StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/prune-disk.log";
       };
+    };
+
+    # Same job as the systemd timer rex-job-sweep. launchd gives a short PATH: add the
+    # folders of Nix (jq) and of Homebrew (rex).
+    rex-job-sweep = {
+      enable = true;
+      config = {
+        ProgramArguments = [
+          "/bin/sh"
+          "-c"
+          ''"$HOME/.bin/rex-job" --sweep; exec "$HOME/.claude/skills/board-orchestrator/dispatch.sh" sweep''
+        ];
+        StartInterval = 600;
+        ProcessType = "Background";
+        Nice = 19;
+        EnvironmentVariables.PATH = lib.concatStringsSep ":" [
+          "${config.home.homeDirectory}/.nix-profile/bin"
+          "/nix/var/nix/profiles/default/bin"
+          "/opt/homebrew/bin"
+          "/usr/local/bin"
+          "/usr/bin"
+          "/bin"
+        ];
+        StandardOutPath = "${config.home.homeDirectory}/Library/Logs/rex-job-sweep.log";
+        StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/rex-job-sweep.log";
+      };
+    };
+
+    # The nix.gc agent above has no log: add one. The Nix daemon does the gc
+    # work, so Nice and LowPriorityIO do not help here.
+    nix-gc.config = {
+      ProcessType = "Background";
+      StandardOutPath = "${config.home.homeDirectory}/Library/Logs/nix-gc.log";
+      StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/nix-gc.log";
     };
   };
 }
