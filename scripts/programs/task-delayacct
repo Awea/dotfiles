@@ -1,0 +1,14 @@
+#!/bin/zsh
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+[[ "$(uname)" == Linux ]] || { echo "Skip: Linux only"; exit 0; }
+
+# iotop shows the IO % (the time that each process waits for the disk) only when the
+# kernel counts the delays of each task. The kernel turns it off at each boot.
+sudo tee /etc/sysctl.d/60-task-delayacct.conf > /dev/null <<'CONF'
+kernel.task_delayacct = 1
+CONF
+sudo sysctl -p /etc/sysctl.d/60-task-delayacct.conf

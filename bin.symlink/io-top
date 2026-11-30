@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# Show what loads the disk: the IO pressure, the disk rates, the programs that write the
+# disk, the processes in D state and the new /nix/store copies.
+#
+#   Usage: io-top [-n N] [-s SEC]  the IO pressure and disk line, the top N programs
+#                                  (default 10) by bytes written in SEC seconds (default 2),
+#                                  grouped by name, the processes in D state, and the new
+#                                  store copies of the last IO_TOP_NIX_MIN minutes (60)
+#          io-top --watch              wait for an IO pressure spike (some avg10 of at least
+#                                  IO_TOP_PCT %, default 25, the when-free limit), save
+#                                  the disk state to a spike folder, and go on until
+#                                  ctrl+c. Linux only.
+#
+# A spike folder (~/.local/state/io-top/spike-DATE-TIME) holds psi.txt, report.txt (the
+# io-top report), pidstat.txt (pidstat -d), iostat.txt (iostat -x) and, when sudo needs
+# no password, iotop.txt. After a spike, the watch waits IO_TOP_GAP seconds (default
+# 60). The tests set IO_TOP_POLL (seconds between two reads, default 2), IO_TOP_GAP,
+# IO_TOP_SPIKES (stop after N spikes) and IO_TOP_STATE (the folder of the spike folders).
+#
+# Only the processes of the user show in the top list: /proc/PID/io of another user needs
+# root. The kernel flush threads (kworker ... flush) are root: they show in the D state
+# list. For the IO % of each process, run sudo iotop (kernel.task_delayacct=1).
+#
+# Nix gives each store path the mtime 1: a new store path has a new ctime. Its size comes
+# from the Nix database (nix-store -q --size), else from du.
+#
+# Linux reads /proc. macOS reads ps and iostat: it has no IO pressure and no bytes for
+# each process, and its uninterruptible state is U. The tests set IO_TOP_PROC, a command
+# that prints "PID<tab>STAT<tab>READ_BYTES<tab>WRITE_BYTES<tab>NAME" ("-" when not
+# readable), IO_TOP_DISK, a command that prints "NAME READ_SECTORS WRITE_SECTORS IO_MS"
+# for each disk, IO_TOP_PSI, the IO pressure file, and IO_TOP_STORE, the store folder.
+set -euo pipefail
+# The numbers use a decimal point: sort and printf read and write them.
+export LC_ALL=C
+
+say() { printf 'io-top: %s\n' "$*" >&2; }
+usage() { say "usage: io-top [-n N] [-s SEC] | --watch"; exit 2; }
+
+top_n=10 sec=2 mode=report
+while [ $# -gt 0 ]; do
+  case "$1" in
+    # No leading 0: bash reads 08 as an octal number. The top list has 1 row or more.
+    -n) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage ;;&
+    -s) [[ "${2:-}" =~ ^(0|[1-9][0-9]*)$ ]] || usage ;;&
+    -n | -s)
+      if [ "$1" = -n ]; then top_n=$2; else sec=$2; fi
+      shift 2
+      ;;
+    --watch) mode=watch; shift ;;
+    *) usage ;;
+  esac
+done
+psi_file=${IO_TOP_PSI:-/proc/pressure/io}
+store=${IO_TOP_STORE:-/nix/store}
+nix_min=${IO_TOP_NIX_MIN:-60}
+pct=${IO_TOP_PCT:-25}
+state=${IO_TOP_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/io-top}
+poll=${IO_TOP_POLL:-2}
+gap=${IO_TOP_GAP:-60}
+spikes=${IO_TOP_SPIKES:-}
+# The rates of a 0 s sample (the tests) are the bytes of the sample.
+div=$((sec > 0 ? sec : 1))
+
+# psi_numbers: print "SOME FULL", the avg10 values in %. Nothing when the file is missing.
+psi_numbers() {
+  [ -r "$psi_file" ] || return 0
+  awk '{ for (i = 2; i <= NF; i++) if ($i ~ /^avg10=/) v[$1] = substr($i, 7) }
+    END { if ("some" in v) print v["some"], ("full" in v ? v["full"] : 0) }' "$psi_file"
+}
+
+# proc_table: print "PID<tab>STAT<tab>READ_BYTES<tab>WRITE_BYTES<tab>NAME" for each process.
+proc_table() {
+  if [ -n "${IO_TOP_PROC:-}" ]; then
+    "$IO_TOP_PROC"
+    return
+  fi
+  local io=""
+  # grep -s goes on after a process that ended since the glob, or that is not readable.
+  if [ -d /proc/self ]; then
+    io=$(grep -sH -E '^(read|write)_bytes:' /proc/[0-9]*/io || true)
+  fi
+  # ps prints the name last: it can have spaces. macOS gives the full path of the program.
+  # The io lines go to awk as a file: an env value has a limit of 128 KiB.
+  LC_ALL=C ps -axo pid=,stat=,comm= |
+    awk 'BEGIN { OFS = "\t" }
+      # "/proc/123/io:read_bytes: 456"
+      FNR == NR {
+        split($0, f, "/"); v = $0; sub(/.*: */, "", v)
+        if ($0 ~ /:read_bytes:/) r[f[3]] = v
+        else if ($0 ~ /:write_bytes:/) w[f[3]] = v
+        next
+      }
+      {
+        pid = $1; st = $2
+        name = $0; sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+/, "", name)
+        if (name ~ /^\//) sub(/.*\//, "", name)
+        print pid, st, (pid in r ? r[pid] : "-"), (pid in w ? w[pid] : "-"), name
+      }' <(printf '%s\n' "$io") -
+}
+
+# disk_numbers: print "NAME READ_SECTORS WRITE_SECTORS IO_MS" for each whole disk. The
+# loop, ram, zram, dm and md devices sit on a disk or in the RAM: they would count twice.
+disk_numbers() {
+  if [ -n "${IO_TOP_DISK:-}" ]; then
+    "$IO_TOP_DISK"
+    return
+  fi
+  [ -r /proc/diskstats ] && [ -d /sys/block ] || return 0
+  # shellcheck disable=SC2010 # The names in /sys/block are plain device names.
+  awk 'FNR == NR { ok[$1] = 1; next } ($3 in ok) { print $3, $6, $10, $13 }' \
+    <(ls /sys/block | grep -Ev '^(loop|ram|zram|dm-|md|sr)') /proc/diskstats
+}
+
+# store_copies: print the new store paths, newest first. No .drv, .lock or hidden entry:
+# they are not copies.
+store_copies() {
+  [ -d "$store" ] || return 0
+  local paths=()
+  while IFS= read -r p; do paths+=("$p"); done < <(
+    find "$store" -mindepth 1 -maxdepth 1 -cmin "-$nix_min" ! -name '.*' ! -name '*.drv' \
+      ! -name '*.lock' 2>/dev/null || true)
+  [ ${#paths[@]} -gt 0 ] || return 0
+  # ls -c sorts by the ctime on Linux and macOS.
+  # A nix GC can remove a path after the find: ls then fails for it.
+  ls -1dtc "${paths[@]}" 2>/dev/null || true
+}
+
+# store_kb PATH...: print the total size in KB.
+store_kb() {
+  local sizes
+  if sizes=$(nix-store -q --size "$@" 2>/dev/null) && [ -n "$sizes" ]; then
+    awk '{ s += $1 } END { printf "%d\n", s / 1024 }' <<<"$sizes"
+  else
+    du -sk "$@" 2>/dev/null | awk '{ s += $1 } END { printf "%d\n", s }'
+  fi
+}
+
+# watch: save the disk state of each IO pressure spike.
+watch() {
+  local some dir n=0
+  if [ ! -r "$psi_file" ]; then
+    say "--watch reads /proc/pressure/io: Linux only."
+    exit 2
+  fi
+  printf 'io-top: waits for an IO pressure of %s %% or more. Stop with ctrl+c.\n' "$pct"
+  while :; do
+    some=$(psi_numbers | awk '{ print $1 }')
+    if ! awk -v s="${some:-0}" -v p="$pct" 'BEGIN { exit !(s + 0 >= p + 0) }'; then
+      sleep "$poll"
+      continue
+    fi
+    dir="$state/spike-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$dir"
+    { date +%T; cat "$psi_file"; } >"$dir/psi.txt"
+    # The tools sample the same 6 s as the report.
+    if command -v pidstat >/dev/null; then pidstat -d -h -l 2 3 >"$dir/pidstat.txt" 2>&1 & fi
+    if command -v iostat >/dev/null; then iostat -x 2 3 >"$dir/iostat.txt" 2>&1 & fi
+    if sudo -n true 2>/dev/null; then
+      # shellcheck disable=SC2024 # The user, not root, owns the spike file.
+      sudo -n iotop -b -o -t -n 3 -d 2 >"$dir/iotop.txt" 2>&1 &
+    fi
+    "$0" -s 2 >"$dir/report.txt" 2>&1 || true
+    wait
+    printf 'io-top: spike at %s, IO pressure %.1f %%: %s\n' "$(date +%T)" "$some" "$dir"
+    n=$((n + 1))
+    if [ -n "$spikes" ] && [ "$n" -ge "$spikes" ]; then return 0; fi
+    sleep "$gap"
+  done
+}
+
+if [ "$mode" = watch ]; then
+  watch
+  exit 0
+fi
+
+t1=$(proc_table)
+d1=$(disk_numbers)
+mac_disk=""
+if [ -z "$d1" ] && command -v iostat >/dev/null && [ ! -r /proc/diskstats ]; then
+  # macOS: iostat gives the MB/s of each disk over the sample time.
+  mac_disk=$(LC_ALL=C iostat -d -w "$div" -c 2 2>/dev/null | sed -n '1,2p;$p' || true)
+else
+  sleep "$sec"
+fi
+t2=$(proc_table)
+d2=$(disk_numbers)
+
+line=$(psi_numbers | LC_ALL=C awk '{ printf "IO pressure: some %.1f %%, full %.1f %% (avg10).", $1, $2 }')
+[ -n "$line" ] || line="IO pressure: not available."
+if [ -n "$d2" ]; then
+  line="$line $(LC_ALL=C awk -v div="$div" 'FNR == NR { r[$1] = $2; w[$1] = $3; t[$1] = $4; next }
+    { dr += $2 - r[$1]; dw += $3 - w[$1]; b = ($4 - t[$1]) / (div * 10); if (b > busy) busy = b }
+    END { if (busy > 100) busy = 100
+      printf "Disk: read %.1f MB/s, write %.1f MB/s, busy %d %%.", dr * 512 / 1048576 / div,
+        dw * 512 / 1048576 / div, busy }' <(printf '%s\n' "$d1") <(printf '%s\n' "$d2"))"
+fi
+printf '%s\n' "$line"
+[ -z "$mac_disk" ] || printf 'Disk (iostat):\n%s\n' "$mac_disk"
+
+# The rates of each name: WRITE_MB/s READ_MB/s PROCS NAME, the largest writers first. A
+# process of the second sample only counts all its bytes: it started in the sample.
+rows=$(awk -F '\t' -v div="$div" 'FNR == NR { if ($3 != "-") { r[$1] = $3; w[$1] = $4 }; next }
+    $3 == "-" || $4 == "-" { next }
+    { dr = $3 - r[$1]; dw = $4 - w[$1]
+      if (dr < 0) dr = 0
+      if (dw < 0) dw = 0
+      if (dr + dw == 0) next
+      R[$5] += dr; W[$5] += dw; N[$5]++ }
+    END { for (k in N) printf "%.1f\t%.1f\t%d\t%s\n", W[k] / 1048576 / div, R[k] / 1048576 / div, N[k], k }' \
+  <(printf '%s\n' "$t1") <(printf '%s\n' "$t2") | sort -t "$(printf '\t')" -k1,1nr -k2,2nr |
+  awk -v n="$top_n" 'NR <= n')
+if ! awk -F '\t' '$3 != "-" { found = 1 } END { exit !found }' <<<"$t2"; then
+  printf 'Top writers: not available on this host (no bytes for each process).\n'
+elif [ -z "$rows" ]; then
+  printf 'Top writers in %s s: none of your processes reads or writes.\n' "$sec"
+else
+  printf 'Top writers in %s s (your processes only, root ones need sudo iotop):\n' "$sec"
+  printf '%9s %8s %5s  %s\n' WR_MB/s RD_MB/s PROCS NAME
+  awk -F '\t' '{ printf "%9.1f %8.1f %5d  %s\n", $1, $2, $3, $4 }' <<<"$rows"
+fi
+
+dstate=$(awk -F '\t' '$2 ~ /^[DU]/ { printf "  %s %s %s\n", $1, $2, $5 }' <<<"$t2")
+if [ -z "$dstate" ]; then
+  printf 'Processes in D state: none.\n'
+else
+  printf 'Processes in D state:\n%s\n' "$dstate"
+fi
+
+copies=$(store_copies)
+if [ -z "$copies" ]; then
+  printf 'New %s copies in %s min: none.\n' "$store" "$nix_min"
+else
+  mapfile -t list <<<"$copies"
+  printf 'New %s copies in %s min: %d, %d MB. Newest:\n' "$store" "$nix_min" "${#list[@]}" \
+    $(($(store_kb "${list[@]}") / 1024))
+  printf '%s\n' "${list[@]:0:5}" | sed 's|.*/|  |'
+fi
