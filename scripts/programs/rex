@@ -4,9 +4,39 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-# Linux only. The Linux package holds the rex command and the Rex servers.
-[[ "$(uname)" == Linux ]] || { echo "Skip: Linux only"; exit 0; }
+# macOS: the Rex Mac app is a beta with no download link: testers get it on the Rex
+# Discord. The app runs the Rex server, so no `rex server install`. Rex puts its rex
+# command on the PATH of its own panes only: link it into ~/.local/bin for the other
+# terminals and for the agents.
+if [[ "$(uname)" == Darwin ]]; then
+  rex_bin="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+  if [[ ! -x "$rex_bin" ]]; then
+    echo "Install the Rex Mac app into /Applications first (beta: see the Rex Discord)" >&2
+    exit 1
+  fi
+  mkdir -p "$HOME/.local/bin"
+  ln -sfn "$rex_bin" "$HOME/.local/bin/rex"
+  echo "Linked ~/.local/bin/rex to the rex of Rex.app"
+  # No sound when an agent in a pane needs you or ends its turn: the sidebar shows it.
+  defaults write com.superlogical.rex Workspace.playsProgramActivitySounds -bool false
+  echo "Turned off the program activity sounds of Rex.app"
+  # Our names in the sidebar: the window title that a shell or a program sends, not the
+  # name that Rex.app makes. A pane with a program record, such as Claude Code, still
+  # shows the program name and its folder.
+  defaults write com.superlogical.rex Workspace.prefersGeneratedTitles -bool false
+  # The tab rows of Renux: "Show Activity in Tabs" puts the state of the agent on its tab
+  # row. Each board is a session, with the orchestrator and its workers as tabs. The
+  # Activity button in the title row of the sidebar switches between the tab list and the
+  # Activity view, and Rex.app keeps that choice: no key here, as a false
+  # Workspace.sidebarShowsActivity took the button away. Rex.app has no summary sentence on
+  # a tab row and does not put a job tab under its worker: these come from the Renux
+  # patches.
+  defaults write com.superlogical.rex Workspace.showsProgramStatusInTabs -bool true
+  echo "Turned on the agent state in the tab rows of Rex.app: restart Rex.app to see it"
+  exit 0
+fi
 
+# Linux: the Linux package holds the rex command and the Rex servers.
 # [Rex](https://www.superlogical.com/rex/) - a terminal multiplexer with Mac and iOS apps
 # https://www.superlogical.com/rex/docs/linux/installation
 # The installer adds the Rex apt repository and pins it above the unrelated Perl

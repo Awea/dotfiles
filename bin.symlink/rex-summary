@@ -7,7 +7,11 @@
 #
 # The sentence goes to the terminal of the agent as an OSC 7501 report on the record with
 # the id "summary" (https://www.superlogical.com/rex/docs/build/program-status). The agent
-# reports its own state on the root record, so it never erases the sentence. A command of
+# reports its own state on the root record, so it never erases the sentence. The record is
+# working: the Activity view of the Rex Mac app shows the msg of a working record in place
+# of the msg of the agent. It has no app, so the readers of the agent state skip it. The
+# turn hook sends it again as done at the end of a turn and as working at its start, with
+# the msg kept in $XDG_STATE_HOME/claude-turn/<block>.summary. A command of
 # the Bash tool of Claude Code has no terminal, so the script writes to the terminal of the
 # nearest parent process that has one: the agent. Outside Renux (REX_BLOCK not set), the
 # script does nothing.
@@ -47,4 +51,8 @@ fi
 
 msg=$(printf %s "$sentence" | base64 | tr -d '\n')
 # One write, so the report does not mix with the output of the agent.
-printf '\033]7501;id=summary:state=idle:msg=%s\033\\' "$msg" >>"$tty"
+printf '\033]7501;id=summary:state=working:msg=%s\033\\' "$msg" >>"$tty"
+# The turn hook (claude/hooks/turn-status.sh) sends the record again with the turn state:
+# keep the msg for it. A failure to keep it does not fail the report.
+saved="${XDG_STATE_HOME:-$HOME/.local/state}/claude-turn/${REX_BLOCK#block:}.summary"
+{ mkdir -p "$(dirname "$saved")" && printf '%s\n' "$msg" >"$saved"; } 2>/dev/null || true

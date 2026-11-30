@@ -230,6 +230,29 @@ sent_args() { tr '\0' '\n' <"$FAKE_DIR/rex/rex-send-1.args"; }
   run ! grep -q 'rex send' "$FAKE_LOG"
 }
 
+# On macOS, Rex starts the shell of a pane through /usr/bin/login: the child is login and
+# the shell at the prompt is its child.
+@test "type sends to a macOS shell under login" {
+  jq '.child = {pid: 100, name: "login", path: "/usr/bin/login"}
+    | .foreground = (.foreground + {pid: 101})
+    | .ancestors = [{pid: 100, name: "login", path: "/usr/bin/login"}]' \
+    "$ORCH/fixtures/rex/process-shell.json" >"$FAKE_DIR/rex/process-$(block 2).json"
+  run "$RP" type 00000002 ls
+  [ "$status" -eq 0 ]
+  grep -q 'rex send' "$FAKE_LOG"
+}
+
+@test "type refuses a shell script under a macOS shell" {
+  jq '.child = {pid: 100, name: "login", path: "/usr/bin/login"}
+    | .foreground = (.foreground + {pid: 102, name: "bash", path: "/bin/bash"})
+    | .ancestors = [{pid: 100, name: "login", path: "/usr/bin/login"},
+        {pid: 101, name: "zsh", path: "/bin/zsh"}]' \
+    "$ORCH/fixtures/rex/process-shell.json" >"$FAKE_DIR/rex/process-$(block 2).json"
+  run "$RP" type 00000002 ls
+  [ "$status" -eq 3 ]
+  run ! grep -q 'rex send' "$FAKE_LOG"
+}
+
 @test "type gives rex send no input but the text" {
   export FAKE_REX_SEND_STDIN=1
   run bash -c 'printf "x\n" | "$1" type 00000002 ls' _ "$RP"

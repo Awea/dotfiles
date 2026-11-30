@@ -9,6 +9,8 @@ setup() {
   OUT="$BATS_TEST_TMPDIR/tty"
   : >"$OUT"
   export REX_BLOCK=block:fake REX_SUMMARY_TTY="$OUT"
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
+  SAVED="$XDG_STATE_HOME/claude-turn/fake.summary"
 }
 
 # msg_of FILE: the decoded msg of the report in FILE.
@@ -20,7 +22,7 @@ msg_of() {
   run "$RS" "Patches the Renux sidebar"
   [ "$status" -eq 0 ]
   [ "$(head -c 9 "$OUT" | od -An -c | tr -d ' ')" = '033]7501;id' ]
-  grep -qF ';id=summary:state=idle:msg=' "$OUT"
+  grep -qF ';id=summary:state=working:msg=' "$OUT"
   [ "$(tail -c 2 "$OUT" | od -An -c | tr -d ' ')" = '033\' ]
   [ "$(msg_of "$OUT")" = "Patches the Renux sidebar" ]
 }
@@ -42,6 +44,29 @@ msg_of() {
   run "$RS" "Patches the Renux sidebar"
   [ "$status" -eq 0 ]
   [ ! -s "$OUT" ]
+  [ ! -e "$SAVED" ]
+}
+
+@test "keeps the sentence for the turn hook" {
+  run "$RS" "Patches the sidebar"
+  [ "$status" -eq 0 ]
+  [ "$(base64 -d <"$SAVED")" = "Patches the sidebar" ]
+}
+
+@test "a new sentence replaces the kept one" {
+  "$RS" "First sentence"
+  run "$RS" "Second sentence"
+  [ "$status" -eq 0 ]
+  [ "$(base64 -d <"$SAVED")" = "Second sentence" ]
+}
+
+@test "a state folder that cannot be written does not fail the report" {
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/ro"
+  mkdir -p "$XDG_STATE_HOME" && chmod 500 "$XDG_STATE_HOME"
+  run "$RS" "Patches the sidebar"
+  chmod 700 "$XDG_STATE_HOME"
+  [ "$status" -eq 0 ]
+  [ "$(msg_of "$OUT")" = "Patches the sidebar" ]
 }
 
 

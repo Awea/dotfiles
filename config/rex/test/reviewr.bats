@@ -4,6 +4,8 @@
 
 load helper
 
+bats_require_minimum_version 1.5.0
+
 setup() {
   base_setup
   REC="$XDG_STATE_HOME/rex/reviewr"
@@ -278,6 +280,65 @@ SH
   run "$BIN/reviewr.sh" "$root" "$base"
   [ "$status" -eq 0 ]
   [[ $output == *"args=--base $FORK $(cd "$sp" && pwd -P)"* ]]
+}
+
+# The Rex Mac app runs the ctrl+b d action on the Mac, also for a pane of a remote host.
+# So the pane command does the pick on the host of the pane: reviewr.sh --pick.
+@test "reviewr.sh --pick runs reviewr on the fork of the branch and labels its pane" {
+  fake_reviewr
+  clone_with_work
+  git -C "$CL" switch -q -c work
+  commit "$CL" work
+  fake_rex '{"blocks":[{"block_id":"blk-r","window_id":"win1","label":"Block r"}]}'
+  REX_SESSION=ses1 REX_BLOCK=blk-r run "$BIN/reviewr.sh" --pick blk-agent "$CL"
+  [ "$status" -eq 0 ]
+  [[ $output == *"args=--base $FORK $(cd "$CL" && pwd -P)"* ]]
+  local label
+  label="reviewr $(cd "$CL" && pwd -P) $FORK"
+  calls 'session.set_block_label' |
+    grep -qF "$(jq -cn --arg l "$label" '{session_id: "ses1", block_id: "blk-r", label: $l}')"
+  # The new pane zooms itself: the action does not, so no zoom races its close.
+  calls 'session.zoom_block' | grep -qF '{"session_id":"ses1","block_id":"blk-r","zoom":true}'
+}
+
+@test "reviewr.sh --pick shows the reviewr pane of the same root and base, and closes its pane" {
+  fake_reviewr
+  local root label
+  root=$(cd "$REPO" && pwd -P)
+  label="reviewr $root"
+  fake_rex "$(jq -cn --arg l "$label" '{blocks: [
+    {block_id: "blk-old", window_id: "win1", label: $l},
+    {block_id: "blk-other", window_id: "win2", label: $l},
+    {block_id: "blk-r", window_id: "win1", label: "Block r"}]}')"
+  REX_SESSION=ses1 REX_BLOCK=blk-r run "$BIN/reviewr.sh" --pick blk-agent "$REPO/sub"
+  [ "$status" -eq 0 ]
+  [[ $output != *"args="* ]]
+  calls 'session.focus_block' | grep -qF '"block_id":"blk-old"'
+  calls 'session.zoom_block' | grep -qF '"block_id":"blk-old"'
+  [ "$(calls 'session.zoom_block' | grep -cF '"block_id":"blk-r"')" -eq 0 ]
+  calls 'block.close' | grep -qF '"block_id":"blk-r"'
+  [ -z "$(calls 'set_block_label')" ]
+}
+
+@test "reviewr.sh --pick uses HOME when Rex does not know the pane folder" {
+  fake_reviewr
+  fake_rex '{"blocks":[]}'
+  REX_SESSION=ses1 REX_BLOCK=blk-r run "$BIN/reviewr.sh" --pick blk-agent ""
+  [ "$status" -eq 0 ]
+  [[ $output == *"args=$HOME"* ]]
+}
+
+@test "reviewr.sh --pick uses HOME when the pane folder is not on this host" {
+  fake_reviewr
+  fake_rex '{"blocks":[]}'
+  REX_SESSION=ses1 REX_BLOCK=blk-r run "$BIN/reviewr.sh" --pick blk-agent "$BATS_TEST_TMPDIR/none"
+  [ "$status" -eq 0 ]
+  [[ $output == *"args=$HOME"* ]]
+}
+
+@test "the ctrl+b d action runs reviewr.sh --pick with the HOME of the pane host" {
+  grep -qF 'host_bin("reviewr.sh", "--pick", block.block_id, cwd)' "$BIN/../init.lua"
+  run ! grep -qF 'bin .. "reviewr-pick"' "$BIN/../init.lua"
 }
 
 @test "herdr-shim gives the reviewr config of config/rex" {

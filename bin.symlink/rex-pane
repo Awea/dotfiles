@@ -166,7 +166,11 @@ if [ "$cmd" != ls ]; then
     tail -n "$lines" <<<"$screen"
   else
     # The shell of the pane runs no program: its foreground process is the shell itself.
-    shell=$(method "$full" process | jq -r 'if .foreground.pid != null and .foreground.pid == .child.pid
+    # On macOS, Rex starts the shell through /usr/bin/login: the shell is then the only
+    # process under login.
+    shell=$(method "$full" process | jq -r '
+      if .foreground.pid != null and (.foreground.pid == .child.pid
+        or (.child.name == "login" and [.ancestors[]?.pid] == [.child.pid]))
       then .foreground.name // "" else "" end' 2>/dev/null) || shell=""
     case "${shell#-}" in
       bash | zsh | sh | dash | ksh | fish) ;;
