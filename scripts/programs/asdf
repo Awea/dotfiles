@@ -66,6 +66,13 @@ plugin-add terraform-docs
 # GCloud CLI
 # https://github.com/jthegedus/asdf-gcloud
 plugin-add gcloud
+
+# bats and shellcheck: the dotfiles tests. .tool-versions in the repo root pins them.
+# https://github.com/timgluz/asdf-bats
+# https://github.com/luizm/asdf-shellcheck
+plugin-add bats
+plugin-add shellcheck
+
 if linux; then
 pushd `mktemp -d`
   curl -L https://github.com/asdf-vm/asdf/releases/download/v${vsn}/asdf-v${vsn}-linux-amd64.tar.gz -o asdf.tar.gz
@@ -74,3 +81,7 @@ pushd `mktemp -d`
   sudo chmod +x /usr/local/bin/asdf
 popd
 fi
+
+# scripts/setup runs this script from the repo root: install the versions of .tool-versions
+asdf install bats
+asdf install shellcheck

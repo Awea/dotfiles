@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Tests for the retro skill (claude/skills/retro/SKILL.md) and its link.
-# Run: ASDF_BATS_VERSION=1.8.2 bats claude/test/
+# Run: bats claude/test/
 
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 SKILL="$REPO/claude/skills/retro/SKILL.md"

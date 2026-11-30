@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Tests for the Claude Code status line (claude/statusline.sh), its link and its setting.
-# Run: ASDF_BATS_VERSION=1.8.2 bats claude/test/
+# Run: bats claude/test/
 
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 SCRIPT="$REPO/claude/statusline.sh"

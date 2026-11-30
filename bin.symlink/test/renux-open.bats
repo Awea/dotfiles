@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Tests of renux-open, with a fake Leaf and a fake Fresh that write their arguments.
-# Run: ASDF_BATS_VERSION=1.8.2 bats bin.symlink/test/
+# Run: bats bin.symlink/test/
 
 setup() {
   RO="$(cd "$BATS_TEST_DIRNAME/.." && pwd)/renux-open"

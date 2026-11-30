@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Tests of rex-starter. REX_STARTER_TTY sends the record to a file in place of stdout, so
 # that a test sees it apart from the output of the command.
-# Run: ASDF_BATS_VERSION=1.8.2 bats bin.symlink/test/
+# Run: bats bin.symlink/test/
 # shellcheck disable=SC2030,SC2031 # Each test sets its own env: bats runs each test in a subshell.
 
 setup() {

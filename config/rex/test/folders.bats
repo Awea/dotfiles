@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # config/rex/bin/folders.sh main-folder and folders: the folder of a new tab and the
 # folders of a new session.
-# Run: ASDF_BATS_VERSION=1.8.2 bats config/rex/test/
+# Run: bats config/rex/test/
 
 bats_require_minimum_version 1.5.0
 

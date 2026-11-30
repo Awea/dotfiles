@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Tests for the plugin-file-overrides SessionStart hook (claude/hooks/plugin-file-overrides.sh),
 # the override files (claude/plugin-overrides/) and their links.
-# Run: ASDF_BATS_VERSION=1.8.2 bats claude/test/
+# Run: bats claude/test/
 
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 HOOK="$REPO/claude/hooks/plugin-file-overrides.sh"

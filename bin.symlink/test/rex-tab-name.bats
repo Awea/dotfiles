@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Tests of rex-tab-name, with the fake rex of the board-orchestrator tests.
-# Run: ASDF_BATS_VERSION=1.8.2 bats bin.symlink/test/
+# Run: bats bin.symlink/test/
 # shellcheck disable=SC2030,SC2031 # Each test sets its own env: bats runs each test in a subshell.
 
 setup() {

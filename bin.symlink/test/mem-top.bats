@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Tests of mem-top. A fake process table and fake memory numbers come from files.
-# Run: ASDF_BATS_VERSION=1.8.2 bats bin.symlink/test/
+# Run: bats bin.symlink/test/
 # shellcheck disable=SC2030,SC2031 # Each test sets its own env: bats runs each test in a subshell.
 
 setup() {

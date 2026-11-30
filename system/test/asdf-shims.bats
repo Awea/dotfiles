@@ -2,7 +2,7 @@
 # Tests that a job shell finds the asdf shims (mix, bats...).
 # The Rex server takes the PATH of the desktop session, which reads
 # ~/.profile. A `zsh -c` job also reads ~/.zshenv.
-# Run: ASDF_BATS_VERSION=1.8.2 bats system/test/
+# Run: bats system/test/
 
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 ZSHENV="$REPO/zsh/zshenv.symlink"

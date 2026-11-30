@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Tests for claude/hooks/when-free-guard.py.
-# Run: ASDF_BATS_VERSION=1.8.2 bats claude/hooks/test/
+# Run: bats claude/hooks/test/
 
 SCRIPT="$BATS_TEST_DIRNAME/../when-free-guard.py"
 

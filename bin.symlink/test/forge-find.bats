@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Tests of forge-find. A fake curl, gh and bao on PATH log their arguments and their stdin,
 # and print the fixture in $FIXTURE, so that no test calls a real forge.
-# Run: ASDF_BATS_VERSION=1.8.2 bats bin.symlink/test/
+# Run: bats bin.symlink/test/
 # shellcheck disable=SC2030,SC2031 # Each test sets its own env: bats runs each test in a subshell.
 
 setup() {

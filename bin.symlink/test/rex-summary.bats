@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Tests of rex-summary. REX_SUMMARY_TTY sends the report to a file in place of the terminal,
 # so that no test writes to the real pane.
-# Run: ASDF_BATS_VERSION=1.8.2 bats bin.symlink/test/
+# Run: bats bin.symlink/test/
 # shellcheck disable=SC2030,SC2031 # Each test sets its own env: bats runs each test in a subshell.
 
 setup() {
