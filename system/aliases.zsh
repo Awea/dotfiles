@@ -18,7 +18,7 @@ alias auto-update="topgrade --yes flatpak snap system config_update firmware --d
 # Thyme aliases
 alias track="while true; do thyme track -o $DOTFILES/thyme.json; sleep 30s; done;"
 alias track-new="rm -f $DOTFILES/thyme.json; track;"
-alias track-display="thyme show -i $DOTFILES/thyme.json -w stats > /tmp/thyme.html; firefox /tmp/thyme.html"
+alias track-display="thyme show -i $DOTFILES/thyme.json -w stats > /tmp/thyme.html; xdg-open /tmp/thyme.html"
 
 # Digital Ocean (doctl) aliases
 alias dohosts="doctl compute droplet list --format Name,PublicIPv4"

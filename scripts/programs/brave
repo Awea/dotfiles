@@ -1,0 +1,26 @@
+#!/bin/zsh
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+# Linux only. On macOS, the Brewfile installs Brave.
+[[ "$(uname)" == Linux ]] || { echo "Skip: Linux only"; exit 0; }
+
+# The root of this repo: the script is in scripts/programs
+DOTFILES_ROOT=${0:A:h:h:h}
+
+# Brave
+# A Chromium browser with an ad blocker and an end-to-end encrypted sync for Android
+# https://brave.com/linux/
+sudo curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
+sudo curl -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
+sudo apt update && sudo apt install brave-browser -y
+
+# Turn off Rewards, Brave Wallet, the VPN, Leo AI, News and Talk.
+# Brave Wallet stays off so that MetaMask and Temple Wallet answer the sites.
+# brave://policy shows the policies that Brave reads.
+sudo install -D -m 644 "$DOTFILES_ROOT/config/brave/policies.json" /etc/brave/policies/managed/dotfiles.json
+
+# Default browser
+xdg-settings set default-web-browser brave-browser.desktop
