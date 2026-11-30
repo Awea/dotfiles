@@ -63,8 +63,6 @@ in
     # release pinned in leaf.nix. A drag selects text and copies it without the
     # wrap, and @ asks an agent pane about the selection. Config in config/leaf.
     (callPackage ./leaf.nix { })
-  ] ++ [
-    inputs.hunk.packages.${system}.default
   ];
 
   # Nix programs find the GPU drivers in /run/opengl-driver, as on NixOS.

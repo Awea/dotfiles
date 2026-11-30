@@ -9,19 +9,6 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    hunk = {
-      url = "github:VoidLattice/hunk/feat/reviewed-hunks";
-      inputs.nixpkgs.follows = "nixpkgs";
-      # bun2nix defaults to nix-systems/default, which lists x86_64-darwin.
-      # Nixpkgs 26.11 refuses to evaluate x86_64-darwin, so use ./systems.nix.
-      inputs.bun2nix.inputs.systems.follows = "systems";
-    };
-
-    systems = {
-      url = "path:./systems.nix";
-      flake = false;
-    };
-
     # Add extra flake inputs here, e.g.:
     # claude-tmux.url = "github:nielsgroen/claude-tmux";
   };
