@@ -11,6 +11,16 @@ fi
 # Radicle
 export PATH="$PATH:$HOME/.radicle/bin"
 
+# Nix: on macOS /etc/zshrc adds the Nix profile to PATH, but only in an interactive shell.
+# On Linux /etc/profile.d/nix.sh adds it, but a zsh login does not read /etc/profile.
+# A Rex pane with a command and a `zsh -c` job then do not find the Nix tools, for example
+# Leaf and Fresh of rex-pane open, also in a remote session of the Mac app.
+if [[ ":$PATH:" != *":$HOME/.nix-profile/bin:"* ]] &&
+  [[ -e /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]]; then
+  unset __ETC_PROFILE_NIX_SOURCED
+  . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+fi
+
 # Rex 0.1.0-preview.23 sets no REX_SESSION in a new terminal, only REX_BLOCK. The scripts,
 # the Rex API and the agent rules still need the session ID: rex whoami gives it. The
 # export makes one call for each pane: the child shells get it from the env.
