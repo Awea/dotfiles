@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+
+# Open or edit a PR on a forge, and print one short line. The create and update PR tools of
+# a forge MCP return the whole PR (30 calls gave more than 8 KB each). This script prints
+# only the web URL, the number, the state and the title.
+#
+#   Usage: forge-pr create [-R owner/repo] [-H host] [-B base] [-S head] -t title [-b body | -F file]
+#          forge-pr edit [-R owner/repo] [-H host] [-B base] [-s open|closed] [-t title]
+#                        [-b body | -F file] number
+#
+#   -R  the repo (default: the origin remote of the current folder)
+#   -H  the forge host (default: the host of the origin remote)
+#   -B  the base branch (create default: origin/HEAD, else the default branch of the repo)
+#   -S  the head branch (default: the current branch)
+#   -t  the title. -b  the body. -F  a file with the body, or - for stdin.
+#   -s  the state of the PR (edit only). edit sends only the fields that you give.
+#
+# The output is one line: "URL #N state title", state is open, closed or merged.
+#
+# github.com goes through `gh api` and its login. Another host must be a known Forgejo host:
+# forge-pr reads the same settings and token as forge-find (see forge-find and lib/forge.sh).
+# Exit 1: a forge or token error. Exit 2: a usage error.
+
+set -euo pipefail
+
+say() { printf 'forge-pr: %s\n' "$*" >&2; }
+usage() {
+  say "usage: forge-pr create [-R owner/repo] [-H host] [-B base] [-S head] -t title [-b body | -F file]"
+  say "       forge-pr edit [-R owner/repo] [-H host] [-B base] [-s open|closed] [-t title] [-b body | -F file] number"
+  exit 2
+}
+
+action=${1:-}
+case $action in create | edit) shift ;; *) usage ;; esac
+
+repo='' host='' base='' head='' title='' state=''
+body_text='' body_file='' has_title='' has_body=''
+while getopts 'R:H:B:S:t:b:F:s:' opt; do
+  case $opt in
+    R) repo=$OPTARG ;;
+    H) host=$OPTARG ;;
+    B) base=$OPTARG ;;
+    S) head=$OPTARG ;;
+    t) title=$OPTARG has_title=1 ;;
+    b) [ -z "$has_body" ] || usage; body_text=$OPTARG has_body=1 ;;
+    F) [ -z "$has_body" ] || usage; body_file=$OPTARG has_body=1 ;;
+    s) state=$OPTARG ;;
+    *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+number=''
+if [ "$action" = create ]; then
+  if [ $# -ne 0 ] || [ -z "$title" ] || [ -n "$state" ]; then usage; fi
+else
+  if [ $# -ne 1 ] || [ -n "$head" ]; then usage; fi
+  number=$1
+  case $number in '' | *[!0-9]*) usage ;; esac
+  case $state in '' | open | closed) ;; *) usage ;; esac
+  [ -n "$has_title$has_body$base$state" ] || usage
+fi
+
+if [ -n "$body_file" ]; then
+  if [ "$body_file" = - ]; then
+    body_text=$(cat; printf x) body_text=${body_text%x}
+  elif [ -r "$body_file" ] && [ ! -d "$body_file" ]; then
+    body_text=$(cat -- "$body_file"; printf x) body_text=${body_text%x}
+  else
+    say "no file $body_file"
+    exit 2
+  fi
+fi
+
+if [ "$action" = create ] && [ -z "$head" ]; then
+  head=$(git branch --show-current 2>/dev/null || true)
+  if [ -z "$head" ]; then
+    say "no current branch: give -S head"
+    exit 2
+  fi
+fi
+
+# shellcheck source=SCRIPTDIR/lib/forge.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/forge.sh"
+given=$repo$host
+forge_config
+forge_origin
+
+# The base of a new PR: origin/HEAD, when no -R or -H moves the call away from the origin
+# remote. Else the default branch that the forge gives.
+if [ "$action" = create ] && [ -z "$base" ] && [ -z "$given" ]; then
+  base=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)
+  base=${base#origin/}
+fi
+
+# gh_api ARGS...: call gh api and set body to the reply. On an HTTP error, gh prints the
+# JSON error on stdout: print its message and errors, then exit 1.
+gh_api() {
+  if ! body=$(gh api "$@" </dev/null); then
+    message=$(jq -r '[.message // empty, (.errors[]? | if type == "object" then .message // empty else . end)]
+      | join(": ")' <<<"$body" 2>/dev/null || true)
+    [ -z "$message" ] || say "$message"
+    exit 1
+  fi
+}
+
+if [ "$host" = github.com ]; then
+  if [ "$action" = create ] && [ -z "$base" ]; then
+    gh_api "repos/$repo"
+    base=$(jq -r '.default_branch // empty' <<<"$body")
+  fi
+else
+  forge_check_host
+  forge_token
+  api="https://$host/api/v1/repos/$repo"
+  if [ "$action" = create ] && [ -z "$base" ]; then
+    forge_curl "$api"
+    base=$(jq -r '.default_branch // empty' <<<"$body")
+  fi
+fi
+
+# The JSON data: only the fields that the call gives.
+tmp=$(mktemp "${TMPDIR:-/tmp}/forge-pr.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+jq -n --arg action "$action" --arg title "$title" --arg t "$has_title" \
+  --arg body "$body_text" --arg b "$has_body" --arg head "$head" --arg base "$base" \
+  --arg state "$state" '
+  {} + (if $t != "" then {title: $title} else {} end)
+     + (if $b != "" then {body: $body} else {} end)
+     + (if $action == "create" then {head: $head} else {} end)
+     + (if $base != "" then {base: $base} else {} end)
+     + (if $state != "" then {state: $state} else {} end)' >"$tmp"
+
+if [ "$action" = create ]; then
+  method=POST path=pulls
+else
+  method=PATCH path=pulls/$number
+fi
+if [ "$host" = github.com ]; then
+  gh_api -X "$method" "repos/$repo/$path" --input "$tmp"
+else
+  forge_curl "$api/$path" -X "$method" -H 'Content-Type: application/json' --data-binary "@$tmp"
+fi
+
+# shellcheck disable=SC2016 # A jq filter, not a shell string.
+jq -r '"\(.html_url) #\(.number) \(if .merged == true or .merged_at != null then "merged" else .state end) \(.title | gsub("[[:cntrl:]]"; " "))"' <<<"$body"
