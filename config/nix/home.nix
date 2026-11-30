@@ -178,7 +178,8 @@ in
     };
 
     # Same job as the systemd timer rex-job-sweep. launchd gives a short PATH: add the
-    # folders of Nix (jq) and of Homebrew (rex).
+    # folders of rex (~/.local/bin, the link to the rex of Rex.app that
+    # scripts/programs/rex makes), of Nix (jq) and of Homebrew.
     rex-job-sweep = {
       enable = true;
       config = {
@@ -191,6 +192,7 @@ in
         ProcessType = "Background";
         Nice = 19;
         EnvironmentVariables.PATH = lib.concatStringsSep ":" [
+          "${config.home.homeDirectory}/.local/bin"
           "${config.home.homeDirectory}/.nix-profile/bin"
           "/nix/var/nix/profiles/default/bin"
           "/opt/homebrew/bin"
