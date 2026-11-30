@@ -4,17 +4,37 @@
 #
 #   Usage: when-free CMD [ARGS...]
 #
-# All agents of all boards share one lock. The script takes the lock, waits until the
-# 1-minute load is under WHEN_FREE_LOAD x cores (default 0.7) and the available RAM is
-# at least WHEN_FREE_MEM_MB (default 4096), then runs the command. The lock stays for
-# WHEN_FREE_HOLD seconds (default 30) after the start, or until the command stops: the
-# load average needs some seconds to show the new job.
+# All agents of all boards share one lock and one queue. Each run takes a place at the end
+# of the queue, and only the first run of the queue takes the lock: the oldest run starts
+# first. While it waits, the script writes the runs before it and the run that holds the
+# lock with its command, at once, when they change, and each 60 s. A stopped run (ctrl+z)
+# loses its place, and takes a new place at the end when it continues.
+#
+# The run with the lock waits until the 1-minute load is under WHEN_FREE_LOAD x cores
+# (default 0.7), the available RAM is at least WHEN_FREE_MEM_MB (default 4096) and, on
+# Linux, the disk IO pressure is at most WHEN_FREE_IO % (default 25), then runs the
+# command. The IO pressure is the "some avg10" of /proc/pressure/io: the share of the last
+# 10 s in which at least one task waited for the disk. macOS has no such file: the script
+# does not wait for the disk there. The lock stays for WHEN_FREE_HOLD seconds (default
+# 30) after the start, or until the command stops: the load average needs some seconds to
+# show the new job.
+#
+# The IO pressure can be false: the kernel counts a thread that waits in io_uring as a
+# task that waits for the disk. One Ghostty window keeps the IO pressure at 75 % with an
+# idle disk. So over the IO limit, the script also samples the disk busy share for
+# WHEN_FREE_BUSY_SAMPLE seconds (default 1): the share of the time in which a whole disk
+# had a request in flight (the io_ticks of /proc/diskstats, the %util of iostat). It
+# waits for the disk only when the busiest disk is at least WHEN_FREE_BUSY % busy
+# (default 20). With no disk numbers, the IO pressure alone counts.
 #
 # When ~/.bin/mem-top --check warns (a high swap use or a low available RAM), the script
 # shows the warning once and does not wait for it: the swap does not go down by itself.
 #
 # WHEN_FREE=off runs the command at once. WHEN_FREE_POLL sets the seconds between two
-# checks (default 5). WHEN_FREE_PROBE is a command that prints "LOAD CORES MEM_MB", and
+# checks (default 5). WHEN_FREE_PROBE is a command that prints "LOAD CORES MEM_MB [IO]",
+# WHEN_FREE_PSI_IO the IO pressure file, WHEN_FREE_BUSY_PROBE a command that prints the
+# disk busy share, WHEN_FREE_DISKSTATS and WHEN_FREE_SYS_BLOCK the disk files,
+# WHEN_FREE_DISKSTATS_CMD a command that prints the disk numbers, and
 # WHEN_FREE_MEM_CHECK a command that prints a warning and exits 1: the tests use them.
 
 set -euo pipefail
@@ -31,31 +51,91 @@ fi
 
 max_load=${WHEN_FREE_LOAD:-0.7}
 min_mem=${WHEN_FREE_MEM_MB:-4096}
+max_io=${WHEN_FREE_IO:-25}
+psi_io=${WHEN_FREE_PSI_IO:-/proc/pressure/io}
+min_busy=${WHEN_FREE_BUSY:-20}
+busy_sample=${WHEN_FREE_BUSY_SAMPLE:-1}
+diskstats=${WHEN_FREE_DISKSTATS:-/proc/diskstats}
+sys_block=${WHEN_FREE_SYS_BLOCK:-/sys/block}
 hold=${WHEN_FREE_HOLD:-30}
 poll=${WHEN_FREE_POLL:-5}
 dir="${XDG_STATE_HOME:-$HOME/.local/state}/when-free"
 lock="$dir/lock"
+queue="$dir/queue"
 mkdir -p "$dir"
 
-# probe: print "LOAD CORES MEM_MB". Linux reads /proc. macOS reads sysctl and vm_stat:
-# free, inactive and speculative pages are the RAM that a new job can get.
+# lock_cmd: the command, on one line of 60 characters at most. The wait line of the other
+# runs shows it.
+lock_cmd=${*//$'\n'/ }
+[ ${#lock_cmd} -le 60 ] || lock_cmd="${lock_cmd:0:57}..."
+
+# probe: print "LOAD CORES MEM_MB [IO]". Linux reads /proc. macOS reads sysctl and
+# vm_stat: free, inactive and speculative pages are the RAM that a new job can get. IO is
+# the some avg10 of the IO pressure file. It is missing on macOS, and on a Linux kernel
+# with no pressure files.
 probe() {
   if [ -n "${WHEN_FREE_PROBE:-}" ]; then
     "$WHEN_FREE_PROBE"
     return
   fi
-  local load cores mem
+  local load cores mem io=""
   cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)
   if [ -r /proc/loadavg ]; then
     load=$(cut -d ' ' -f 1 /proc/loadavg)
     mem=$(awk '/^MemAvailable:/ { printf "%d", $2 / 1024 }' /proc/meminfo)
+    io=$(awk '$1 == "some" { for (i = 2; i <= NF; i++) if ($i ~ /^avg10=/) print substr($i, 7) }' \
+      "$psi_io" 2>/dev/null || true)
   else
     load=$(sysctl -n vm.loadavg | awk '{ print $2 }')
     mem=$(vm_stat | awk '/page size of/ { size = $8 }
       /^Pages (free|inactive|speculative):/ { sub(/\.$/, "", $NF); pages += $NF }
       END { printf "%d", pages * size / 1048576 }')
   fi
-  printf '%s %s %s\n' "$load" "$cores" "$mem"
+  printf '%s %s %s%s\n' "$load" "$cores" "$mem" "${io:+ $io}"
+}
+
+# disk_ticks: print "NAME IO_MS" for each whole disk. A partition is not in /sys/block,
+# and the script drops the loop, ram, zram, dm, md and sr devices: they sit on a disk or
+# in the RAM, so they would count a disk twice, or they are a CD drive.
+disk_ticks() {
+  local names
+  [ -d "$sys_block" ] || return 0
+  # shellcheck disable=SC2010 # The names in /sys/block are plain device names.
+  names=$(ls "$sys_block" | grep -Ev '^(loop|ram|zram|dm-|md|sr)') || return 0
+  awk 'FNR == NR { ok[$1] = 1; next } ($3 in ok) { print $3, $13 }' \
+    <(printf '%s\n' "$names") <(diskstats_text) 2>/dev/null || true
+}
+
+# diskstats_text: print the disk numbers. WHEN_FREE_DISKSTATS_CMD is a command that prints
+# them in place of the file: the tests use it to give two samples.
+diskstats_text() {
+  if [ -n "${WHEN_FREE_DISKSTATS_CMD:-}" ]; then
+    "$WHEN_FREE_DISKSTATS_CMD"
+  else
+    cat "$diskstats"
+  fi
+}
+
+# disk_busy: set busy, a local of the caller, to the busy share in % of the busiest whole
+# disk during the sample time. Set it empty when the disk numbers are missing. The sample
+# runs in this shell with nap, so a stop signal ends it at once.
+disk_busy() {
+  busy=""
+  if [ -n "${WHEN_FREE_BUSY_PROBE:-}" ]; then
+    busy=$("$WHEN_FREE_BUSY_PROBE" 2>/dev/null | head -n 1) || busy=""
+    return 0
+  fi
+  local before after
+  before=$(disk_ticks)
+  [ -n "$before" ] || return 0
+  nap "$busy_sample"
+  after=$(disk_ticks)
+  # A counter that goes back (a wrap) or a disk that was not in the first sample gives no
+  # share.
+  busy=$(LC_ALL=C awk -v ms="$busy_sample" 'FNR == NR { t[$1] = $2; next }
+    ($1 in t) && $2 >= t[$1] { b = ($2 - t[$1]) / (ms * 10); if (b > max) max = b; n++ }
+    END { if (n) printf "%d\n", (max > 100 ? 100 : max) }' \
+    <(printf '%s\n' "$before") <(printf '%s\n' "$after") 2>/dev/null) || busy=""
 }
 
 # file_mtime FILE: the modification time in seconds. GNU stat takes -c, macOS stat -f.
@@ -94,11 +174,11 @@ break_stale() {
   rmdir "$brk"
 }
 
-# nap: sleep for the poll time. A stop signal ends it at once: bash runs a trap during
-# wait, but only after a foreground sleep.
+# nap [SECONDS]: sleep for SECONDS, by default the poll time. A stop signal ends it at
+# once: bash runs a trap during wait, but only after a foreground sleep.
 nap_pid=""
 nap() {
-  sleep "$poll" &
+  sleep "${1:-$poll}" &
   nap_pid=$!
   wait "$nap_pid" || true
   nap_pid=""
@@ -109,52 +189,141 @@ owner=""
 release() {
   [ -z "$nap_pid" ] || kill "$nap_pid" 2>/dev/null || true
   [ -z "$owner" ] || rm -rf "$lock"
+  [ -z "$place" ] || rm -rf "${queue:?}/$place"
 }
 trap release EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# take_lock: wait for the lock. A lock whose process is gone, or that has no pid after
-# 10 s, is stale: remove it.
-take_lock() {
-  local id shown=""
-  while ! mkdir "$lock" 2>/dev/null; do
-    # The state folder went away (a test run removed its tmp folder): make it again, else
-    # mkdir fails for ever.
-    if [ ! -d "$dir" ]; then
-      mkdir -p "$dir" 2>/dev/null || nap
+# places: print the places of the queue, the oldest first. A place is a folder with a
+# 10-digit number, so the glob order is the queue order. A file with such a name is a
+# place with no pid: it is stale after 10 s.
+places() {
+  local p
+  for p in "$queue"/[0-9]*; do
+    [ -e "$p" ] && printf '%s\n' "${p##*/}"
+  done
+  return 0
+}
+
+# join_queue: take the place after the last place of the queue. mkdir makes the place in
+# one step, so two runs cannot take the same number.
+place=""
+join_queue() {
+  local last name
+  while :; do
+    if ! mkdir -p "$queue" 2>/dev/null; then
+      nap
       continue
     fi
+    last=$(places | tail -n 1)
+    printf -v name '%010d' $((10#${last:-0} + 1))
+    if mkdir "$queue/$name" 2>/dev/null; then
+      place=$name
+      holder "$$" >"$queue/$name/pid"
+      return
+    fi
+    # Another run took this number: try the next one at once. Else the folder cannot
+    # change now (a full disk): wait.
+    [ -e "$queue/$name" ] || nap
+  done
+}
+
+# stale ID PATH: exit 0 when the process of ID is gone, or when ID is empty and PATH is
+# older than 10 s (a run that stopped before it wrote its pid).
+stale() {
+  if [ -n "$1" ]; then
+    if alive "$1"; then return 1; fi
+    return 0
+  fi
+  [ "$(age "$2")" -gt 10 ]
+}
+
+# stopped ID: exit 0 when the process of ID is stopped (ctrl+z, a debugger).
+stopped() {
+  [ -n "$1" ] || return 1
+  [[ "$(ps -o stat= -p "${1%%|*}" 2>/dev/null)" == *[Tt]* ]]
+}
+
+# take_lock: wait in the queue, then take the lock. Only the first live place of the
+# queue takes the lock, so the oldest run starts first. Remove a place or a lock whose
+# run is gone.
+take_lock() {
+  local id cmd p ahead msg last_msg="" last=0 now
+  join_queue
+  while :; do
+    # The state folder went away (a test run removed its tmp folder): take a new place.
+    if [ ! -d "$queue/$place" ]; then
+      join_queue
+      continue
+    fi
+    ahead=0
+    while read -r p; do
+      [ "$p" \< "$place" ] || break
+      id=$(cat "$queue/$p/pid" 2>/dev/null || true)
+      if stale "$id" "$queue/$p" || stopped "$id"; then
+        rm -rf "${queue:?}/$p"
+      else
+        ahead=$((ahead + 1))
+      fi
+    done < <(places)
+    if [ "$ahead" -eq 0 ] && mkdir "$lock" 2>/dev/null; then
+      owner=1
+      holder "$$" >"$lock/pid"
+      printf '%s\n' "$lock_cmd" >"$lock/cmd"
+      rm -rf "${queue:?}/$place"
+      place=""
+      return
+    fi
     id=$(cat "$lock/pid" 2>/dev/null || true)
-    if { [ -n "$id" ] && ! alive "$id"; } || { [ -z "$id" ] && [ "$(age "$lock")" -gt 10 ]; }; then
+    if [ -d "$lock" ] && stale "$id" "$lock"; then
       break_stale "$id" || nap
       continue
     fi
-    if [ -z "$shown" ]; then
-      say "waits for another start (pid ${id%%|*})."
-      shown=1
+    # Write why it waits at once, when the reason changes, and each 60 s.
+    msg=""
+    [ "$ahead" -eq 0 ] || msg="$ahead start$([ "$ahead" -eq 1 ] || echo s) before it"
+    if [ -n "$id" ]; then
+      cmd=$(cat "$lock/cmd" 2>/dev/null || true)
+      msg="${msg:+$msg, }pid ${id%%|*}${cmd:+ ($cmd)} holds the lock"
+    fi
+    now=$(date +%s)
+    if [ -n "$msg" ] && { [ "$msg" != "$last_msg" ] || [ $((now - last)) -ge 60 ]; }; then
+      say "waits for its turn: $msg."
+      last_msg=$msg last=$now
     fi
     nap
   done
-  owner=1
-  holder "$$" >"$lock/pid"
 }
 
-# wait_free: wait until the load and the RAM are under the limits. Write why it waits
-# at once, when the reason changes, and each 60 s.
+# wait_free: wait until the load, the RAM and the IO pressure are under the limits. Write
+# why it waits at once, when the reason changes, and each 60 s.
 wait_free() {
-  local load cores mem why kind last_kind="" last=0 now
+  local load cores mem io busy why kind last_kind="" last=0 now
   while :; do
-    load="" cores="" mem=""
-    read -r load cores mem < <(probe 2>/dev/null) || true
+    load="" cores="" mem="" io=""
+    read -r load cores mem io < <(probe 2>/dev/null) || true
+    # A wrong IO field does not stop the start: the script does not wait for the disk.
+    [[ "$io" =~ ^[0-9]+([.,][0-9]+)?$ ]] || io=""
     if ! [[ "$load" =~ ^[0-9]+([.,][0-9]+)?$ && "$cores" =~ ^[0-9]+$ && "$mem" =~ ^[0-9]+$ ]]; then
       say "cannot read the load and the free RAM. The command starts now."
       return
     fi
-    why=$(LC_ALL=C awk -v l="${load/,/.}" -v c="$cores" -v m="$mem" -v ml="${max_load/,/.}" -v mm="$min_mem" 'BEGIN {
+    why=$(LC_ALL=C awk -v l="${load/,/.}" -v c="$cores" -v m="$mem" -v ml="${max_load/,/.}" -v mm="$min_mem" \
+      -v io="${io/,/.}" -v mi="${max_io/,/.}" -v pf="$psi_io" 'BEGIN {
       if (l + 0 > ml * c) printf "CPU\tthe CPU: load %.1f, limit %.1f", l, ml * c
-      else if (m + 0 < mm + 0) printf "RAM\tRAM: %d MB free, limit %d MB", m, mm }')
+      else if (m + 0 < mm + 0) printf "RAM\tRAM: %d MB free, limit %d MB", m, mm
+      else if (io != "" && io + 0 > mi + 0) printf "IO\tthe disk: IO pressure %.1f %% (%s some avg10, limit %g %%)", io, pf, mi }')
     [ -n "$why" ] || return 0
+    # Over the IO limit: check that the disk is busy, else the IO pressure is false.
+    if [ "${why%%$'\t'*}" = IO ]; then
+      # A missing disk file or a wrong sample time does not write an error at each poll.
+      disk_busy 2>/dev/null
+      if [[ "$busy" =~ ^[0-9]+([.,][0-9]+)?$ ]]; then
+        LC_ALL=C awk -v b="${busy/,/.}" -v mb="${min_busy/,/.}" 'BEGIN { exit !(b + 0 >= mb + 0) }' || return 0
+        why="$why, disk ${busy} % busy (limit ${min_busy} %)"
+      fi
+    fi
     kind=${why%%$'\t'*}
     now=$(date +%s)
     if [ "$kind" != "$last_kind" ] || [ $((now - last)) -ge 60 ]; then
