@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""Keep a stdio MCP server connected for the whole Claude session.
+
+  Usage: mcp-keep [--name NAME] [--auth-error REGEX] [--wait SECONDS] -- COMMAND [ARGS...]
+
+Claude Code starts a stdio MCP server once: after a failure, it never starts it again.
+Put mcp-keep in front of the server command in .mcp.json. mcp-keep is the MCP server for
+Claude, and it runs COMMAND as the real server behind it.
+
+  --name NAME          the name in the log lines and the cache (default: base name of
+                       COMMAND)
+  --auth-error REGEX   an error text that means an old token: start the server again and
+                       send the call once more (default: 401, unauthorized, ...)
+  --wait SECONDS       the longest wait of a request for a server start (default 20)
+
+mcp-keep starts COMMAND at once. When the start fails, it tries again after 5, 10, 20, 40
+and then each 60 seconds, with no end. A request of Claude ends that delay. While the
+server is down, Claude gets the tools of the last good run (the cache in
+${XDG_CACHE_HOME:-~/.cache}/mcp-keep/NAME/server.json), and a call gets an error text with
+the last stderr line of the server. When the server comes up with other tools, Claude
+gets notifications/tools/list_changed. When the server exits, mcp-keep starts it again at
+once. When a call gives an auth error (an old token, for example after a deploy), it
+starts the server again, which reads a new token, and sends the call once more: at most
+one auth restart each 60 seconds.
+
+With MCP_KEEP_DIRECT=1, mcp-keep runs COMMAND in its own place (exec): no restart, no
+cache, and a failed start reaches Claude. A health check sets it, for example board-ro
+check: through mcp-keep, claude mcp list always tells "Connected".
+
+stdout carries only JSON-RPC. The log lines go to stderr with the prefix "mcp-keep NAME:",
+and Claude Code writes them in its MCP log.
+"""
+import argparse
+import json
+import os
+import queue
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+PROTOCOL = "2025-11-25"
+DEFAULT_AUTH_ERROR = r"401|unauthori[sz]ed|token is malformed|invalid token|bad credentials"
+USAGE = "mcp-keep [--name NAME] [--auth-error REGEX] [--wait SECONDS] -- COMMAND [ARGS...]"
+# The time that the first start waits for the initialize of Claude, to send its params.
+CLIENT_GRACE = 1.0
+
+
+def env_float(name, default):
+    try:
+        return float(os.environ[name])
+    except (KeyError, ValueError):
+        return default
+
+
+def env_delays():
+    try:
+        delays = [float(x) for x in os.environ["MCP_KEEP_DELAYS"].split(",") if x.strip()]
+    except (KeyError, ValueError):
+        delays = []
+    return delays or [5.0, 10.0, 20.0, 40.0, 60.0]
+
+
+DELAYS = env_delays()
+INIT_TIMEOUT = env_float("MCP_KEEP_INIT_TIMEOUT", 60.0)
+KILL_AFTER = env_float("MCP_KEEP_KILL_AFTER", 5.0)
+FIRST_WAIT = env_float("MCP_KEEP_FIRST_WAIT", 10.0)
+AUTH_GAP = env_float("MCP_KEEP_AUTH_GAP", 60.0)
+# A server that was up this long and then exits starts again at once. A shorter run counts
+# as a failed start, so a server that exits after each start gets the backoff.
+STABLE = env_float("MCP_KEEP_STABLE", 60.0)
+
+_log_lock = threading.Lock()
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(prog="mcp-keep", usage=USAGE)
+    parser.add_argument("--name")
+    parser.add_argument("--auth-error", default=DEFAULT_AUTH_ERROR)
+    parser.add_argument("--wait", type=float, default=20.0)
+    if "--" not in argv or argv.index("--") == len(argv) - 1:
+        sys.stderr.write("usage: " + USAGE + "\n")
+        sys.exit(2)
+    i = argv.index("--")
+    opts = parser.parse_args(argv[:i])
+    opts.command = argv[i + 1:]
+    opts.name = opts.name or os.path.basename(opts.command[0])
+    opts.auth_error = re.compile(opts.auth_error, re.IGNORECASE)
+    return opts
+
+
+class Keeper:
+    def __init__(self, opts):
+        self.opts = opts
+        self.events = queue.Queue()
+        self.out = sys.stdout.buffer
+        # The server process of the start number gen, and its state: down, starting, up.
+        self.gen = 0
+        self.proc = None
+        self.state = "down"
+        self.failures = 0
+        self.up_since = 0.0
+        self.retry = None
+        self.init_sent = False
+        self.server_init = None
+        self.last_stderr = None
+        # The requests of mcp-keep to the server: id -> kind.
+        self.own_seq = 0
+        self.own_pending = {}
+        # Requests of Claude that the server has, by id, and the ones that wait for a start.
+        self.forwarded = {}
+        self.queued = []
+        # The auth restarts: the time of the last one, and the ids sent once more.
+        self.last_auth = -AUTH_GAP
+        self.resent = set()
+        # The ids of forwarded requests that Claude cancelled: their answers are dropped.
+        self.cancelled = set()
+        # Claude: its initialize, the one that waits for an answer, the last tools it got.
+        self.client_init = None
+        self.init_waiting = None
+        self.sent_tools = None
+        # Timers: [when, callback, live].
+        self.timers = []
+        self.cache_path = os.path.join(
+            os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+            "mcp-keep", opts.name, "server.json")
+        self.cache = self.load_cache()
+
+    # Output.
+
+    def log(self, text):
+        with _log_lock:
+            sys.stderr.write("mcp-keep %s: %s\n" % (self.opts.name, text))
+            sys.stderr.flush()
+
+    def to_claude(self, msg):
+        try:
+            self.out.write(json.dumps(msg).encode() + b"\n")
+            self.out.flush()
+        except (BrokenPipeError, OSError):
+            # Claude went away: end as at the end of its stdin.
+            self.events.put(("claude_eof",))
+
+    def to_server(self, msg):
+        if self.proc is None:
+            return
+        try:
+            self.proc.stdin.write(json.dumps(msg).encode() + b"\n")
+            self.proc.stdin.flush()
+        except (BrokenPipeError, ValueError, OSError):
+            pass
+
+    def own_request(self, method, params, kind):
+        self.own_seq += 1
+        rid = "mcp-keep-%d" % self.own_seq
+        self.own_pending[rid] = kind
+        msg = {"jsonrpc": "2.0", "id": rid, "method": method}
+        if params is not None:
+            msg["params"] = params
+        self.to_server(msg)
+
+    def down_text(self):
+        return "%s MCP server is down: %s. mcp-keep starts it again on its own: call again in a minute." % (
+            self.opts.name, self.last_stderr or "no output")
+
+    def answer_down(self, msg):
+        """Answer a request that the server cannot answer now. A tools/list gets the tools
+        of the cache, so that a later start can tell Claude that the tools changed."""
+        if msg.get("method") == "tools/list":
+            self.sent_tools = list((self.cache or {}).get("tools") or [])
+            self.to_claude({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": self.sent_tools}})
+        else:
+            self.to_claude(self.down_answer(msg))
+
+    def down_answer(self, msg):
+        text = self.down_text()
+        if msg.get("method") == "tools/call":
+            return {"jsonrpc": "2.0", "id": msg["id"],
+                    "result": {"content": [{"type": "text", "text": text}], "isError": True}}
+        return {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603, "message": text}}
+
+    # Timers.
+
+    def after(self, secs, callback):
+        timer = [time.monotonic() + secs, callback, True]
+        self.timers.append(timer)
+        return timer
+
+    def cancel(self, timer):
+        if timer is not None:
+            timer[2] = False
+
+    def next_timeout(self):
+        self.timers = [t for t in self.timers if t[2]]
+        if not self.timers:
+            return None
+        return max(0.0, min(t[0] for t in self.timers) - time.monotonic())
+
+    def run_timers(self):
+        now = time.monotonic()
+        for timer in sorted([t for t in self.timers if t[2] and t[0] <= now], key=lambda t: t[0]):
+            if timer[2]:
+                timer[2] = False
+                timer[1]()
+
+    # The cache of the last good run.
+
+    def load_cache(self):
+        try:
+            with open(self.cache_path) as f:
+                cache = json.load(f)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as e:
+            self.log("the cache %s is not valid, so no cache: %s" % (self.cache_path, e))
+            return None
+        if not (isinstance(cache, dict) and isinstance(cache.get("capabilities"), dict)
+                and isinstance(cache.get("serverInfo"), dict) and isinstance(cache.get("tools"), list)):
+            self.log("the cache %s has an old format, so no cache" % self.cache_path)
+            return None
+        return cache
+
+    def save_cache(self, tools):
+        init = self.server_init or {}
+        cache = {"capabilities": init.get("capabilities") or {}, "serverInfo": init.get("serverInfo") or {},
+                 "instructions": init.get("instructions"), "tools": tools}
+        tmp = "%s.%d.tmp" % (self.cache_path, os.getpid())
+        try:
+            os.makedirs(os.path.dirname(self.cache_path), exist_ok=True)
+            with open(tmp, "w") as f:
+                json.dump(cache, f)
+            os.replace(tmp, self.cache_path)
+        except OSError as e:
+            self.log("cannot write the cache %s: %s" % (self.cache_path, e))
+        self.cache = cache
+
+    # Readers: each one puts events on the queue. The main thread owns the state.
+
+    def read_claude(self):
+        stdin = sys.stdin.buffer
+        while True:
+            line = stdin.readline()
+            if not line:
+                self.events.put(("claude_eof",))
+                return
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                self.log("skipped a line from Claude that is not JSON")
+                continue
+            if isinstance(msg, dict):
+                self.events.put(("claude", msg))
+
+    def read_server(self, gen, proc):
+        while True:
+            line = proc.stdout.readline()
+            if not line:
+                break
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                self.log("skipped a server line that is not JSON: %s" % line.decode(errors="replace").strip())
+                continue
+            if isinstance(msg, dict):
+                self.events.put(("server", gen, msg))
+        self.events.put(("server_exit", gen, proc.wait()))
+
+    def read_stderr(self, gen, proc):
+        while True:
+            line = proc.stderr.readline()
+            if not line:
+                return
+            text = line.decode(errors="replace").rstrip("\n")
+            with _log_lock:
+                sys.stderr.write(text + "\n")
+                sys.stderr.flush()
+            self.events.put(("stderr", gen, text))
+
+    # The server.
+
+    def start_server(self):
+        self.cancel(self.retry)
+        self.retry = None
+        self.gen += 1
+        self.own_pending = {}
+        self.init_sent = False
+        try:
+            self.proc = subprocess.Popen(
+                self.opts.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, start_new_session=True)
+        except OSError as e:
+            self.log("cannot start the server: %s" % e)
+            self.last_stderr = str(e)
+            self.proc = None
+            self.state = "down"
+            self.schedule_retry()
+            return
+        self.state = "starting"
+        gen = self.gen
+        self.log("started the server (start %d, pid %d)" % (gen, self.proc.pid))
+        for target in (self.read_server, self.read_stderr):
+            threading.Thread(target=target, args=(gen, self.proc), daemon=True).start()
+        if self.client_init is not None:
+            self.send_init()
+        else:
+            self.after(CLIENT_GRACE, lambda: self.gen == gen and self.send_init())
+        self.after(INIT_TIMEOUT, lambda: self.init_timed_out(gen))
+
+    def send_init(self):
+        if self.init_sent or self.state != "starting":
+            return
+        self.init_sent = True
+        params = dict((self.client_init or {}).get("params") or {})
+        params.setdefault("capabilities", {})
+        params.setdefault("clientInfo", {"name": "mcp-keep", "version": "1"})
+        params["protocolVersion"] = PROTOCOL
+        self.own_request("initialize", params, "initialize")
+
+    def init_timed_out(self, gen):
+        if self.gen == gen and self.state == "starting":
+            self.log("the server gave no initialize answer in %g s" % INIT_TIMEOUT)
+            self.stop_server()
+            self.schedule_retry()
+
+    def schedule_retry(self):
+        delay = DELAYS[min(self.failures, len(DELAYS) - 1)]
+        self.failures += 1
+        self.log("next start in %g s" % delay)
+        self.cancel(self.retry)
+        self.retry = self.after(delay, self.start_now)
+
+    def start_now(self):
+        if self.state == "down":
+            self.start_server()
+
+    def stop_server(self):
+        proc, self.proc = self.proc, None
+        self.state = "down"
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            proc.terminate()
+        try:
+            proc.wait(KILL_AFTER)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            proc.wait()
+
+    def server_up(self, result):
+        self.server_init = result
+        self.state = "up"
+        self.up_since = time.monotonic()
+        self.to_server({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self.log("the server is up")
+        if self.init_waiting is not None:
+            self.answer_initialize(self.init_waiting)
+        self.own_request("tools/list", None, "tools")
+        queued, self.queued = self.queued, []
+        for msg, timer in queued:
+            self.cancel(timer)
+            self.forward(msg)
+
+    def server_exit(self, code):
+        was_up = self.state == "up"
+        self.log("the server exited with %s" % code)
+        self.proc = None
+        self.state = "down"
+        self.fail_forwarded()
+        if was_up and time.monotonic() - self.up_since >= STABLE:
+            # The first try after an exit of a server that ran a while runs at once.
+            self.failures = 0
+            self.start_server()
+        else:
+            self.schedule_retry()
+
+    def fail_forwarded(self, keep=None):
+        """Answer each forwarded request of Claude with the down text, except keep."""
+        forwarded, self.forwarded = self.forwarded, {}
+        for rid, msg in forwarded.items():
+            if msg is not keep and "method" in msg:
+                self.answer_down(msg)
+
+    def is_auth_error(self, sent, msg):
+        rx = self.opts.auth_error
+        if isinstance(msg.get("error"), dict):
+            return bool(rx.search(str(msg["error"].get("message", ""))))
+        result = msg.get("result")
+        if sent.get("method") != "tools/call" or not isinstance(result, dict) or not result.get("isError"):
+            return False
+        return any(isinstance(c, dict) and c.get("type") == "text" and rx.search(str(c.get("text", "")))
+                   for c in result.get("content") or [])
+
+    def auth_restart(self, sent):
+        """Start the server again, so that it reads a new token, and send sent once more."""
+        self.last_auth = time.monotonic()
+        self.resent.add(json.dumps(sent.get("id")))
+        self.log("auth error: start the server again and send the request once more")
+        self.fail_forwarded()
+        self.stop_server()
+        self.failures = 0
+        self.queue_request(sent)
+
+    # Claude.
+
+    def answer_initialize(self, msg):
+        self.init_waiting = None
+        if self.state == "up":
+            result = dict(self.server_init)
+        elif self.cache is not None:
+            result = {"capabilities": dict(self.cache["capabilities"]), "serverInfo": self.cache["serverInfo"]}
+            if self.cache.get("instructions"):
+                result["instructions"] = self.cache["instructions"]
+        else:
+            result = {"capabilities": {}, "serverInfo": {"name": self.opts.name, "version": "mcp-keep"}}
+        caps = dict(result.get("capabilities") or {})
+        tools = dict(caps.get("tools") or {})
+        tools["listChanged"] = True
+        caps["tools"] = tools
+        result["capabilities"] = caps
+        result["protocolVersion"] = PROTOCOL
+        self.to_claude({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+
+    def forward(self, msg):
+        if "id" in msg:
+            self.forwarded[msg["id"]] = msg
+        self.to_server(msg)
+
+    def queue_request(self, msg):
+        def give_up():
+            if any(m is msg for m, _ in self.queued):
+                self.queued = [(m, t) for m, t in self.queued if m is not msg]
+                self.answer_down(msg)
+        self.queued.append((msg, self.after(self.opts.wait, give_up)))
+        self.start_now()
+
+    def on_claude(self, msg):
+        method = msg.get("method")
+        if method is None:
+            # An answer to a request of the server.
+            if self.state == "up":
+                self.to_server(msg)
+        elif method == "initialize":
+            self.client_init = msg
+            if self.state == "starting":
+                self.send_init()
+            if self.state == "up" or self.cache is not None:
+                self.answer_initialize(msg)
+            else:
+                self.init_waiting = msg
+                self.after(FIRST_WAIT, lambda: self.init_waiting is msg and self.answer_initialize(msg))
+                self.start_now()
+        elif method == "notifications/initialized":
+            pass
+        elif method == "ping" and "id" in msg:
+            self.to_claude({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+        elif self.client_init is None and "id" in msg:
+            # A probe before initialize (Claude sends server/discover): answer it at once.
+            # A late answer to a request that Claude gave up drops the whole connection.
+            self.to_claude({"jsonrpc": "2.0", "id": msg["id"],
+                            "error": {"code": -32601, "message": "method not found: %s" % method}})
+        elif method == "notifications/cancelled":
+            self.on_cancelled(msg)
+        elif self.state == "up":
+            self.forward(msg)
+        elif "id" not in msg:
+            pass
+        elif method == "tools/list":
+            self.answer_down(msg)
+            self.start_now()
+        else:
+            self.queue_request(msg)
+
+    def on_cancelled(self, msg):
+        """Claude gave up a request: it must get no answer for it any more."""
+        params = msg.get("params")
+        rid = params.get("requestId") if isinstance(params, dict) else None
+        for m, timer in self.queued:
+            if m.get("id") == rid:
+                self.cancel(timer)
+        self.queued = [(m, t) for m, t in self.queued if m.get("id") != rid]
+        if rid in self.forwarded:
+            del self.forwarded[rid]
+            self.cancelled.add(json.dumps(rid))
+        if self.state == "up":
+            self.to_server(msg)
+
+    def on_server(self, msg):
+        rid = msg.get("id")
+        if "method" not in msg and rid in self.own_pending:
+            kind = self.own_pending.pop(rid)
+            if kind == "initialize":
+                if isinstance(msg.get("result"), dict):
+                    self.server_up(msg["result"])
+                else:
+                    self.log("the server refused initialize: %s" % json.dumps(msg.get("error")))
+                    self.stop_server()
+                    self.schedule_retry()
+            elif kind == "tools" and isinstance(msg.get("result"), dict):
+                tools = msg["result"].get("tools") or []
+                self.save_cache(tools)
+                if self.sent_tools is not None and tools != self.sent_tools:
+                    self.to_claude({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+            return
+        if "method" not in msg:
+            if json.dumps(rid) in self.cancelled:
+                self.cancelled.discard(json.dumps(rid))
+                return
+            sent = self.forwarded.pop(rid, None)
+            if sent is not None:
+                key = json.dumps(rid)
+                again = key in self.resent
+                self.resent.discard(key)
+                if (not again and self.is_auth_error(sent, msg)
+                        and time.monotonic() - self.last_auth >= AUTH_GAP):
+                    self.auth_restart(sent)
+                    return
+                if sent.get("method") == "tools/list" and isinstance(msg.get("result"), dict):
+                    self.sent_tools = msg["result"].get("tools") or []
+        self.to_claude(msg)
+
+    def run(self):
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: threading.Thread(
+                target=self.events.put, args=(("signal",),), daemon=True).start())
+        threading.Thread(target=self.read_claude, daemon=True).start()
+        try:
+            self.start_server()
+            while True:
+                try:
+                    event = self.events.get(timeout=self.next_timeout())
+                except queue.Empty:
+                    event = None
+                if event is not None and event[0] in ("claude_eof", "signal"):
+                    return 0
+                # One bad message must not end mcp-keep: Claude would lose the server.
+                try:
+                    if event is not None:
+                        self.on_event(event)
+                    self.run_timers()
+                except Exception as e:  # noqa: BLE001
+                    self.log("error, skipped: %s: %s" % (type(e).__name__, e))
+        finally:
+            self.stop_server()
+
+    def on_event(self, event):
+        kind = event[0]
+        if kind == "claude":
+            self.on_claude(event[1])
+        elif kind == "stderr":
+            if event[2].strip():
+                self.last_stderr = event[2].strip()
+        elif event[1] != self.gen or self.proc is None:
+            return
+        elif kind == "server":
+            self.on_server(event[2])
+        elif kind == "server_exit":
+            self.server_exit(event[2])
+
+
+def main():
+    opts = parse_args(sys.argv[1:])
+    if os.environ.get("MCP_KEEP_DIRECT") == "1":
+        # Python ignores SIGPIPE and SIGXFSZ, and exec keeps that: give the server the
+        # defaults, as Popen does in the keeper mode.
+        for sig in (signal.SIGPIPE, signal.SIGXFSZ):
+            signal.signal(sig, signal.SIG_DFL)
+        try:
+            os.execvp(opts.command[0], opts.command)
+        except OSError as e:
+            sys.stderr.write("mcp-keep %s: cannot start the server: %s\n" % (opts.name, e))
+            # As a shell: 127 for a command that is not found, 126 for one that cannot run.
+            sys.exit(127 if isinstance(e, FileNotFoundError) else 126)
+    code = Keeper(opts).run()
+    # The reader threads still block in a read: a normal exit aborts on their locks.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except OSError:
+            pass
+    os._exit(code)
+
+
+if __name__ == "__main__":
+    main()
