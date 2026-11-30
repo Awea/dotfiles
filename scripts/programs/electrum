@@ -1,0 +1,82 @@
+#!/bin/zsh
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+# Linux only. On macOS, the Brewfile installs the electrum cask.
+[[ "$(uname)" == Linux ]] || { echo "Skip: Linux only"; exit 0; }
+
+# Electrum - Bitcoin wallet
+# https://electrum.org/
+electrum_vsn=4.8.4
+appimage="electrum-${electrum_vsn}-x86_64.AppImage"
+release_url="https://download.electrum.org/${electrum_vsn}"
+# Release key of ThomasV, the Electrum author, as given on https://electrum.org/
+thomasv_fpr=6694D8DE7BE8EE5631BED9502BD5824B7F9470E6
+thomasv_key_url="https://raw.githubusercontent.com/spesmilo/electrum/master/pubkeys/ThomasV.asc"
+bin_dest=/usr/local/bin/electrum
+desktop_dest="$HOME/.local/share/applications/electrum.desktop"
+icon_dest="$HOME/.local/share/icons/hicolor/128x128/apps/electrum.png"
+
+tmp_dir="$(mktemp -d)"
+export GNUPGHOME="$tmp_dir/gnupg"
+# Stop the gpg-agent of the throwaway keyring before its folder goes
+trap 'gpgconf --kill gpg-agent 2>/dev/null || true; rm -rf "$tmp_dir"' EXIT
+
+# The AppImage needs libfuse2. Ubuntu 24.04 renames the package libfuse2t64.
+if ! ldconfig -p | grep 'libfuse\.so\.2 ' >/dev/null; then
+  if apt-cache show libfuse2t64 >/dev/null 2>&1; then
+    sudo apt install -y libfuse2t64
+  else
+    sudo apt install -y libfuse2
+  fi
+fi
+
+curl -fL "$release_url/$appimage" -o "$tmp_dir/$appimage"
+curl -fL "$release_url/$appimage.asc" -o "$tmp_dir/$appimage.asc"
+curl -fL "$thomasv_key_url" -o "$tmp_dir/ThomasV.asc"
+
+# Check the signature in a keyring of its own, with only the pinned key.
+# The .asc holds the signatures of more developers: gpg fails on their
+# missing keys, so the script reads the status lines and not the exit code.
+mkdir -m 700 "$GNUPGHOME"
+gpg --batch --quiet --import "$tmp_dir/ThomasV.asc"
+gpg --batch --status-fd 1 --verify "$tmp_dir/$appimage.asc" "$tmp_dir/$appimage" \
+  >"$tmp_dir/status" 2>/dev/null || true
+# Accept only a signature with GOODSIG (good, and not by a revoked or expired
+# key) whose VALIDSIG line gives the pinned primary key in its last field.
+# NEWSIG starts each signature of the .asc.
+if ! awk -v fpr="$thomasv_fpr" '
+  $2 == "NEWSIG" { good = 0 }
+  $2 == "GOODSIG" { good = 1 }
+  $2 == "VALIDSIG" && good && $NF == fpr { ok = 1 }
+  END { exit !ok }' "$tmp_dir/status"; then
+  echo "Error: no valid signature of ThomasV ($thomasv_fpr) on $appimage" >&2
+  grep -E 'SIG|KEY' "$tmp_dir/status" >&2 || true
+  exit 1
+fi
+
+sudo install -m 755 "$tmp_dir/$appimage" "$bin_dest"
+
+# Copy the icon out of the AppImage that the signature check accepted
+(cd "$tmp_dir" && "$bin_dest" --appimage-extract electrum.png >/dev/null)
+mkdir -p "$(dirname "$icon_dest")"
+cp "$tmp_dir/squashfs-root/electrum.png" "$icon_dest"
+
+# Add a shortcut. StartupWMClass lets the dock match the window to the shortcut.
+mkdir -p "$(dirname "$desktop_dest")"
+cat <<EOT > "$desktop_dest"
+[Desktop Entry]
+Name=Electrum
+Comment=Bitcoin wallet
+Exec=$bin_dest %u
+Icon=$icon_dest
+StartupWMClass=electrum
+Terminal=false
+Type=Application
+Categories=Finance;Network;
+MimeType=x-scheme-handler/bitcoin;x-scheme-handler/lightning;
+EOT
+
+echo "Installed Electrum $electrum_vsn at $bin_dest"
