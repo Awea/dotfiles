@@ -68,6 +68,8 @@ Nouns and structure:
 - Define an abbreviation at its first use.
 - One topic for each paragraph, six sentences at most.
 - Steps go in a numbered list, one action for each item, in the imperative.
+  In a reply that asks the user to choose, number only the answer options, and write
+  the steps as bullets.
 - A list item can be a short label ("Frontend receives session JWT"). Keep a label short:
   it needs no article.
 - Safety text: WARNING (injury), CAUTION (damage), NOTE (information only). Put it just
@@ -79,7 +81,8 @@ Nouns and structure:
   a command, a path or a snippet. Prose comes after it.
 - **Start with the answer, and stop when the answer is done.** The last line is the last
   fact or the next action.
-- **Number a multi-step task**: one bounded action for each step.
+- **Number a multi-step task**: one bounded action for each step. When the reply asks the
+  user to choose, number only the answer options, so that a number answer has one meaning.
 - **Five action items at most** in a list of things the reader must act on. Split a longer
   list into "do now" and "later". Reference lists have no cap.
 - **End with one action** when work stays open: one thing the reader can do in under two

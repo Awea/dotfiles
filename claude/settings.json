@@ -3,7 +3,9 @@
     "CLAUDE_CODE_SUBAGENT_MODEL": "claude-sonnet-5-5",
     "FORCE_HYPERLINK": "1",
     "MCP_TIMEOUT": "60000",
-    "ENABLE_CLAUDEAI_MCP_SERVERS": "false"
+    "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "FORCE_AUTOUPDATE_PLUGINS": "1"
   },
   "model": "opus",
   "attribution": {
@@ -17,6 +19,20 @@
           {
             "type": "command",
             "command": "python3 $HOME/.claude/skills/ste-writing/hooks/ste-gate.py"
+          },
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/tmp-link-guard.py\"; [ -f \"$f\" ] || exit 0; python3 \"$f\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/turn-status.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\" end",
+            "timeout": 5
           }
         ]
       }
@@ -27,6 +43,15 @@
           {
             "type": "command",
             "command": "bash $HOME/.claude/skills/ste-writing/hooks/ste-inject.sh"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/turn-status.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\" start",
+            "timeout": 5
           }
         ]
       }
@@ -64,6 +89,48 @@
             "type": "command",
             "command": "f=\"$HOME/.claude/hooks/plugin-file-overrides.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/settings-link-check.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/turn-status.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\" start",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/session-env.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^(startup|clear)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/reviewr-follow.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c 'rex __internal session-start --agent claude --feature-session-naming=false 2>/dev/null || true'",
+            "timeout": 5
           }
         ]
       }
@@ -90,6 +157,75 @@
           {
             "type": "command",
             "command": "f=\"$HOME/.claude/hooks/when-free-guard.py\"; [ -f \"$f\" ] || exit 0; python3 \"$f\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/superpowers-commit-guard.py\"; [ -f \"$f\" ] || exit 0; python3 \"$f\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "^(Bash|Grep|Glob)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/disk-search-guard.py\"; [ -f \"$f\" ] || exit 0; python3 \"$f\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/turn-status.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\" start",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/turn-status.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\" end",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/turn-status.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\" start",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/turn-status.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\" start",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(Edit|Write|MultiEdit|NotebookEdit)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/reviewr-follow.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\"",
             "timeout": 10
           }
         ]
@@ -138,7 +274,32 @@
   "permissions": {
     "deny": [
       "SendFeedback",
-      "ReportFindings"
+      "ReportFindings",
+      "Bash(find / *)",
+      "Bash(find /)",
+      "Bash(cat *.env)",
+      "Bash(cat *env.*.sh)",
+      "Bash(cat *.secret)",
+      "Bash(cat *.secret.*)",
+      "Bash(cat *docker-compose.secrets.*)",
+      "Bash(cat *gcp-credentials.json)",
+      "Bash(cat *imgproxy-pro.json)",
+      "Bash(cat *appsignal-log-config.conf)",
+      "Bash(git secret cat*)",
+      "Bash(git secret reveal*)",
+      "Bash(git-secret cat*)",
+      "Bash(git-secret reveal*)",
+      "Read(//**/.env)",
+      "Read(//**/*.env)",
+      "Read(//**/env.*.sh)",
+      "Read(//**/*.secret)",
+      "Read(//**/*.secret.*)",
+      "Read(//**/secret/**)",
+      "Read(//**/secrets/**)",
+      "Read(//**/docker-compose.secrets.*)",
+      "Read(//**/gcp-credentials.json)",
+      "Read(//**/imgproxy-pro.json)",
+      "Read(//**/appsignal-log-config.conf)"
     ]
   },
   "skillOverrides": {

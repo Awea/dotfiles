@@ -1,0 +1,211 @@
+#!/usr/bin/env bats
+# Tests for claude/hooks/turn-status.sh. REX_TURN_TTY sends the reports to a file in place
+# of the terminal, so that no test writes to the real pane.
+# Run: bats claude/hooks/test/
+# shellcheck disable=SC2030,SC2031 # Each test sets its own env: bats runs each test in a subshell.
+
+SCRIPT="$BATS_TEST_DIRNAME/../turn-status.sh"
+
+setup() {
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
+  export REX_BLOCK=block:01a2-fake REX_TURN_TTY="$BATS_TEST_TMPDIR/tty"
+  : >"$REX_TURN_TTY"
+  MARK="$XDG_STATE_HOME/claude-turn/01a2-fake"
+}
+
+# hook EVENT JSON: run the hook for EVENT (end or start) with JSON on stdin.
+hook() { run bash -c 'printf %s "$2" | "$1" "$3"' _ "$SCRIPT" "$2" "$1"; }
+
+@test "the end of a turn writes the turn record and a mark" {
+  hook end '{"hook_event_name":"Stop","session_id":"s1"}'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;id=turn:state=done:app=claude-code\033\\' ]
+  [ -f "$MARK" ]
+}
+
+@test "the start of a turn after an end clears the turn record and the mark" {
+  hook end '{"hook_event_name":"Stop"}'
+  : >"$REX_TURN_TTY"
+  hook start '{"hook_event_name":"UserPromptSubmit","prompt":"go"}'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=turn\033\\' ]
+  [ ! -e "$MARK" ]
+}
+
+@test "a tool of the main agent clears the turn record" {
+  hook end '{"hook_event_name":"Stop"}'
+  : >"$REX_TURN_TTY"
+  hook start '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'
+  [ "$status" -eq 0 ]
+  grep -qF 'state=clear:id=turn' "$REX_TURN_TTY"
+  [ ! -e "$MARK" ]
+}
+
+@test "a tool of a subagent keeps the turn record" {
+  hook end '{"hook_event_name":"Stop"}'
+  : >"$REX_TURN_TTY"
+  hook start '{"hook_event_name":"PreToolUse","agent_id":"a1","agent_type":"general-purpose","tool_name":"Bash"}'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+  [ -f "$MARK" ]
+}
+
+@test "a start with no mark writes nothing" {
+  hook start '{"hook_event_name":"PreToolUse","tool_name":"Bash"}'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+@test "the start finds the terminal of the end in the mark" {
+  hook end '{"hook_event_name":"Stop"}'
+  other="$BATS_TEST_TMPDIR/other-tty"
+  printf '%s\n' "$other" >"$MARK"
+  : >"$other"
+  unset REX_TURN_TTY
+  export REX_TURN_PID=1
+  hook start '{"hook_event_name":"UserPromptSubmit"}'
+  [ "$status" -eq 0 ]
+  grep -qF 'state=clear:id=turn' "$other"
+}
+
+@test "does nothing outside Rex" {
+  unset REX_BLOCK
+  hook end '{"hook_event_name":"Stop"}'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+  [ ! -e "$XDG_STATE_HOME/claude-turn" ]
+}
+
+@test "a turn end with no terminal exits 0 and writes no mark" {
+  unset REX_TURN_TTY
+  # The search for a terminal starts at pid 1: no parent has one.
+  export REX_TURN_PID=1
+  hook end '{"hook_event_name":"Stop"}'
+  [ "$status" -eq 0 ]
+  [ ! -e "$MARK" ]
+}
+
+@test "with no mark, the end writes no turn record: no start would clear it" {
+  : >"$BATS_TEST_TMPDIR/file"
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/file"
+  hook end '{"hook_event_name":"Stop"}'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+# The Stop input of an agent that ended its turn to wait for its own background job.
+# shellcheck disable=SC2016 # The backticks are Markdown in the message, not a command.
+WAIT_JOB='{"hook_event_name":"Stop","last_assistant_message":"State, step 3 of 5.\n\nI wait for `job-a` and `job-b`.\n","background_tasks":[{"id":"b1","type":"shell","status":"running","description":"Wait for job-a"}],"session_crons":[]}'
+
+@test "an end that waits for its own background job keeps the agent working" {
+  hook end "$WAIT_JOB"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ ! -s "$REX_TURN_TTY" ]
+  [ ! -e "$MARK" ]
+}
+
+@test "an end that waits for its own background job clears an old turn record" {
+  hook end '{"hook_event_name":"Stop"}'
+  : >"$REX_TURN_TTY"
+  hook end "$WAIT_JOB"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=turn\033\\' ]
+  [ ! -e "$MARK" ]
+}
+
+@test "an end that waits for a wakeup of the session keeps the agent working" {
+  hook end '{"hook_event_name":"Stop","last_assistant_message":"I wait for the next check.","background_tasks":[],"session_crons":[{"id":"c1","schedule":"5 10 24 11 *","recurring":false,"prompt":"go"}]}'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+  [ ! -e "$MARK" ]
+}
+
+@test "an end that waits for a job with no background work shows done: nothing wakes the agent" {
+  hook end '{"hook_event_name":"Stop","last_assistant_message":"I wait for job-a.","background_tasks":[],"session_crons":[]}'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+  [ -f "$MARK" ]
+}
+
+@test "an end with a question to the user shows done, also while a background shell runs" {
+  hook end '{"hook_event_name":"Stop","last_assistant_message":"I wait for job-a.\n\nDo you agree with A?","background_tasks":[{"id":"b1","type":"shell","status":"running","description":"old shell"}]}'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+  [ -f "$MARK" ]
+}
+
+@test "a failed turn shows done, also after a wait line and with a background task" {
+  hook end '{"hook_event_name":"StopFailure","error":"server_error","last_assistant_message":"I wait for job-a.","background_tasks":[{"id":"b1","type":"shell","status":"running","description":"job-a"}]}'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a wait line that ends on a question to the user shows done" {
+  hook end '{"hook_event_name":"Stop","last_assistant_message":"I wait for job-a. Do you agree with A?","background_tasks":[{"id":"b1","type":"shell","status":"running","description":"job-a"}]}'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a bold wait line keeps the agent working" {
+  hook end '{"hook_event_name":"Stop","last_assistant_message":"**I wait for** job-a.","background_tasks":[{"id":"b1","type":"shell","status":"running","description":"job-a"}]}'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+# The Stop input of an agent whose background reviewer runs, with any last line.
+reviewer_end() {
+  hook end "$(jq -cn --arg m "$1" '{hook_event_name:"Stop",last_assistant_message:$m,background_tasks:[{id:"a1",type:"subagent",status:"running",description:"Review the branch",agent_type:"reviewer"}],session_crons:[]}')"
+}
+
+@test "an end while a background subagent runs keeps the agent working, with any wording" {
+  reviewer_end $'Summary.\n\nI still wait for the reviewer.'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+  [ ! -e "$MARK" ]
+  reviewer_end 'The whole-branch review is still running.'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+@test "an end with a question while a background subagent runs keeps the agent working: the subagent wakes it" {
+  # shellcheck disable=SC2016 # The backticks are Markdown in the message, not a command.
+  reviewer_end 'I wait for the reviewer. When it has no findings, can I push `abc123`?'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+  [ ! -e "$MARK" ]
+}
+
+@test "an end while a background workflow runs keeps the agent working" {
+  hook end '{"hook_event_name":"Stop","last_assistant_message":"The workflow runs.","background_tasks":[{"id":"w1","type":"workflow","status":"running","description":"wf","name":"wf"}]}'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+@test "an end while a background subagent runs clears an old turn record" {
+  hook end '{"hook_event_name":"Stop"}'
+  : >"$REX_TURN_TTY"
+  reviewer_end 'The review runs.'
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=turn\033\\' ]
+  [ ! -e "$MARK" ]
+}
+
+@test "a failed turn shows done, also while a background subagent runs" {
+  hook end '{"hook_event_name":"StopFailure","error":"server_error","last_assistant_message":"I wait for the reviewer.","background_tasks":[{"id":"a1","type":"subagent","status":"running","description":"Review"}]}'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a still-wait line keeps the agent working while its background job runs" {
+  hook end '{"hook_event_name":"Stop","last_assistant_message":"I still wait for job-a.","background_tasks":[{"id":"b1","type":"shell","status":"running","description":"job-a"}]}'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+@test "an end with no wait line and only a background shell shows done: a dev server never wakes the agent" {
+  hook end '{"hook_event_name":"Stop","last_assistant_message":"The server runs on port 4000.","background_tasks":[{"id":"b1","type":"shell","status":"running","description":"mix phx.server"}]}'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}

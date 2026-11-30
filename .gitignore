@@ -14,8 +14,8 @@ antibody/zsh_plugins.sh
 # See: https://gitlab.com/Mayeu/m
 bin.symlink/m
 
-# Superpowers specs and plans
-docs/superpowers/
+# Superpowers specs and plans, in all folders
+**/docs/superpowers/
 
 # Python bytecode
 __pycache__/

@@ -5,9 +5,9 @@ argument-hint: "What will the next session be used for?"
 disable-model-invocation: true
 ---
 
-<!-- Source: https://github.com/mattpocock/skills/blob/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d/skills/productivity/handoff/SKILL.md (MIT, Matt Pocock), with a file name and a completion criterion added -->
+<!-- Source: https://github.com/mattpocock/skills/blob/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d/skills/productivity/handoff/SKILL.md (MIT, Matt Pocock), with a file name, a completion criterion and a folder that a reboot keeps -->
 
-Write a handoff document summarising the current conversation so a fresh agent can continue the work. Save it as `handoff-<topic>-<YYYY-MM-DD>.md` in the temporary directory of the user's OS (`$TMPDIR`, else `/tmp`; `%TEMP%` on Windows) - not the current workspace.
+Write a handoff document summarising the current conversation so a fresh agent can continue the work. Save it as `handoff-<topic>-<YYYY-MM-DD>.md` in `~/.cache/claude-shown/handoff/` (make the folder first) - not the current workspace, and not a temporary folder: a reboot deletes it.
 
 Include a "suggested skills" section in the document, naming which skills the next agent should call the Skill tool for.
 

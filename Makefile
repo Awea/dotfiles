@@ -23,7 +23,7 @@ endif
 
 ## Create symbolic links for files/folders with a .symlink suffix
 .PHONY: links
-links: $(symlink_paths) $(sublime_links) antibody/zsh_plugins.sh $(HOME)/.config/direnv $(HOME)/.config/nix config/nix/os.conf $(HOME)/.config/zed/settings.json $(HOME)/.config/zed/keymap.json $(HOME)/.config/fresh/config.json $(HOME)/.config/fresh/themes/herdr-graphite.json $(HOME)/.config/leaf/config.toml $(HOME)/.claude/CLAUDE.md $(HOME)/.claude/rules/elixir.md $(HOME)/.claude/settings.json $(HOME)/.claude/statusline.sh $(HOME)/.claude/agents/reviewer.md $(HOME)/.claude/hooks/plugin-skill-overrides.sh $(HOME)/.claude/hooks/when-free-guard.py $(HOME)/.claude/hooks/review-agent-type.sh $(HOME)/.claude/hooks/plugin-file-overrides.sh $(HOME)/.claude/plugin-overrides $(HOME)/.config/ghostty/config.ghostty $(HOME)/.config/ghostty/os.ghostty $(HOME)/.claude/skills/handoff $(HOME)/.claude/skills/ste-writing $(HOME)/.claude/skills/writing-for-agents $(HOME)/.claude/skills/retro $(HOME)/.claude/skills/grilling $(HOME)/.claude/skills/domain-modeling $(HOME)/.claude/skills/prototype $(HOME)/.claude/skills/project-tool-check $(HOME)/.claude/skills/board-orchestrator $(HOME)/.claude/skills/ok
+links: $(symlink_paths) $(sublime_links) antibody/zsh_plugins.sh $(HOME)/.config/direnv $(HOME)/.config/nix config/nix/os.conf $(HOME)/.config/zed/settings.json $(HOME)/.config/zed/keymap.json $(HOME)/.config/fresh/config.json $(HOME)/.config/fresh/themes/herdr-graphite.json $(HOME)/.config/leaf/config.toml $(HOME)/.claude/CLAUDE.md $(HOME)/.claude/rules/elixir.md $(HOME)/.claude/settings.json $(HOME)/.claude/statusline.sh $(HOME)/.claude/agents/reviewer.md $(HOME)/.claude/hooks/plugin-skill-overrides.sh $(HOME)/.claude/hooks/when-free-guard.py $(HOME)/.claude/hooks/superpowers-commit-guard.py $(HOME)/.claude/hooks/disk-search-guard.py $(HOME)/.claude/hooks/review-agent-type.sh $(HOME)/.claude/hooks/plugin-file-overrides.sh $(HOME)/.claude/hooks/turn-status.sh $(HOME)/.claude/hooks/session-env.sh $(HOME)/.claude/hooks/settings-link-check.sh $(HOME)/.claude/hooks/tmp-link-guard.py $(HOME)/.claude/hooks/reviewr-follow.sh $(HOME)/.config/obsidian-second-brain/.env $(HOME)/.claude/plugin-overrides $(HOME)/.config/ghostty/config.ghostty $(HOME)/.config/ghostty/os.ghostty $(HOME)/.claude/skills/handoff $(HOME)/.claude/skills/ste-writing $(HOME)/.claude/skills/writing-for-agents $(HOME)/.claude/skills/retro $(HOME)/.claude/skills/grilling $(HOME)/.claude/skills/domain-modeling $(HOME)/.claude/skills/prototype $(HOME)/.claude/skills/wayfinder $(HOME)/.claude/skills/project-tool-check $(HOME)/.claude/skills/board-orchestrator $(HOME)/.claude/skills/ok
 
 # Create all symlink
 # Documentation: https://www.gnu.org/software/make/manual/html_node/Automatic-Variables.html#Automatic-Variables
@@ -93,9 +93,14 @@ $(HOME)/.claude/rules/elixir.md:
 	@mkdir -p $(dir $@)
 	ln -s $(PWD)/claude/rules/elixir.md $@
 
-$(HOME)/.claude/settings.json:
+# A plain ~/.claude/settings.json (a copy, or a write of Claude Code) moves to
+# settings.json.before-dotfiles-<date>, then the link takes its place. FORCE runs the rule
+# also when the plain file exists. A working link stays: a make in a worktree must not
+# point the live settings at the worktree.
+$(HOME)/.claude/settings.json: FORCE
 	@mkdir -p $(dir $@)
-	ln -s $(PWD)/claude/settings.json $@
+	@if [ -e $@ ] && [ ! -L $@ ]; then b=$@.before-dotfiles-$$(date +%Y%m%d-%H%M%S); mv $@ $$b; echo "$@ moved to $$b"; fi
+	@if [ ! -L $@ ] || [ ! -e $@ ]; then ln -sfn $(PWD)/claude/settings.json $@; echo "$@ links to $(PWD)/claude/settings.json"; fi
 
 # The status line command of claude/settings.json: the context size of the session
 $(HOME)/.claude/statusline.sh:
@@ -116,6 +121,16 @@ $(HOME)/.claude/hooks/when-free-guard.py:
 	@mkdir -p $(dir $@)
 	ln -s $(PWD)/claude/hooks/when-free-guard.py $@
 
+# A PreToolUse hook: refuse a git add or commit of a superpowers spec or plan
+$(HOME)/.claude/hooks/superpowers-commit-guard.py:
+	@mkdir -p $(dir $@)
+	ln -s $(PWD)/claude/hooks/superpowers-commit-guard.py $@
+
+# A PreToolUse hook: refuse a search of the whole disk
+$(HOME)/.claude/hooks/disk-search-guard.py:
+	@mkdir -p $(dir $@)
+	ln -s $(PWD)/claude/hooks/disk-search-guard.py $@
+
 # A PreToolUse hook: a review runs with the reviewer agent type
 $(HOME)/.claude/hooks/review-agent-type.sh:
 	@mkdir -p $(dir $@)
@@ -125,6 +140,38 @@ $(HOME)/.claude/hooks/review-agent-type.sh:
 $(HOME)/.claude/hooks/plugin-file-overrides.sh:
 	@mkdir -p $(dir $@)
 	ln -s $(PWD)/claude/hooks/plugin-file-overrides.sh $@
+
+# Stop, StopFailure, UserPromptSubmit and PreToolUse hooks: tell Rex when the turn ended
+$(HOME)/.claude/hooks/turn-status.sh:
+	@mkdir -p $(dir $@)
+	ln -s $(PWD)/claude/hooks/turn-status.sh $@
+
+# A SessionStart hook: give the vault path of this OS to the Bash tool of Claude Code
+$(HOME)/.claude/hooks/session-env.sh:
+	@mkdir -p $(dir $@)
+	ln -s $(PWD)/claude/hooks/session-env.sh $@
+
+# A SessionStart hook: warn when ~/.claude/settings.json is not the link to the dotfiles
+$(HOME)/.claude/hooks/settings-link-check.sh:
+	@mkdir -p $(dir $@)
+	ln -s $(PWD)/claude/hooks/settings-link-check.sh $@
+
+# A Stop hook: block a reply that links a file in /tmp, because a reboot deletes it
+$(HOME)/.claude/hooks/tmp-link-guard.py:
+	@mkdir -p $(dir $@)
+	ln -s $(PWD)/claude/hooks/tmp-link-guard.py $@
+
+# PostToolUse and SessionStart hooks: point ctrl+b d of Renux at the worktree of the last edit
+$(HOME)/.claude/hooks/reviewr-follow.sh:
+	@mkdir -p $(dir $@)
+	ln -s $(PWD)/claude/hooks/reviewr-follow.sh $@
+
+# The obsidian-second-brain plugin reads the vault path in this file when its hook has no
+# OBSIDIAN_VAULT_PATH, for example in a Claude that Rex started. Made once: the file can
+# hold other keys of the plugin.
+$(HOME)/.config/obsidian-second-brain/.env:
+	@mkdir -p $(dir $@)
+	. ./claude/vault-path.sh && printf 'OBSIDIAN_VAULT_PATH=%s\n' "$$OBSIDIAN_VAULT_PATH" >$@
 
 # Our own versions of plugin files, read by the plugin-file-overrides hook
 $(HOME)/.claude/plugin-overrides:
@@ -168,6 +215,10 @@ $(HOME)/.claude/skills/prototype:
 	@mkdir -p $(dir $@)
 	ln -s $(PWD)/claude/skills/prototype $@
 
+$(HOME)/.claude/skills/wayfinder:
+	@mkdir -p $(dir $@)
+	ln -s $(PWD)/claude/skills/wayfinder $@
+
 $(HOME)/.claude/skills/project-tool-check:
 	@mkdir -p $(dir $@)
 	ln -s $(PWD)/claude/skills/project-tool-check $@
@@ -195,6 +246,11 @@ $(HOME)/.config/%:
 
 antibody/zsh_plugins.sh: antibody/zsh_plugins.txt
 	$(bundle_plugins) < $< > $@
+
+## Run the bats tests of the board orchestrator
+.PHONY: test-orchestrator
+test-orchestrator:
+	bats claude/skills/board-orchestrator/test
 
 define primary
 \033[38;2;166;204;112;1m$(1)\033[0m
@@ -228,20 +284,20 @@ help:
 		if ($$0 ~ /^.PHONY: [a-zA-Z0-9_-]+$$/) { \
 			helpCommand = substr($$0, index($$0, ":") + 2); \
 			if (helpMessage) { \
-				printf "    $(call primary,%-14s)%s\n", \
+				printf "    $(call primary,%-18s)%s\n", \
 					helpCommand, helpMessage; \
 				helpMessage = ""; \
 			} \
 		} else if ($$0 ~ /^[a-zA-Z\-\_0-9.]+:/) { \
 			helpCommand = substr($$0, 0, index($$0, ":")); \
 			if (helpMessage) { \
-				printf "    $(call primary,%-14s)%s\n", \
+				printf "    $(call primary,%-18s)%s\n", \
 					helpCommand, helpMessage; \
 				helpMessage = ""; \
 			} \
 		} else if ($$0 ~ /^##/) { \
 			if (helpMessage) { \
-				helpMessage = helpMessage "\n                  " substr($$0, 3); \
+				helpMessage = helpMessage "\n                      " substr($$0, 3); \
 			} else { \
 				helpMessage = substr($$0, 3); \
 			} \

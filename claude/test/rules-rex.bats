@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Tests for the Rex rules in claude/CLAUDE.md.
-# Run: ASDF_BATS_VERSION=1.8.2 bats claude/test/
+# Run: bats claude/test/
 
 rules="$BATS_TEST_DIRNAME/../CLAUDE.md"
 
@@ -30,7 +30,9 @@ rules="$BATS_TEST_DIRNAME/../CLAUDE.md"
 }
 
 @test "the Rex block has the reviewr-target line" {
-  grep -qF '~/.config/rex/bin/reviewr-target <worktree root> <short base SHA>' "$rules"
+  grep -qF '`~/.config/rex/bin/reviewr-target <worktree root>`.' "$rules"
+  run grep -qF 'reviewr-target <worktree root> <' "$rules"
+  [ "$status" -eq 1 ]
 }
 
 @test "the Rex block keeps the block ID, waits again, keeps shared resources, names tabs" {
@@ -46,7 +48,7 @@ rules="$BATS_TEST_DIRNAME/../CLAUDE.md"
 }
 
 @test "no rex rule uses --focus without =false" {
-  run bash -c "grep -n 'rex run' '$rules' | grep -v -- '--focus=false'"
+  run bash -c "grep -n 'rex run -' '$rules' | grep -v -- '--focus=false'"
   [ "$output" = "" ]
 }
 
@@ -58,9 +60,16 @@ rules="$BATS_TEST_DIRNAME/../CLAUDE.md"
 }
 
 @test "the reviewr and job name bullets use the Renux condition" {
-  grep -qF 'In Renux (`REX_BLOCK` set), first run' "$rules"
-  grep -qF 'Outside Renux, give the short SHA of the base' "$rules"
+  grep -qF 'In Renux (`REX_BLOCK` set), run' "$rules"
+  grep -qF 'Outside Renux, give the worktree root and the short SHA of the base' "$rules"
   grep -qF -- '- In Renux, write the tab name of a job, not its block ID.' "$rules"
+}
+
+@test "the reviewr handoff is its own rule, for a user ask and for the end of the loop" {
+  grep -qxF '## Reviewr handoff' "$rules"
+  grep -qF 'when the user asks to review it by hand' "$rules"
+  grep -qF 'Do not check out the branch and do not change your folder for it.' "$rules"
+  grep -qF 'ends, hand the branch to the user (see Reviewr handoff).' "$rules"
 }
 
 @test "the Rex block has the rex-tab-name line" {

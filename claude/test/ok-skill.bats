@@ -1,10 +1,13 @@
 #!/usr/bin/env bats
 # Tests for the ok skill (claude/skills/ok/SKILL.md) and its link. /ok closes a board
 # worker when no work is left.
-# Run: ASDF_BATS_VERSION=1.8.2 bats claude/test/
+# Run: bats claude/test/
 
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 SKILL="$REPO/claude/skills/ok/SKILL.md"
+
+# The skill text on one line, so that a phrase can wrap.
+flat() { tr -s ' \n' ' ' <"$SKILL"; }
 
 @test "make links the ok skill" {
   run make -n -C "$REPO" PWD="$REPO" HOME="$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR/.claude/skills/ok"
@@ -39,9 +42,26 @@ SKILL="$REPO/claude/skills/ok/SKILL.md"
   [ "$status" -eq 1 ]
 }
 
-@test "the ok skill keeps an open PR when the card stays open or has a follow-up" {
-  grep -qF 'RESULT: WAITS FOR USER' "$SKILL"
-  grep -qF '## Vault changes' "$SKILL"
+@test "the ok skill keeps an open PR only when the report has a follow-up" {
+  flat | grep -qF 'except when the report has a follow-up task for that PR under `## Vault changes`.'
+}
+
+# On 2026-11-27, /ok closed a worker with RESULT: WAITS FOR USER and two open PRs: that
+# report made the open PRs not left.
+@test "the ok skill counts a report that waits for the user as left" {
+  flat | grep -qF 'starts with `RESULT: WAITS FOR USER`, the user must act. It is left'
+  run grep -F 'The card then stays open' "$SKILL"
+  [ "$status" -eq 1 ]
+}
+
+# A worker can take /ok as an answer of the user and write RESULT: DONE in the report.
+@test "the ok skill keeps the RESULT line of the report" {
+  flat | grep -qF '`/ok` is not an answer of the user: keep the RESULT line unless the work changed.'
+}
+
+# The same worker took the branch of an open PR as not left.
+@test "the ok skill lets the PR check decide on the branch of an open PR" {
+  flat | grep -qF 'When the PR of that branch is open, step 4 tells if the branch is left.'
 }
 
 @test "the ok skill does not do the remaining work" {

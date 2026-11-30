@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Tests for the reviewer agent type (claude/agents/reviewer.md) and its link.
-# Run: ASDF_BATS_VERSION=1.8.2 bats claude/test/
+# Run: bats claude/test/
 
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 AGENT="$REPO/claude/agents/reviewer.md"
@@ -36,12 +36,14 @@ frontmatter() { awk '/^---$/ { n++; next } n == 1' "$AGENT"; }
 
 @test "the global rules keep the final review and run the reviewr loop only on request" {
   rules="$REPO/claude/CLAUDE.md"
-  grep -q 'Run a final whole-branch review before a merge or a push' "$rules"
+  grep -q 'Run a final whole-branch review once for each branch' "$rules"
   grep -q 'Run the review loop only when the user asks for it' "$rules"
-  grep -q 'is the final whole-branch review of a superpowers skill: run it once' "$rules"
+  grep -q 'This review is the final whole-branch review of a superpowers skill.' "$rules"
   grep -q '^description: .*When the user asks for the review loop, send each new range' "$AGENT"
   grep -q 'presses `B`, types the short SHA of the base commit' "$rules"
-  grep -qF '~/.config/rex/bin/reviewr-target <worktree root> <short base SHA>' "$rules"
+  grep -qF '`~/.config/rex/bin/reviewr-target <worktree root>`.' "$rules"
+  run grep -qF 'reviewr-target <worktree root> <' "$rules"
+  [ "$status" -eq 1 ]
   run grep -q 'replaces the final whole-branch review of a superpowers skill' "$rules"
   [ "$status" -eq 1 ]
   grep -q 'send the rejected findings with their reasons' "$rules"
@@ -53,4 +55,23 @@ frontmatter() { awk '/^---$/ { n++; next } n == 1' "$AGENT"; }
 @test "the reviewer reads the coding standards of the repo" {
   grep -q '(`CLAUDE.md`, `AGENTS.md`, `CODING_STANDARDS.md`)' "$AGENT"
   grep -q '`CODING_STANDARDS.md` holds the rules that only a review can check: enforce each one' "$AGENT"
+}
+
+@test "the reviewer runs each new test on the code before the fix" {
+  grep -q 'Run each new test on the code before the fix' "$AGENT"
+  grep -q 'git worktree add --detach' "$AGENT"
+  grep -q 'git worktree remove --force' "$AGENT"
+  grep -q 'A new test that passes on the code before the fix cannot fail' "$AGENT"
+  grep -q 'Run each new test of that range on the code before its fix' "$AGENT"
+  grep -q 'and you remove it before you report' "$AGENT"
+  grep -q 'Run the 4 steps in one Bash call' "$AGENT"
+  grep -qF 'wt=$(mktemp -d) && git worktree add --detach' "$AGENT"
+}
+
+@test "the reviewer compares each new mechanism with the codebase and cites each rule" {
+  grep -q 'For each new mechanism of the range, find how the codebase and its dependencies' "$AGENT"
+  grep -q 'grep them in the main checkout' "$AGENT"
+  grep -q 'a guard that no caller needs' "$AGENT"
+  grep -q 'also gives the `path:line` of the existing pattern' "$AGENT"
+  grep -q '`CODING_STANDARDS.md:line` of the rule' "$AGENT"
 }
