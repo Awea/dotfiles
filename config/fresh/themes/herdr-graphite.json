@@ -3,6 +3,11 @@
   "extends": "terminal",
   "editor": {
     "selection_bg": [57, 68, 84],
-    "selection_modifier": []
+    "selection_modifier": [],
+    "diff_add_bg": [34, 58, 40],
+    "diff_remove_bg": [72, 36, 42],
+    "diff_modify_bg": [62, 54, 32],
+    "diff_add_highlight_bg": [44, 80, 52],
+    "diff_remove_highlight_bg": [96, 44, 52]
   }
 }
