@@ -16,10 +16,16 @@ block_info() {
 }
 
 # state SESSION BLOCK: the claude state of BLOCK (idle, working, done, blocked, error), or
-# empty when BLOCK runs no claude.
+# empty when BLOCK runs no claude. It reads the root record (no id). Claude keeps it on
+# working while a background shell runs, also when its turn ended: the record "turn" of
+# claude/hooks/turn-status.sh then tells that claude waits (done).
 state() {
-  block_info "$1" "$2" program_status |
-    jq -r '[.records[]? | select(.app == "claude-code")][0].state // empty'
+  block_info "$1" "$2" program_status | jq -r '
+    [.records[]? | select(.app == "claude-code")] as $all
+    | ([$all[] | select(.id == null)][0] // [$all[] | select(.id != "turn")][0]) as $root
+    | if $root == null then empty
+      elif $root.state == "working" and any($all[]; .id == "turn") then "done"
+      else $root.state // empty end'
 }
 
 # fail SESSION DIR ERROR: a tab that shows the error and the log path.
@@ -46,10 +52,12 @@ run() {
   sleep 0.3
   rex send-key -s "$session" -b "$block" enter
   # Wait for the turn to start, then for idle or done. A turn can stop at a permission
-  # prompt (blocked): wait on, up to 15 minutes.
+  # prompt (blocked): wait on, up to 15 minutes. Before the start, claude can show done:
+  # its last turn ended while a background shell runs (the record "turn").
   deadline=$((SECONDS + ${REX_HANDOFF_WAIT:-900}))
   for _ in $(seq 20); do
-    [[ $(state "$session" "$block") == idle ]] || break
+    st=$(state "$session" "$block")
+    [[ $st == idle || $st == "done" ]] || break
     sleep 0.5
   done
   while :; do

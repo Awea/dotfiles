@@ -50,7 +50,15 @@ session_of() {
 agent_of() {
   local s id status cwd
   IFS=$'\t' read -r s id < <(jq -r '[.session_id, .block_id] | @tsv' <<<"$1")
-  status=$(method "$s" "$id" program_status | jq -c '[.records[]? | select(.app != null)][0] // empty')
+  # The root record of the agent (no id). Claude keeps it on working while a background
+  # shell runs, also when its turn ended: the record "turn" of claude/hooks/turn-status.sh
+  # then tells that the agent waits (done).
+  status=$(method "$s" "$id" program_status | jq -c '
+    [.records[]? | select(.app != null)] as $all
+    | ([$all[] | select(.id == null)][0] // [$all[] | select(.id != "turn")][0]) as $root
+    | if $root == null then empty
+      elif $root.state == "working" and any($all[]; .id == "turn") then $root + {state: "done"}
+      else $root end')
   [ -n "$status" ] || return 0
   cwd=$(method "$s" "$id" process | jq -r '.foreground.cwd // .child.cwd // ""')
   jq -cn --argjson b "$1" --argjson st "$status" --arg cwd "$cwd" '{

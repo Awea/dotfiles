@@ -182,7 +182,7 @@ rex.action{
 }
 rex.bind("ctrl+b>shift+l", "branches")
 
--- ctrl+b w: the board view of the board app (~/.workspace/board) in a pane above the
+-- ctrl+b w: the board view of the switchboard app (~/.workspace/board) in a pane above the
 -- orchestrator: one column for each status of the workers of its board. The key works only
 -- in the orchestrator pane of a board (bin/board-view-open). When the tab already has a
 -- board view pane, the key focuses it. q in the board view closes the pane.
@@ -214,7 +214,7 @@ rex.action{
       focus = true,
       layout = rex.layout.block{
         flavor = "com.superlogical.terminal.shell",
-        options = { command = { home .. "/.local/bin/board", "view", board }, cwd = home },
+        options = { command = { home .. "/.local/bin/switchboard", "view", board }, cwd = home },
       },
     })
     if err ~= nil then error(err, 0) end
@@ -224,11 +224,14 @@ rex.action{
 rex.bind("ctrl+b>w", "board_view")
 
 -- ctrl+b d: herdr-reviewr in the branch scope on the git root to review (bin/reviewr-pick),
--- zoomed. That is the worktree and base that an agent set with bin/reviewr-target, else the
--- git root of the focused folder and the commit where its branch left the default branch
--- (the upstream on the default branch). It shows the reviewr of that root in the window,
--- else opens one in a split on the right (bin/reviewr.sh). A reviewr pane has the label
--- "reviewr ROOT", or "reviewr ROOT BASE" with a base.
+-- zoomed. That is the worktree that an agent set with bin/reviewr-target, or the worktree
+-- of the last file edit of the agent (claude/hooks/reviewr-follow.sh), else the git root
+-- of the focused folder. The base is always the commit where its branch left the default
+-- branch (the upstream on the default branch): reviewr shows all changes of the branch. It
+-- shows the reviewr of that root and base in the window, else opens one in a split on the
+-- right (bin/reviewr.sh). A reviewr pane has the label "reviewr ROOT", or "reviewr ROOT
+-- BASE" with a base. Known limit: after a rebase moves the fork, ctrl+b d opens a second
+-- reviewr pane, and the old pane keeps the old base: close the old pane.
 rex.action{
   name = "reviewr",
   title = "Review the Branch",
@@ -279,9 +282,13 @@ rex.action{
 }
 rex.bind("ctrl+b>d", "reviewr")
 
--- Resume claude in the panes that lost it at a server restart (bin/claude-resume.sh). Each
--- config load starts the loop. A second loop exits at once.
-rex.exec.start({ bin .. "claude-resume.sh", "loop" }, { detach = true })
+-- After a server restart, Rex resumes Claude in its panes itself (Program Resume: the hook of
+-- rex skill setup and the built-in trust rule claude). board-wake.sh then tells the board
+-- panes whose turn the restart cut to continue. Rex brings back a board view pane (ctrl+b w)
+-- as a shell, with no switchboard command: board-wake.sh starts the board view in it again.
+-- Each config load starts it: it acts once for each server start, and only as a child of
+-- the server.
+rex.exec.start({ os.getenv("HOME") .. "/.claude/skills/board-orchestrator/board-wake.sh" }, { detach = true })
 
 -- ctrl+b i: the activity view of the sidebar, a list of the agents. It shows which program works, is blocked or needs you. ctrl+b I groups it by
 -- session. Renux runs these actions only from a key: rex do -C does nothing.

@@ -34,6 +34,16 @@ shim() { "$BIN/herdr-shim" "$@"; }
   [ "$(jq -r '.result.agents[0].name' <<<"$output")" = agent ]
 }
 
+# Claude keeps its root record on working while a background shell runs. The record
+# "turn" of claude/hooks/turn-status.sh tells that its turn ended: the agent waits.
+@test "agent list gives done for an agent that ended its turn with a background shell" {
+  printf '%s\n' '{"records":[{"state":"working","app":"claude-code"},{"id":"b7","state":"working","app":"claude-code"},{"id":"turn","state":"done","app":"claude-code"}]}' \
+    >"$FAKE_DIR/rex/status-b1.json"
+  run shim agent list
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.result.agents[0].agent_status' <<<"$output")" = "done" ]
+}
+
 @test "agent list in a tab with an agent reads only the blocks of that tab" {
   run shim agent list
   [ "$status" -eq 0 ]

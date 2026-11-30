@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # reviewr-target, reviewr-pick and reviewr.sh: ctrl+b d in Renux opens reviewr on the
-# worktree and base that an agent set with reviewr-target.
+# worktree that an agent set with reviewr-target, on all the changes of its branch.
 
 load helper
 
@@ -15,43 +15,50 @@ setup() {
   mkdir -p "$WT/deep"
 }
 
-@test "reviewr-target writes the record of REX_BLOCK" {
+@test "reviewr-target writes the record of REX_BLOCK with the folder only" {
+  REX_BLOCK=blk1 run "$BIN/reviewr-target" "$WT"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(jq -c . "$REC/blk1.json")" = "$(jq -cn --arg d "$(cd "$WT" && pwd -P)" '{dir: $d}')" ]
+}
+
+@test "reviewr-target with no DIR uses the current folder" {
+  cd "$WT/deep"
+  REX_BLOCK=blk1 run "$BIN/reviewr-target"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .dir "$REC/blk1.json")" = "$(cd "$WT/deep" && pwd -P)" ]
+}
+
+@test "reviewr-target ignores an old BASE argument and tells it" {
   REX_BLOCK=blk1 run "$BIN/reviewr-target" "$WT" abc123
   [ "$status" -eq 0 ]
-  [ "$(jq -r .dir "$REC/blk1.json")" = "$(cd "$WT" && pwd -P)" ]
-  [ "$(jq -r .base "$REC/blk1.json")" = abc123 ]
+  [[ $output == *"reviewr-target: BASE is ignored"* ]]
+  [ "$(jq -r 'has("base")' "$REC/blk1.json")" = false ]
 }
 
 @test "reviewr-target outside Renux exits 2 and writes nothing" {
-  run "$BIN/reviewr-target" "$WT" abc123
+  run "$BIN/reviewr-target" "$WT"
   [ "$status" -eq 2 ]
   [[ $output == *"reviewr-target: run this in a Renux pane (REX_BLOCK is not set)."* ]]
   [ ! -e "$REC" ]
 }
 
-@test "reviewr-target with no BASE writes a null base" {
-  REX_BLOCK=blk1 run "$BIN/reviewr-target" "$WT" ""
-  [ "$status" -eq 0 ]
-  [ "$(jq -r '.base' "$REC/blk1.json")" = null ]
-  [ "$(jq -r '.base == null' "$REC/blk1.json")" = true ]
-}
-
 @test "reviewr-target exits 2 when DIR is not a folder" {
-  REX_BLOCK=blk1 run "$BIN/reviewr-target" "$BATS_TEST_TMPDIR/none" abc
+  REX_BLOCK=blk1 run "$BIN/reviewr-target" "$BATS_TEST_TMPDIR/none"
   [ "$status" -eq 2 ]
   [ ! -e "$REC/blk1.json" ]
 }
 
-@test "reviewr-pick uses the record" {
-  REX_BLOCK=blk1 "$BIN/reviewr-target" "$WT/deep" abc123
+@test "reviewr-pick uses the git root of the record folder" {
+  REX_BLOCK=blk1 "$BIN/reviewr-target" "$WT/deep"
   run "$BIN/reviewr-pick" blk1 "$REPO/sub"
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "$(cd "$WT" && pwd -P)" ]
-  [ "${lines[1]}" = abc123 ]
+  [ -z "${lines[1]}" ]
 }
 
 @test "reviewr-pick falls back to the pane folder when the worktree is gone" {
-  REX_BLOCK=blk1 "$BIN/reviewr-target" "$WT/deep" abc123
+  REX_BLOCK=blk1 "$BIN/reviewr-target" "$WT/deep"
   rm -rf "$WT"
   run "$BIN/reviewr-pick" blk1 "$REPO/sub"
   [ "$status" -eq 0 ]
@@ -156,13 +163,39 @@ clone_with_work() {
   [ -z "${lines[1]}" ]
 }
 
-@test "reviewr-pick gives a base for the folder of a record with no base" {
+@test "reviewr-pick gives the fork of the branch in the folder of the record" {
   clone_with_work
   git -C "$CL" switch -q -c work
   commit "$CL" work
-  REX_BLOCK=blk1 "$BIN/reviewr-target" "$CL" ""
+  REX_BLOCK=blk1 "$BIN/reviewr-target" "$CL"
   run "$BIN/reviewr-pick" blk1 "$REPO/sub"
   [ "${lines[0]}" = "$(cd "$CL" && pwd -P)" ]
+  [ "${lines[1]}" = "$FORK" ]
+}
+
+@test "reviewr-pick ignores the base of an old record and shows all the branch" {
+  clone_with_work
+  git -C "$CL" switch -q -c work
+  commit "$CL" work
+  commit "$CL" more
+  mkdir -p "$REC"
+  jq -n --arg d "$CL" --arg b "$(git -C "$CL" rev-parse --short HEAD~1)" \
+    '{dir: $d, base: $b}' >"$REC/blk1.json"
+  run "$BIN/reviewr-pick" blk1 "$REPO/sub"
+  [ "${lines[0]}" = "$(cd "$CL" && pwd -P)" ]
+  [ "${lines[1]}" = "$FORK" ]
+}
+
+@test "reviewr-pick follows a rebase of the branch with an old record base" {
+  clone_with_work
+  git -C "$CL" switch -q -c work master~1
+  commit "$CL" work
+  # The old reviewr-target wrote the fork before the rebase as the base.
+  mkdir -p "$REC"
+  jq -n --arg d "$CL" --arg b "$(git -C "$CL" rev-parse --short master~1)" \
+    '{dir: $d, base: $b}' >"$REC/blk1.json"
+  git -C "$CL" -c user.name=t -c user.email=t@t -c commit.gpgsign=false rebase -q master
+  run "$BIN/reviewr-pick" blk1 "$REPO/sub"
   [ "${lines[1]}" = "$FORK" ]
 }
 
@@ -222,28 +255,29 @@ SH
   for t in env bash git; do ln -s "$(command -v "$t")" "$nojq/$t"; done
   printf '#!/bin/sh\ntouch "%s/jq-used"\nexec %s "$@"\n' "$BATS_TEST_TMPDIR" "$real_jq" >"$HOME/.local/bin/jq"
   chmod +x "$HOME/.local/bin/jq"
-  REX_BLOCK=blk1 "$BIN/reviewr-target" "$WT" abc123
+  REX_BLOCK=blk1 "$BIN/reviewr-target" "$WT"
   rm -f "$BATS_TEST_TMPDIR/jq-used"
   PATH="$nojq" run "$BIN/reviewr-pick" blk1 "$REPO/sub"
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "$(cd "$WT" && pwd -P)" ]
-  [ "${lines[1]}" = abc123 ]
   [ -e "$BATS_TEST_TMPDIR/jq-used" ]
 }
 
-@test "a path and a base with a space go from reviewr-target to reviewr.sh" {
+@test "a path with a space goes from reviewr-target to reviewr.sh with the fork" {
   fake_reviewr
+  clone_with_work
   local sp="$BATS_TEST_TMPDIR/my repo"
-  git init -q "$sp"
-  REX_BLOCK=blk1 "$BIN/reviewr-target" "$sp" "my base"
+  git -C "$CL" worktree add -q -b work "$sp" 2>/dev/null
+  commit "$sp" work
+  REX_BLOCK=blk1 "$BIN/reviewr-target" "$sp"
   local picked root base
   picked=$("$BIN/reviewr-pick" blk1 "$REPO")
   root=$(printf '%s\n' "$picked" | sed -n 1p)
   base=$(printf '%s\n' "$picked" | sed -n 2p)
-  [ "$base" = "my base" ]
+  [ "$base" = "$FORK" ]
   run "$BIN/reviewr.sh" "$root" "$base"
   [ "$status" -eq 0 ]
-  [[ $output == *"args=--base my base $(cd "$sp" && pwd -P)"* ]]
+  [[ $output == *"args=--base $FORK $(cd "$sp" && pwd -P)"* ]]
 }
 
 @test "herdr-shim gives the reviewr config of config/rex" {

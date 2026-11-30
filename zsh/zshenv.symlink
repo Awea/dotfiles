@@ -10,3 +10,31 @@ fi
 
 # Radicle
 export PATH="$PATH:$HOME/.radicle/bin"
+
+# Rex 0.1.0-preview.23 sets no REX_SESSION in a new terminal, only REX_BLOCK. The scripts,
+# the Rex API and the agent rules still need the session ID: rex whoami gives it. The
+# export makes one call for each pane: the child shells get it from the env.
+if [[ -z ${REX_SESSION:-} && -n ${REX_BLOCK:-} ]] && (( $+commands[rex] )); then
+  REX_SESSION=$(rex --autostart=false whoami --json 2>/dev/null |
+    sed -n 's/.*"session_id": *"\([^"]*\)".*/\1/p' | head -n 1)
+  if [[ -n $REX_SESSION ]]; then export REX_SESSION; else unset REX_SESSION; fi
+fi
+
+# Rex: a pane gets the environment of the Rex server. With linger, a rex
+# command at boot can start the server before the desktop login. The server
+# and all its panes then have no DISPLAY, and `pass -c` or xclip fail with
+# "No X11 or Wayland display detected". The desktop login writes its display
+# to the systemd user manager: read it from there. ~/.zshenv runs it, so the
+# `zsh -c` shells of a Claude Code worker get it too.
+if [[ -n ${REX_BLOCK:-} && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ]] \
+  && (( $+commands[systemctl] )); then
+  () {
+    local line
+    for line in "${(@f)$(systemctl --user show-environment 2>/dev/null)}"; do
+      case $line in
+        # systemd quotes a value with special characters as $'...': unquote it.
+        (DISPLAY=?*|WAYLAND_DISPLAY=?*|XAUTHORITY=?*) export "${line%%=*}=${(Q)${line#*=}}" ;;
+      esac
+    done
+  }
+fi

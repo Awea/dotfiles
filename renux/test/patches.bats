@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Tests of the Renux patches and of look.sh.
-# Run: ASDF_BATS_VERSION=1.8.2 bats renux/test/
+# Run: bats renux/test/
 # shellcheck disable=SC2030,SC2031 # Each test sets its own env: bats runs each test in a subshell.
 
 setup() {
@@ -219,4 +219,27 @@ setup() {
   grep -qxF '+    pub fn starterOf(records: []const json.Value) ?[]const u8 {' "$p"
   grep -qF 'row.child-row { margin-left: 18px; }' "$p"
   grep -qxF '+                if (want.child) row.as(gtk.Widget).addCssClass("child-row");' "$p"
+}
+
+@test "the turn record of an agent that waits counts over its working records" {
+  p="$repo/renux/patches/turn-record.patch"
+  grep -qxF '+    fn statusRecord(records: []const json.Value) ?json.Value {' "$p"
+  grep -qxF '+                if (eql(id, "turn")) {' "$p"
+  grep -qxF '+        if (turn != null and best != null and best_rank == 2) return turn;' "$p"
+  grep -qxF '+    test statusRecord {' "$p"
+  grep -qxF '+                const best = statusRecord(json.array(payload, "records"));' "$p"
+}
+
+@test "the eye of a pane title watches its command, and the sidebar shows the watch" {
+  p="$repo/renux/patches/watch-pane.patch"
+  grep -qxF '+pub fn watchState(on: bool, info: ?*const BlockInfo) ?Watch {' "$p"
+  grep -qxF '+    const base = watch_test_dir orelse std.mem.span(glib.getUserStateDir());' "$p"
+  grep -qxF '+    return std.fmt.bufPrintSentinel(buf, "{s}/renux/watch/{s}", .{ base, block_id }, 0) catch null;' "$p"
+  grep -qxF '+        if (b.from_watch) return;' "$p"
+  grep -qxF '+    fn markSeen(b: *BlockInfo) void {' "$p"
+  grep -qxF '+pub fn tabRank(watch: ?Watch, status: @import("../rex/server.zig").StatusKind, attention: bool) u8 {' "$p"
+  grep -qxF '+            .{ "pane-watch", watchPane },' "$p"
+  grep -qxF '+            wb.as(gtk.Actionable).setActionName("app.pane-watch");' "$p"
+  grep -qxF '+            @import("../app/small_actions.zig").watchSet(id, false);' "$p"
+  grep -qF 'renux/watch/$REX_BLOCK' "$repo/zsh/pane-watch.zsh"
 }

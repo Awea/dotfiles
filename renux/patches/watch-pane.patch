@@ -1,0 +1,552 @@
+diff --git a/src/app/app.zig b/src/app/app.zig
+index df27c61..251996e 100644
+--- a/src/app/app.zig
++++ b/src/app/app.zig
+@@ -12,6 +12,7 @@ const gsk = @import("gsk");
+ const pango = @import("pango");
+ const adw = @import("adw");
+ const server_mod = @import("../rex/server.zig");
++const small_actions = @import("small_actions.zig");
+ const updates = @import("../rex/updates.zig");
+ const view = @import("../rex/view.zig");
+ const termview = @import("../terminal/termview.zig");
+@@ -157,6 +158,9 @@ const css =
+     \\.pane-card.joined.focused .pane-title .title { color: @accent_color; }
+     \\.pane-title { min-height: 38px; padding: 0 6px 0 12px; }
+     \\.pane-tools > * { margin-left: 2px; }
++    \\.pane-watch { min-width: 26px; min-height: 26px; padding: 0; border-radius: 7px; font-size: 14px; }
++    \\.pane-watch.off { opacity: 0; transition: opacity 120ms; }
++    \\.pane-card.focused .pane-watch.off, .pane-card:hover .pane-watch.off { opacity: 0.5; }
+     \\.pane-title .title { font-weight: 500; font-size: 1em; }
+     \\.pane-card:not(.focused) .pane-title .title { color: @renux_secondary; }
+     \\.pane-tools { opacity: 0; transition: opacity 120ms; }
+@@ -2009,8 +2013,11 @@ pub const App = struct {
+                 var headed = false;
+                 for (v.windows) |*w| for (w.layers) |l| for (l.blocks) |blk| {
+                     if (!blk.isTerminal()) continue;
+-                    const info = s.blockInfo(blk.id) orelse continue;
+-                    if (!programs.listsAsAgent(info.program, if (info.has_status) info.status_app else null)) continue;
++                    // A pane whose command the person watches is listed as an agent is.
++                    if (small_actions.watchState(small_actions.watchIsOn(blk.id), s.blockInfo(blk.id)) == null) {
++                        const info = s.blockInfo(blk.id) orelse continue;
++                        if (!programs.listsAsAgent(info.program, if (info.has_status) info.status_app else null)) continue;
++                    }
+                     if (!headed) {
+                         headed = true;
+                         plan.append(gpa, .{ .kind = .session, .host = h, .session = session, .key = hashParts(&.{ "session", h.page, session.id, "agents" }) }) catch return;
+@@ -2043,11 +2050,21 @@ pub const App = struct {
+     fn fillState(mark: *RowMark, h: *Host, block_id: []const u8) void {
+         const info = h.server.blockInfo(block_id);
+         const prog: ?[]const u8 = if (info) |i| ((if (i.has_status) i.status_app else null) orelse i.program) else null;
+-        const status = if (info) |i| (if (i.has_status) i.status else .other) else .other;
++        // The watch of the command of the pane (the eye of its title): 👀 while it runs, then
++        // ✅ or ❌ with the command and its exit code until the person looks at the pane.
++        const watch = small_actions.watchState(small_actions.watchIsOn(block_id), info);
++        const status: server_mod.StatusKind = if (watch) |w| switch (w) {
++            .running => .working,
++            .passed => .done,
++            .failed => .failed,
++        } else if (info) |i| (if (i.has_status) i.status else .other) else .other;
+         // The agent's own sentence, in place of Working, Done and Idle. Needs you and Failed
+         // stay: the person has to act on them.
+-        const summary: ?[]const u8 = if (info) |i| (if (i.summary) |t| (if (t.len > 0) t else null) else null) else null;
+-        const agent = if (info) |i| i.has_status or summary != null else false;
++        const summary: ?[]const u8 = if (watch) |w| switch (w) {
++            .running => if (info) |i| i.program else null,
++            .passed, .failed => if (info) |i| i.message else null,
++        } else if (info) |i| (if (i.summary) |t| (if (t.len > 0) t else null) else null) else null;
++        const agent = watch != null or if (info) |i| i.has_status or summary != null else false;
+         if (mark.sub) |sub| {
+             const word: []const u8 = switch (status) {
+                 .working => "Working",
+@@ -2056,7 +2073,7 @@ pub const App = struct {
+                 .done => "Done",
+                 .other => "Idle",
+             };
+-            const said = if (status == .blocked or status == .failed) word else (summary orelse word);
++            const said = if (watch == null and (status == .blocked or status == .failed)) word else (summary orelse word);
+             var sbuf: [321]u8 = undefined;
+             const n2 = @min(said.len, sbuf.len - 1);
+             @memcpy(sbuf[0..n2], said[0..n2]);
+@@ -2073,13 +2090,18 @@ pub const App = struct {
+         hasher.update(prog orelse "");
+         hasher.update(std.mem.asBytes(&status));
+         hasher.update(std.mem.asBytes(&agent));
++        hasher.update(std.mem.asBytes(&watch));
+         if (info) |i| hasher.update(std.mem.asBytes(&i.attention));
+         const key = hasher.final() | 1;
+         if (key != mark.tile_for) if (mark.line) |line| {
+             mark.tile_for = key;
+             if (mark.tile) |old| line.remove(old);
+             // An agent shows its state as an emoji, in place of the program's tile.
+-            const tile = if (agent) blk: {
++            const tile = if (watch) |w| blk: {
++                const l = gtk.Label.new(small_actions.watchEmoji(w).ptr);
++                l.as(gtk.Widget).addCssClass("status-emoji");
++                break :blk l.as(gtk.Widget);
++            } else if (agent) blk: {
+                 const l = gtk.Label.new(switch (status) {
+                     .working => "⏳",
+                     .blocked => "✋",
+@@ -2109,17 +2131,14 @@ pub const App = struct {
+             // The first pass looks only at the focused pane, the second at the others.
+             if ((pass == 0) != std.mem.eql(u8, blk.id, focused)) continue;
+             if (!blk.isTerminal()) continue;
+-            const info = s.blockInfo(blk.id) orelse continue;
+-            if (!programs.listsAsAgent(info.program, if (info.has_status) info.status_app else null)) continue;
+-            const summary = if (info.summary) |t| t.len > 0 else false;
+-            if (!info.has_status and !summary) continue;
+-            const status = if (info.has_status) info.status else .other;
+-            const rank: u8 = switch (status) {
+-                .blocked => 6,
+-                .failed => 5,
+-                .done => if (info.attention) 4 else 2,
+-                .working => 3,
+-                .other => 1,
++            // A watched command ranks with the agents: small_actions.tabRank.
++            const watch = small_actions.watchState(small_actions.watchIsOn(blk.id), s.blockInfo(blk.id));
++            const rank: u8 = if (watch != null) small_actions.tabRank(watch, .other, false) else agent: {
++                const info = s.blockInfo(blk.id) orelse continue;
++                if (!programs.listsAsAgent(info.program, if (info.has_status) info.status_app else null)) continue;
++                const summary = if (info.summary) |t| t.len > 0 else false;
++                if (!info.has_status and !summary) continue;
++                break :agent small_actions.tabRank(null, if (info.has_status) info.status else .other, info.attention);
+             };
+             if (rank > best_rank) {
+                 best = blk.id;
+@@ -3409,6 +3428,7 @@ pub const App = struct {
+             return true;
+         }
+         if (eql(u8, name, "copy_id")) return a.did(copyPaneId);
++        if (eql(u8, name, "watch")) return a.did(watchPane);
+         if (eql(u8, name, "close")) return a.did(closePane);
+         if (eql(u8, name, "float")) return a.did(floatPane);
+         if (eql(u8, name, "focus_next")) return a.focusStep(1);
+@@ -3841,6 +3861,7 @@ pub const App = struct {
+             .{ "pane-float", floatPane },
+             .{ "pane-minimize", minimizePane },
+             .{ "pane-copy-id", copyPaneId },
++            .{ "pane-watch", watchPane },
+         }) |e| {
+             const action = gio.SimpleAction.new(e[0], glib.VariantType.new("s"));
+             const Thunk = struct {
+@@ -3947,6 +3968,20 @@ pub const App = struct {
+         a.toast("Pane ID copied");
+     }
+ 
++    /// Starts or stops the watch of the command of the focused pane: the zsh of the pane
++    /// reports the end of the command (zsh/pane-watch.zsh of the dotfiles). The title and
++    /// the sidebar show it at once.
++    fn watchPane(a: *App) void {
++        const t = a.target() orelse return;
++        if (a.current) |h| if (h.remote()) return a.toast("A watch needs a pane of this computer");
++        const on = !small_actions.watchIsOn(t[2]);
++        small_actions.watchSet(t[2], on);
++        if (a.current) |h| h.workspace.blockChanged(t[2]);
++        a.refreshRows();
++        a.updateEye();
++        a.toast(if (on) "Watching the command of the pane" else "Watch stopped");
++    }
++
+     fn closePane(a: *App) void {
+         const t = a.target() orelse return;
+         t[0].closeBlock(t[1], t[2]);
+diff --git a/src/app/small_actions.zig b/src/app/small_actions.zig
+index 67113c9..545c69f 100644
+--- a/src/app/small_actions.zig
++++ b/src/app/small_actions.zig
+@@ -1,10 +1,12 @@
+ //! The small client actions that don't need space in the window's action router.
+ const std = @import("std");
+ const gtk = @import("gtk");
++const glib = @import("glib");
+ const adw = @import("adw");
+ const App = @import("app.zig").App;
+ const Host = @import("app.zig").Host;
+ const Server = @import("../rex/server.zig").Server;
++const BlockInfo = @import("../rex/server.zig").BlockInfo;
+ const settings = @import("../settings/settings.zig");
+ const filterdialog = @import("../ui/filterdialog.zig");
+ const paths = @import("../terminal/paths.zig");
+@@ -39,6 +41,84 @@ pub fn perform(a: *App, action: []const u8) bool {
+     return true;
+ }
+ 
++/// The folder that holds renux/watch: a test's own folder, else the XDG state folder.
++pub var watch_test_dir: ?[]const u8 = null;
++
++/// The flag file of the watch of a pane: STATE/renux/watch/BLOCK. The eye of the pane title
++/// makes it, and zsh/pane-watch.zsh of the dotfiles reports the end of the command of that
++/// pane and removes it. Null for an ID that is not a plain file name.
++fn watchFlag(buf: []u8, block_id: []const u8) ?[:0]const u8 {
++    if (block_id.len == 0 or block_id[0] == '.' or std.mem.indexOfScalar(u8, block_id, '/') != null) return null;
++    const base = watch_test_dir orelse std.mem.span(glib.getUserStateDir());
++    return std.fmt.bufPrintSentinel(buf, "{s}/renux/watch/{s}", .{ base, block_id }, 0) catch null;
++}
++
++/// Whether the person watches the command of a pane.
++pub fn watchIsOn(block_id: []const u8) bool {
++    var buf: [1024]u8 = undefined;
++    const f = watchFlag(&buf, block_id) orelse return false;
++    return glib.fileTest(f.ptr, .{ .exists = true }) != 0;
++}
++
++/// Starts or stops the watch of the command of a pane.
++pub fn watchSet(block_id: []const u8, on: bool) void {
++    var buf: [1024]u8 = undefined;
++    const f = watchFlag(&buf, block_id) orelse return;
++    if (!on) {
++        _ = std.c.unlink(f.ptr);
++        return;
++    }
++    const slash = std.mem.lastIndexOfScalar(u8, f, '/') orelse return;
++    var dbuf: [1024]u8 = undefined;
++    const d = std.fmt.bufPrintSentinel(&dbuf, "{s}", .{f[0..slash]}, 0) catch return;
++    _ = glib.mkdirWithParents(d.ptr, 0o700);
++    _ = glib.fileSetContents(f.ptr, "", 0, null);
++}
++
++/// The state of the watch of a pane: its command runs, or it ended with exit 0 or another
++/// code and the person did not look at the pane since.
++pub const Watch = enum { running, passed, failed };
++
++/// The state of the watch of a pane, from its flag (`on`, watchIsOn) and its status.
++pub fn watchState(on: bool, info: ?*const BlockInfo) ?Watch {
++    if (on) return .running;
++    const i = info orelse return null;
++    if (!i.has_status or !i.from_watch or !i.attention) return null;
++    return switch (i.status) {
++        .done => .passed,
++        .failed => .failed,
++        else => null,
++    };
++}
++
++/// How urgent the state of a pane is for the row of its tab: the most urgent pane of the
++/// tab shows. A worker in its turn (working, blocked or just done) shows over a watched
++/// command that runs, and the watch shows over a worker at rest. The end of the watch counts
++/// as a finished turn or a failure.
++pub fn tabRank(watch: ?Watch, status: @import("../rex/server.zig").StatusKind, attention: bool) u8 {
++    if (watch) |w| return switch (w) {
++        .failed => 6,
++        .passed => 5,
++        .running => 3,
++    };
++    return switch (status) {
++        .blocked => 7,
++        .failed => 6,
++        .done => if (attention) 5 else 2,
++        .working => 4,
++        .other => 1,
++    };
++}
++
++/// The emoji of a watch state, for the pane title and the sidebar.
++pub fn watchEmoji(w: Watch) [:0]const u8 {
++    return switch (w) {
++        .running => "👀",
++        .passed => "✅",
++        .failed => "❌",
++    };
++}
++
+ pub fn muted(h: *Host, block: []const u8) bool {
+     var views = h.server.views.valueIterator();
+     while (views.next()) |v| if (v.*.windowOf(block)) |w| return h.muted_tabs.contains(w.id);
+@@ -258,3 +338,80 @@ fn quickLook(a: *App) void {
+     }
+     p.present();
+ }
++
++test "a flag file turns the watch of a pane on and off" {
++    const tmp = glib.Dir.makeTmp("renux-watch-XXXXXX", null) orelse return error.NoTempFolder;
++    defer glib.free(tmp);
++    watch_test_dir = std.mem.span(tmp);
++    defer watch_test_dir = null;
++    try std.testing.expect(!watchIsOn("block:01a2"));
++    watchSet("block:01a2", true);
++    try std.testing.expect(watchIsOn("block:01a2"));
++    try std.testing.expect(!watchIsOn("block:01a3"));
++    watchSet("block:01a2", false);
++    try std.testing.expect(!watchIsOn("block:01a2"));
++    // Off on a pane with no flag is no error.
++    watchSet("block:01a2", false);
++    try std.testing.expect(!watchIsOn("block:01a2"));
++    var buf: [512]u8 = undefined;
++    const d = std.fmt.bufPrintSentinel(&buf, "{s}/renux/watch", .{std.mem.span(tmp)}, 0) catch unreachable;
++    _ = std.c.rmdir(d.ptr);
++    const r = std.fmt.bufPrintSentinel(&buf, "{s}/renux", .{std.mem.span(tmp)}, 0) catch unreachable;
++    _ = std.c.rmdir(r.ptr);
++    _ = std.c.rmdir(tmp);
++}
++
++test "a block ID with a slash or a dot start makes no flag" {
++    const tmp = glib.Dir.makeTmp("renux-watch-XXXXXX", null) orelse return error.NoTempFolder;
++    defer glib.free(tmp);
++    watch_test_dir = std.mem.span(tmp);
++    defer watch_test_dir = null;
++    watchSet("../x", true);
++    watchSet("a/b", true);
++    watchSet("", true);
++    try std.testing.expect(!watchIsOn("../x"));
++    try std.testing.expect(!watchIsOn("a/b"));
++    try std.testing.expect(!watchIsOn(""));
++    var buf: [512]u8 = undefined;
++    const up = std.fmt.bufPrintSentinel(&buf, "{s}/renux/x", .{std.mem.span(tmp)}, 0) catch unreachable;
++    try std.testing.expect(glib.fileTest(up.ptr, .{ .exists = true }) == 0);
++    const d = std.fmt.bufPrintSentinel(&buf, "{s}/renux/watch", .{std.mem.span(tmp)}, 0) catch unreachable;
++    _ = std.c.rmdir(d.ptr);
++    const r = std.fmt.bufPrintSentinel(&buf, "{s}/renux", .{std.mem.span(tmp)}, 0) catch unreachable;
++    _ = std.c.rmdir(r.ptr);
++    _ = std.c.rmdir(tmp);
++}
++
++test watchState {
++    const t = std.testing;
++    var i: BlockInfo = .{};
++    try t.expectEqual(@as(?Watch, .running), watchState(true, null));
++    try t.expectEqual(@as(?Watch, .running), watchState(true, &i));
++    try t.expectEqual(@as(?Watch, null), watchState(false, null));
++    try t.expectEqual(@as(?Watch, null), watchState(false, &i));
++    i = .{ .has_status = true, .status = .done, .from_watch = true, .attention = true };
++    try t.expectEqual(@as(?Watch, .passed), watchState(false, &i));
++    i.status = .failed;
++    try t.expectEqual(@as(?Watch, .failed), watchState(false, &i));
++    // Seen: the person focused the pane.
++    i.attention = false;
++    try t.expectEqual(@as(?Watch, null), watchState(false, &i));
++    // A done status that no watch gave.
++    i = .{ .has_status = true, .status = .done, .attention = true };
++    try t.expectEqual(@as(?Watch, null), watchState(false, &i));
++}
++
++test tabRank {
++    const t = std.testing;
++    // A worker in its turn shows over a watched command that runs.
++    try t.expect(tabRank(null, .working, false) > tabRank(.running, .other, false));
++    try t.expect(tabRank(null, .blocked, false) > tabRank(.running, .other, false));
++    try t.expect(tabRank(null, .done, true) > tabRank(.running, .other, false));
++    // A worker at rest does not hide the watch.
++    try t.expect(tabRank(.running, .other, false) > tabRank(null, .other, false));
++    try t.expect(tabRank(.running, .other, false) > tabRank(null, .done, false));
++    // The end of the watch is news, as a finished turn is.
++    try t.expect(tabRank(.failed, .other, false) > tabRank(null, .working, false));
++    try t.expect(tabRank(.passed, .other, false) > tabRank(null, .working, false));
++    try t.expect(tabRank(null, .blocked, false) > tabRank(.failed, .other, false));
++}
+diff --git a/src/rex/server.zig b/src/rex/server.zig
+index d83ab35..741a94a 100644
+--- a/src/rex/server.zig
++++ b/src/rex/server.zig
+@@ -79,6 +79,9 @@ pub const BlockInfo = struct {
+     progress: ?i32 = null,
+     /// Finished, failed, needs you, or rang the bell, and not looked at since.
+     attention: bool = false,
++    /// The status comes from the record "watch": the end of a command that the person
++    /// watches from the eye of the pane title (zsh/pane-watch.zsh of the dotfiles).
++    from_watch: bool = false,
+     /// When the status last changed, on the monotonic clock, for "blocked for 4 min"; 0 if never.
+     since: i64 = 0,
+     /// Whether the details were read from the server; events keep them current after that.
+@@ -530,6 +533,8 @@ pub const Server = struct {
+                 gpa.free(e.key);
+             }
+             s.releaseTerminal(id);
++            // A closed pane keeps no watch flag.
++            @import("../app/small_actions.zig").watchSet(id, false);
+             s.notify(.block, id);
+         } else if (eql(kind, "block_event")) {
+             s.handleBlockEvent(session_id, payload orelse return);
+@@ -556,10 +561,19 @@ pub const Server = struct {
+     pub fn clearAttention(s: *Server, block_id: []const u8) void {
+         const b = s.blocks.getPtr(block_id) orelse return;
+         if (!b.attention) return;
+-        b.attention = false;
++        markSeen(b);
+         s.notify(.block, block_id);
+     }
+ 
++    /// The person looked at the pane. The end of a watched command then shows no more: its
++    /// record stays in Rex until the next command, but it is no news now.
++    fn markSeen(b: *BlockInfo) void {
++        b.attention = false;
++        if (!b.from_watch) return;
++        b.has_status = false;
++        b.status = .other;
++    }
++
+     fn handleBlockEvent(s: *Server, session_id: []const u8, payload: json.Value) void {
+         const block = json.str(payload, "block_id") orelse return;
+         const name = json.str(payload, "name") orelse return;
+@@ -676,6 +690,13 @@ pub const Server = struct {
+         return best;
+     }
+ 
++    /// Whether a record tells the end of a watched command: the record "watch" that
++    /// zsh/pane-watch.zsh of the dotfiles writes.
++    fn isWatchRecord(rec: ?json.Value) bool {
++        const id = json.str(rec orelse return false, "id") orelse return false;
++        return eql(id, "watch");
++    }
++
+     fn testStatus(text: []const u8) !?[]const u8 {
+         var parsed = try std.json.parseFromSlice(json.Value, std.testing.allocator, text, .{});
+         defer parsed.deinit();
+@@ -709,6 +730,50 @@ pub const Server = struct {
+         try t.expectEqualStrings("idle", (try testStatus(
+             \\{"records":[{"state":"idle","app":"claude-code"},{"id":"turn","state":"done"}]}
+         )).?);
++        try t.expectEqualStrings("error", (try testStatus(
++            \\{"records":[{"state":"idle","app":"claude-code"},{"id":"watch","state":"error","app":"deploy.sh"}]}
++        )).?);
++    }
++
++    test "a watch end that the person saw leaves no status" {
++        const t = std.testing;
++        var b: BlockInfo = .{ .has_status = true, .status = .failed, .from_watch = true, .attention = true };
++        markSeen(&b);
++        try t.expect(!b.attention);
++        try t.expect(!b.has_status);
++        try t.expectEqual(StatusKind.other, b.status);
++        // A program's own failed state stays after a look.
++        var c: BlockInfo = .{ .has_status = true, .status = .failed, .attention = true };
++        markSeen(&c);
++        try t.expect(!c.attention);
++        try t.expect(c.has_status);
++    }
++
++    test "a watch end read again with no news shows nothing" {
++        const t = std.testing;
++        var parsed = try std.json.parseFromSlice(json.Value, t.allocator,
++            \\{"id":"watch","state":"error","msg":"make · exit 2"}
++        , .{});
++        defer parsed.deinit();
++        var server: Server = .{ .url = &.{}, .client_label = &.{} };
++        var b: BlockInfo = .{ .from_watch = true };
++        defer b.deinit();
++        server.applyStatus(&b, "s", "b", parsed.value, false);
++        try t.expect(!b.has_status);
++        try t.expect(!b.attention);
++    }
++
++    test isWatchRecord {
++        const t = std.testing;
++        var parsed = try std.json.parseFromSlice(json.Value, t.allocator,
++            \\{"records":[{"id":"watch","state":"done","msg":"eA=="},{"state":"idle"},{"id":"watch/x","state":"done"}]}
++        , .{});
++        defer parsed.deinit();
++        const recs = json.array(parsed.value, "records");
++        try t.expect(isWatchRecord(recs[0]));
++        try t.expect(!isWatchRecord(recs[1]));
++        try t.expect(!isWatchRecord(recs[2]));
++        try t.expect(!isWatchRecord(null));
+     }
+ 
+     /// What to call a program: the name it was started by when its file is named for its version,
+@@ -790,8 +855,16 @@ pub const Server = struct {
+             b.status = .other;
+             setStr(&b.message, null);
+         }
++        // The end of a watched command shows only as news: read again on a reconnect, it is
++        // an end that the person may have seen already.
++        if (b.from_watch and !announce) {
++            b.has_status = false;
++            b.status = .other;
++        }
+         if (!announce or !b.has_status or (had and b.status == was)) return;
+         if (b.status == .done or b.status == .blocked or b.status == .failed) b.attention = true;
++        // A watched command shows its end in the sidebar only: no desktop notification.
++        if (b.from_watch) return;
+         var buf: [256]u8 = undefined;
+         const who = b.status_app orelse "A program";
+         if (b.status == .blocked) {
+@@ -848,6 +921,7 @@ pub const Server = struct {
+                     };
+                 }
+                 const best = statusRecord(json.array(payload, "records"));
++                b.from_watch = isWatchRecord(best);
+                 setStr(&b.summary, summary);
+                 setStr(&b.starter, starterOf(json.array(payload, "records")));
+                 s.applyStatus(b, d.session_id, d.block_id, best, d.announce);
+diff --git a/src/ui/palette.zig b/src/ui/palette.zig
+index 577a41c..fecf246 100644
+--- a/src/ui/palette.zig
++++ b/src/ui/palette.zig
+@@ -39,6 +39,7 @@ const small_actions = [_]struct { title: []const u8, name: []const u8, category:
+     .{ .title = "Remove host…", .name = "client.host.remove", .category = "Host" },
+     .{ .title = "Refresh sessions", .name = "session.refresh", .category = "Session" },
+     .{ .title = "Copy pane ID", .name = "pane.copy_id", .category = "Pane" },
++    .{ .title = "Watch the command of the pane", .name = "pane.watch", .category = "Pane" },
+     .{ .title = "Select all in pane", .name = "pane.select_all", .category = "Pane" },
+     .{ .title = "Copy from pane", .name = "pane.copy", .category = "Pane" },
+     .{ .title = "Paste into pane", .name = "pane.paste", .category = "Pane" },
+diff --git a/src/ui/workspace.zig b/src/ui/workspace.zig
+index f2de133..545ec56 100644
+--- a/src/ui/workspace.zig
++++ b/src/ui/workspace.zig
+@@ -24,6 +24,7 @@ const blockicon = @import("../icons/blockicon.zig");
+ const draw = @import("../util/draw.zig");
+ const programs = @import("../icons/programs.zig");
+ const settings = @import("../settings/settings.zig");
++const small_actions = @import("../app/small_actions.zig");
+ const window_bg = @import("window_bg.zig");
+ 
+ const gpa = std.heap.c_allocator;
+@@ -68,6 +69,9 @@ const Pane = struct {
+     /// until the server answers, or this moment passes if it never does.
+     minimizing_until: i64 = 0,
+     minimize_button: ?*gtk.Widget = null,
++    /// The eye of the title row: it watches the command of the pane (app.pane-watch). Null
++    /// for a pane of another computer: its zsh does not see the flag file of this one.
++    watch_button: ?*gtk.Widget = null,
+     rect: view.Rect = .{},
+     floating: bool = false,
+     /// A floating pane's whole layer, in window fractions; its panes move and resize together.
+@@ -1132,6 +1136,17 @@ pub const Workspace = struct {
+             if (b[0] == icons.Kind.float) float_button = button.as(gtk.Widget);
+             if (b[0] == icons.Kind.minimize) minimize_button = button.as(gtk.Widget);
+         }
++        var watch_button: ?*gtk.Widget = null;
++        if (std.mem.startsWith(u8, ws.server.url, "unix://")) {
++            const wb = gtk.Button.newWithLabel("👁");
++            wb.as(gtk.Widget).addCssClass("flat");
++            wb.as(gtk.Widget).addCssClass("pane-watch");
++            wb.as(gtk.Widget).setValign(.center);
++            wb.as(gtk.Actionable).setActionName("app.pane-watch");
++            wb.as(gtk.Actionable).setActionTargetValue(glib.Variant.newString(target.ptr));
++            row.append(wb.as(gtk.Widget));
++            watch_button = wb.as(gtk.Widget);
++        }
+         row.append(tools.as(gtk.Widget));
+         const PaneDrag = struct {
+             fn begin(g: *gtk.GestureDrag, x: f64, y: f64, w: *Workspace) callconv(.c) void {
+@@ -1239,7 +1254,20 @@ pub const Workspace = struct {
+             .floating = floating,
+             .bounds = bounds orelse .{},
+             .seen = true,
+-        }) catch {};
++            .watch_button = watch_button,
++        }) catch return;
++        ws.showWatch(&ws.panes.items[ws.panes.items.len - 1]);
++    }
++
++    /// Shows the state of the watch of a pane on its eye: a faint 👁 when off, else 👀, ✅
++    /// or ❌ (small_actions.watchState).
++    fn showWatch(ws: *Workspace, p: *const Pane) void {
++        const b = p.watch_button orelse return;
++        const w = small_actions.watchState(small_actions.watchIsOn(p.block_id), ws.server.blockInfo(p.block_id));
++        const button = gobject.ext.cast(gtk.Button, b) orelse return;
++        button.setLabel(if (w) |x| small_actions.watchEmoji(x).ptr else "👁");
++        if (w == null) b.addCssClass("off") else b.removeCssClass("off");
++        b.setTooltipText(if (w == .running) "Stop the watch" else "Watch the command");
+     }
+ 
+     fn addToTray(ws: *Workspace, layer_id: []const u8, block_id: []const u8) void {
+@@ -1475,6 +1503,7 @@ pub const Workspace = struct {
+         if (ws.paneOf(block_id)) |p| {
+             p.tile.queueDraw();
+             p.term.updateTitle();
++            ws.showWatch(p);
+         }
+     }
+ 

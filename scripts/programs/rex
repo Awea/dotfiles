@@ -14,5 +14,6 @@ set -o pipefail
 curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh
 
 # Start a Rex server for this account at boot, with no sudo. Renux and the Rex apps
-# connect to it.
+# connect to it. config/nix/home.nix sets its log level to warn with a drop-in of
+# rex.service.
 rex server install

@@ -53,7 +53,12 @@ git -C "$src_dir" submodule update --init --depth 1
 # most urgent state wins when the tab has more than one agent. A tab that an agent started
 # (rex-starter: rex-job, rex-resource or the rex run of the agent) shows indented under the
 # tab of that agent, also from another session. It goes back to its own session when that
-# tab is gone or its session is folded.
+# tab is gone or its session is folded. An agent that ended its turn shows Done, also while
+# a background shell or subagent of it runs: the record "turn" of claude/hooks/turn-status.sh
+# counts over the working records. The eye of a pane title watches the command of the
+# pane: the sidebar shows 👀 while it runs, then ✅ or ❌ until you look at the pane, from the
+# record "watch" of zsh/pane-watch.zsh, with no desktop notification. On a tab row, a worker
+# in its turn shows over 👀, and 👀 shows over a worker at rest.
 #
 # A patch only changes files: checkout --force does not remove a new file, so a patch that
 # adds one fails on the next run.

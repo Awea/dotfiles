@@ -1,0 +1,103 @@
+diff --git a/src/rex/server.zig b/src/rex/server.zig
+index a306026..d83ab35 100644
+--- a/src/rex/server.zig
++++ b/src/rex/server.zig
+@@ -646,6 +646,71 @@ pub const Server = struct {
+         if (b.status != was or b.since == 0) b.since = glib.getMonotonicTime();
+     }
+ 
++    /// The record that gives the status of a pane: the most urgent one. The summary and
++    /// starter records hold a sentence and a block, not a status. Claude Code keeps its
++    /// own record on working while a background shell or subagent runs, also when its turn
++    /// ended. Its Stop hook (claude/hooks/turn-status.sh of the dotfiles) then adds the
++    /// record "turn" with the state done: it counts over working, as the agent waits.
++    fn statusRecord(records: []const json.Value) ?json.Value {
++        var best: ?json.Value = null;
++        var best_rank: u8 = 0;
++        var turn: ?json.Value = null;
++        for (records) |rec| {
++            if (json.str(rec, "id")) |id| {
++                if (eql(id, "summary") or eql(id, "starter")) continue;
++                if (eql(id, "turn")) {
++                    turn = rec;
++                    continue;
++                }
++            }
++            const st = json.str(rec, "state") orelse continue;
++            const rank: u8 = if (eql(st, "blocked")) 4 else if (eql(st, "error")) 3 else if (eql(st, "working")) 2 else if (eql(st, "done")) 1 else 0;
++            if (best == null or rank > best_rank) {
++                best = rec;
++                best_rank = rank;
++            }
++        }
++        // Only over working: a turn record that stays after an exit or a crash, with no
++        // other record or with idle, done or failed, changes nothing.
++        if (turn != null and best != null and best_rank == 2) return turn;
++        return best;
++    }
++
++    fn testStatus(text: []const u8) !?[]const u8 {
++        var parsed = try std.json.parseFromSlice(json.Value, std.testing.allocator, text, .{});
++        defer parsed.deinit();
++        const rec = statusRecord(json.array(parsed.value, "records")) orelse return null;
++        const st = json.str(rec, "state") orelse return null;
++        // The parsed text is freed on return: give one of the static names.
++        inline for (.{ "blocked", "error", "working", "done", "idle" }) |name| if (eql(st, name)) return name;
++        return "other";
++    }
++
++    test statusRecord {
++        const t = std.testing;
++        try t.expectEqualStrings("working", (try testStatus(
++            \\{"records":[{"state":"working","app":"claude-code"},{"id":"b1","state":"working"},{"id":"summary","state":"idle","msg":"x"}]}
++        )).?);
++        try t.expectEqualStrings("done", (try testStatus(
++            \\{"records":[{"state":"working","app":"claude-code"},{"id":"b1","state":"working"},{"id":"turn","state":"done","app":"claude-code"}]}
++        )).?);
++        try t.expectEqualStrings("blocked", (try testStatus(
++            \\{"records":[{"state":"blocked","app":"claude-code"},{"id":"turn","state":"done"}]}
++        )).?);
++        try t.expectEqualStrings("blocked", (try testStatus(
++            \\{"records":[{"state":"done","app":"claude-code"},{"id":"b1","state":"blocked"}]}
++        )).?);
++        try t.expect((try testStatus(
++            \\{"records":[{"id":"summary","state":"idle","msg":"x"},{"id":"starter","state":"idle"}]}
++        )) == null);
++        try t.expect((try testStatus(
++            \\{"records":[{"id":"turn","state":"done","app":"claude-code"}]}
++        )) == null);
++        try t.expectEqualStrings("idle", (try testStatus(
++            \\{"records":[{"state":"idle","app":"claude-code"},{"id":"turn","state":"done"}]}
++        )).?);
++    }
++
+     /// What to call a program: the name it was started by when its file is named for its version,
+     /// as Claude Code's is (`claude` runs a file called `2.1.322`), and its own name otherwise.
+     fn programName(name: []const u8, invoked_path: ?[]const u8) []const u8 {
+@@ -775,25 +840,14 @@ pub const Server = struct {
+         if (d.which == .pwd and b.details == .reading) b.details = .read;
+         switch (d.which) {
+             .status => {
+-                // The most urgent record counts.
+-                var best: ?json.Value = null;
+-                var best_rank: u8 = 0;
+                 var summary: ?[]const u8 = null;
+                 for (json.array(payload, "records")) |rec| {
+                     // The summary record holds a sentence, not a status.
+                     if (json.str(rec, "id")) |id| if (eql(id, "summary")) {
+                         summary = json.str(rec, "msg");
+-                        continue;
+                     };
+-                    // The starter record names a block, not a status.
+-                    if (json.str(rec, "id")) |id| if (eql(id, "starter")) continue;
+-                    const st = json.str(rec, "state") orelse continue;
+-                    const rank: u8 = if (eql(st, "blocked")) 4 else if (eql(st, "error")) 3 else if (eql(st, "working")) 2 else if (eql(st, "done")) 1 else 0;
+-                    if (best == null or rank > best_rank) {
+-                        best = rec;
+-                        best_rank = rank;
+-                    }
+                 }
++                const best = statusRecord(json.array(payload, "records"));
+                 setStr(&b.summary, summary);
+                 setStr(&b.starter, starterOf(json.array(payload, "records")));
+                 s.applyStatus(b, d.session_id, d.block_id, best, d.announce);

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Pick what ctrl+b d reviews. Print two lines: the git root, and the base (an empty line
-# for no base). The record of reviewr-target for BLOCK wins when its folder is still there.
-# Else use the folder CWD of the pane. When the record gives no base, the base is the
-# commit where the branch left the local default branch, or the upstream on the default
-# branch. The branch scope then shows only the work of the branch, not the commits of
-# master that are not pushed.
+# for no base). The record for BLOCK wins when its folder is still there. reviewr-target
+# writes it, and the Claude Code hook claude/hooks/reviewr-follow.sh writes it after each
+# file edit of the agent, with the git root of the edited file.
+# Else use the folder CWD of the pane. The base is always the commit where the branch left
+# the local default branch, or the upstream on the default branch. The branch scope then
+# shows all the work of the branch, and not the commits of master that are not pushed.
+# The base of an old record is ignored.
 #
 #   reviewr-pick BLOCK CWD
 set -euo pipefail
@@ -56,15 +58,9 @@ base() {
 }
 
 dir=$cwd
-given=
 if [ -f "$record" ]; then
   d=$(jq -r '.dir // empty' "$record" 2>/dev/null) || d=
-  # The base stays even when dir is the pane folder.
-  if [ -n "$d" ] && [ -d "$d" ]; then
-    dir=$d
-    given=$(jq -r '.base // empty' "$record")
-  fi
+  if [ -n "$d" ] && [ -d "$d" ]; then dir=$d; fi
 fi
 top=$(root "$dir")
-[ -n "$given" ] || given=$(base "$top")
-printf '%s\n%s\n' "$top" "$given"
+printf '%s\n%s\n' "$top" "$(base "$top")"

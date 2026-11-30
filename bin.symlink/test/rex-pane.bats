@@ -2,7 +2,7 @@
 # Tests of rex-pane, with the fake rex of the board-orchestrator tests. The fixture
 # view-split.json has two tabs: the worker block 1 on the left half of its tab, block 2
 # at the top right and block 3 at the bottom right. Block 4 is alone in another tab.
-# Run: ASDF_BATS_VERSION=1.8.2 bats bin.symlink/test/
+# Run: bats bin.symlink/test/
 # shellcheck disable=SC2030,SC2031,SC2154 # stderr comes from run --separate-stderr. Each test sets its own env: bats runs each test in a subshell.
 
 bats_require_minimum_version 1.5.0
@@ -245,4 +245,66 @@ sent_args() { tr '\0' '\n' <"$FAKE_DIR/rex/rex-send-1.args"; }
   run "$RP" read 00000002
   [ "$status" -eq 3 ]
   [[ "$output" == *"full block ID"* ]]
+}
+
+# split_args: the arguments of the first rex split, one on each line.
+split_args() { tr '\0' '\n' <"$FAKE_DIR/rex/rex-split-1.args"; }
+
+@test "open splits the agent pane and opens the file on the right with no focus" {
+  printf 'x\n' >"$BATS_TEST_TMPDIR/notes.txt"
+  cd "$BATS_TEST_TMPDIR"
+  run --separate-stderr "$RP" open notes.txt 12
+  [ "$status" -eq 0 ]
+  [ "$(split_args)" = "$(printf '%s\n' -s "$REX_SESSION" -b "$REX_BLOCK" --split right --focus=false \
+    --cwd "$BATS_TEST_TMPDIR" --json -- "$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)/renux-open" view 12 \
+    "$BATS_TEST_TMPDIR/notes.txt")" ]
+  [[ "$stderr" == *"rex-pane: opened $BATS_TEST_TMPDIR/notes.txt in the pane 00000101 on the right"* ]]
+}
+
+@test "open goes to line 1 by default and keeps an absolute path" {
+  printf 'x\n' >"$BATS_TEST_TMPDIR/a.md"
+  run "$RP" open "$BATS_TEST_TMPDIR/a.md"
+  [ "$status" -eq 0 ]
+  [ "$(split_args | tail -n 3)" = "$(printf '%s\n' view 1 "$BATS_TEST_TMPDIR/a.md")" ]
+}
+
+@test "open refuses a path that is not a file" {
+  mkdir -p "$BATS_TEST_TMPDIR/dir"
+  local p
+  for p in "$BATS_TEST_TMPDIR/none.txt" "$BATS_TEST_TMPDIR/dir"; do
+    run "$RP" open "$p"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"rex-pane: no file $p"* ]]
+  done
+  [ ! -s "$FAKE_LOG" ]
+}
+
+@test "open with a bad line or a bad number of arguments is a usage error" {
+  printf 'x\n' >"$BATS_TEST_TMPDIR/a.txt"
+  run "$RP" open "$BATS_TEST_TMPDIR/a.txt" 2
+  [ "$status" -eq 0 ]
+  : >"$FAKE_LOG"
+  local a
+  for a in "open" "open $BATS_TEST_TMPDIR/a.txt 0" "open $BATS_TEST_TMPDIR/a.txt x" \
+    "open $BATS_TEST_TMPDIR/a.txt 2 3"; do
+    # shellcheck disable=SC2086 # the words of the case
+    run "$RP" $a
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"usage: rex-pane"* ]]
+  done
+  [ ! -s "$FAKE_LOG" ]
+}
+
+@test "open exits 1 outside Renux and when Rex fails" {
+  printf 'x\n' >"$BATS_TEST_TMPDIR/a.txt"
+  (
+    unset REX_BLOCK
+    run "$RP" open "$BATS_TEST_TMPDIR/a.txt"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"rex-pane: not in Renux"* ]]
+  )
+  export FAKE_REX_FAIL=1
+  run "$RP" open "$BATS_TEST_TMPDIR/a.txt"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"rex-pane: Rex fails: no pane opened"* ]]
 }

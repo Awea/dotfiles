@@ -6,6 +6,7 @@
 #   Usage: rex-pane ls
 #          rex-pane read PANE [LINES]
 #          rex-pane type PANE TEXT
+#          rex-pane open PATH [LINE]
 #
 # ls: one line for each other pane of the tab, in layout order, tab-separated: the short
 # block ID (its last 8 chars), the position from the agent pane, the program and the
@@ -18,11 +19,17 @@
 # a control char (a newline, a tab, an escape, DEL, a C1 char), and a pane that does not
 # wait at a shell prompt: in a program that reads single keys (vim, lazygit, a y/N
 # prompt), each typed char is an action.
+# open: split the agent pane and open the file PATH in the new pane on its right, with
+# renux-open: a markdown file in Leaf, another file in Fresh at LINE (default 1). The
+# focus stays on the agent pane. The pane closes when the user quits the program. So that
+# a board worker can show a file to the user, open runs only renux-open, never another
+# command.
 #
 # PANE is a short block ID from ls, a full block ID, or a position word (above, below,
 # left, right) when only one pane of the tab has it.
 #
-# Exit 1: not in Renux, or Rex fails. Exit 2: a usage error, or a refused TEXT.
+# Exit 1: not in Renux, or Rex fails. Exit 2: a usage error, a refused TEXT, or a PATH
+# that is not a file.
 # Exit 3: a refused PANE: not a pane of the tab, the pane of the agent, or two matches.
 # REX_BIN is the rex command (default rex).
 
@@ -30,7 +37,7 @@ set -euo pipefail
 
 say() { printf 'rex-pane: %s\n' "$*" >&2; }
 usage() {
-  say "usage: rex-pane ls | read PANE [LINES] | type PANE TEXT"
+  say "usage: rex-pane ls | read PANE [LINES] | type PANE TEXT | open PATH [LINE]"
   exit 2
 }
 
@@ -59,6 +66,17 @@ case "$cmd" in
       exit 2
     fi
     ;;
+  open)
+    if [ $# -lt 1 ] || [ $# -gt 2 ] || [ -z "$1" ]; then usage; fi
+    path=$1 line=${2:-1}
+    [[ $line =~ ^[1-9][0-9]*$ ]] || usage
+    # An absolute path: a path that starts with - is then no option of the editor.
+    case "$path" in /*) ;; *) path=$PWD/$path ;; esac
+    if [ ! -f "$path" ]; then
+      say "no file $path"
+      exit 2
+    fi
+    ;;
   *) usage ;;
 esac
 
@@ -67,6 +85,18 @@ if [ -z "${REX_BLOCK:-}" ] || [ -z "${REX_SESSION:-}" ]; then
   exit 1
 fi
 rex=("${REX_BIN:-rex}")
+
+if [ "$cmd" = open ]; then
+  opener="$(cd "$(dirname "$(readlink -f "$0")")" && pwd -P)/renux-open"
+  made=$("${rex[@]}" split -s "$REX_SESSION" -b "$REX_BLOCK" --split right --focus=false \
+    --cwd "$PWD" --json -- "$opener" view "$line" "$path" </dev/null) || {
+    say "Rex fails: no pane opened"
+    exit 1
+  }
+  id=$(jq -r '.block_ids[0] // .block_id // empty' <<<"$made" 2>/dev/null) || id=""
+  say "opened $path in the pane ${id: -8}${id:+ }on the right"
+  exit 0
+fi
 
 # method BLOCK METHOD: the JSON of a terminal method of the block, or {} when it fails.
 method() {
