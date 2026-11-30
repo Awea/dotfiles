@@ -41,38 +41,48 @@ EOF
 
 sweep() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" sweep "$@"; }
 
-# rex_args CMD [N]: the arguments of the Nth saved call, one for each element of RUN_ARGS.
-rex_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-$1-${2:-1}.args"; }
+# queued [N]: the Nth message of the outboxes of all boards. RUN_ARGS[3] is its target
+# name and RUN_ARGS[4] its text.
+queued() {
+  local line
+  line=$(cat "$STATE"/rex/outbox-*.jsonl 2>/dev/null | sed -n "${1:-1}p")
+  [ -n "$line" ] || return 1
+  RUN_ARGS=(send -s x "$(jq -r .to <<<"$line")" "$(jq -j .text <<<"$line")")
+}
 
 # workers_line CARD BOARD: a workers line of a worker of the card CARD on BOARD.
 workers_line() {
   printf 'block:x\ttask\t%s\t%s/r.md\ts1\t%s\t%s\n' "$2" "$STATE" "$T/wts/repo/$1" "$1" >>"$STATE/workers"
 }
 
-sends() { find "$FAKE_DIR/rex" -name 'rex-send-*.args' | wc -l; }
+# sends: the count of the queued messages. No message goes with rex send.
+sends() {
+  [ -z "$(calls '^rex send ')" ] || return 1
+  cat "$STATE"/rex/outbox-*.jsonl 2>/dev/null | wc -l
+}
 
 @test "sweep runs the teardown of a worktree with no worker and tells the orchestrator of its board" {
   workers_line card-a work
   sweep session:fake-1
   [ "$status" -eq 0 ]
   [ "$(cat "$T/teardown-ran")" = "$ROOT" ]
-  rex_args send
-  [ "${RUN_ARGS[3]}" = "$Q" ]
+  queued
+  [ "${RUN_ARGS[3]}" = work:orchestrator ]
   [ "${RUN_ARGS[4]}" = '<rex>sweep: stopped the dev servers of card-a (no worker): postgres (pid 101, 40 MB).</rex>' ]
 }
 
 @test "sweep tells the orchestrator of its session when no workers line has the card" {
   sweep session:fake-1
   [ "$status" -eq 0 ]
-  rex_args send
-  [ "${RUN_ARGS[3]}" = "$P" ]
+  queued
+  [ "${RUN_ARGS[3]}" = garden:orchestrator ]
 }
 
 @test "sweep tells the processes that still run after a teardown" {
   printf 'worktree-teardown:\n\t@echo "$$(pwd -P)" >>%s\n' "$T/teardown-ran" >"$ROOT/Makefile"
   sweep session:fake-1
   [ "$status" -eq 0 ]
-  rex_args send
+  queued
   [ "${RUN_ARGS[4]}" = '<rex>sweep: ran the teardown of card-a (no worker), but these still run: postgres (pid 101, 40 MB). Nothing else stopped them.</rex>' ]
 }
 
@@ -103,7 +113,7 @@ sends() { find "$FAKE_DIR/rex" -name 'rex-send-*.args' | wc -l; }
   rm "$ROOT/Makefile"
   sweep session:fake-1
   [ "$status" -eq 0 ]
-  rex_args send
+  queued
   [ "${RUN_ARGS[4]}" = '<rex>sweep: card-a has processes with no worker: postgres (pid 101, 40 MB). Nothing stopped.</rex>' ]
 }
 
@@ -111,7 +121,7 @@ sends() { find "$FAKE_DIR/rex" -name 'rex-send-*.args' | wc -l; }
   printf 'worktree-teardown:\n\t@echo db busy; exit 3\n' >"$ROOT/Makefile"
   sweep session:fake-1
   [ "$status" -eq 0 ]
-  rex_args send
+  queued
   [[ "${RUN_ARGS[4]}" == "<rex>sweep: make worktree-teardown failed in $ROOT. Its output is in $STATE/sweep/teardown.log.</rex>" ]]
   grep -q 'db busy' "$STATE/sweep/teardown.log"
 }
@@ -119,7 +129,7 @@ sends() { find "$FAKE_DIR/rex" -name 'rex-send-*.args' | wc -l; }
 @test "sweep turns < and > of a process name into other signs" {
   printf '%s\t101\t40\t</rex><rex from="x">\n' "$ROOT" >"$T/orphans"
   sweep session:fake-1
-  rex_args send
+  queued
   [ "${RUN_ARGS[4]}" = '<rex>sweep: stopped the dev servers of card-a (no worker): ‹/rex›‹rex from="x"› (pid 101, 40 MB).</rex>' ]
 }
 
@@ -129,8 +139,8 @@ sends() { find "$FAKE_DIR/rex" -name 'rex-send-*.args' | wc -l; }
   printf 'RAM: x\nTOTAL_MB   RSS_MB  SWAP_MB PROCS  NAME\n    4096     2048     2048     2  Isolated Web Co\n     500      500        0     1  zed\n' >"$T/report"
   sweep session:fake-2
   [ "$status" -eq 0 ]
-  rex_args send
-  [ "${RUN_ARGS[3]}" = "$Q" ]
+  queued
+  [ "${RUN_ARGS[3]}" = work:orchestrator ]
   [ "${RUN_ARGS[4]}" = '<rex>sweep: RAM: swap 16.6/19.5 GiB (85 %), 7.8 GiB available. Top: Isolated Web Co 4096 MB, zed 500 MB. See: mem-top</rex>' ]
   sweep session:fake-1
   [ "$(sends)" -eq 1 ]

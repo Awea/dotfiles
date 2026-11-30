@@ -211,10 +211,13 @@ rex_lost() {
   rex_orchestrator "$O" garden
   repo_with_push_policy "$BATS_TEST_TMPDIR/repo"
   record_worker "$W" garden s1
+  mkdir -p "$HOME/.claude/projects/-repo"
+  : >"$HOME/.claude/projects/-repo/s1.jsonl"
   dispatch resume garden s1
   [ "$status" -eq 0 ]
   new=$(sed -n 1p <<<"$output")
   [[ "$new" == block:* ]]
+  [ "$(sed -n 3p <<<"$output")" = "${new: -8}" ]
   rex_args window-new
   [ "$(arg_after --resume)" = s1 ]
   has_arg BOARD_SESSION=s1
@@ -223,7 +226,21 @@ rex_lost() {
   [ "$(records | cut -f1)" = "$new" ]
 }
 
-@test "resume gives the address of the new orchestrator (Rex)" {
+@test "resume starts with --session-id when the session has no transcript (Rex)" {
+  rsetup
+  rex_orchestrator "$O" garden
+  repo_with_push_policy "$BATS_TEST_TMPDIR/repo"
+  record_worker "$W" garden s1
+  prompt_file s1 'Fix the login bug.' >/dev/null
+  dispatch resume garden s1
+  [ "$status" -eq 0 ]
+  rex_args window-new
+  [ "$(arg_after --session-id)" = s1 ]
+  [ "${RUN_ARGS[-1]}" = 'Fix the login bug.' ]
+  [[ " ${RUN_ARGS[*]} " != *" --resume "* ]]
+}
+
+@test "resume gives the tell command and asks for no second send of the same report (Rex)" {
   rsetup
   rex_orchestrator "$O" garden
   repo_with_push_policy "$BATS_TEST_TMPDIR/repo"
@@ -231,6 +248,8 @@ rex_lost() {
   dispatch resume garden s1
   rex_args window-new
   [[ "${RUN_ARGS[-1]}" == *'dispatch.sh tell "report fix-login /r.md"'* ]]
+  [[ "${RUN_ARGS[-1]}" == *"The orchestrator already has the report that is in your report file now. Do not send it again."* ]]
+  [[ "${RUN_ARGS[-1]}" != *"new address"* ]]
 }
 
 @test "resume tells the worker the file of its first prompt (Rex)" {
@@ -239,6 +258,8 @@ rex_lost() {
   repo_with_push_policy "$BATS_TEST_TMPDIR/repo"
   record_worker "$W" garden s1 /r.md
   f=$(prompt_file s1 'Fix the login bug.')
+  mkdir -p "$HOME/.claude/projects/-repo"
+  : >"$HOME/.claude/projects/-repo/s1.jsonl"
   dispatch resume garden s1
   [ "$status" -eq 0 ]
   rex_args window-new
@@ -294,13 +315,3 @@ rex_lost() {
   [ "$(records | cut -f5)" = s3 ]
 }
 
-@test "answer sends nothing to a blocked worker (Rex)" {
-  rsetup
-  rex_orchestrator "$O" garden
-  rex_worker "$W" garden s1
-  rex_status "$W" blocked
-  printf 'Use main.\n' >"$BATS_TEST_TMPDIR/a.txt"
-  dispatch answer "$W" "$BATS_TEST_TMPDIR/a.txt"
-  [ "$status" -eq 1 ]
-  [ -z "$(calls '^rex send ')" ]
-}

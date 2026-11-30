@@ -2,6 +2,7 @@
 # the reason to block it, or nothing. POSIX awk only: it runs with the awk of macOS, gawk
 # and mawk. -v sess=SESSION: the Rex session of the worker. -v sessfree=1: the command
 # does not set REX_SESSION, so the text $REX_SESSION is the session of the worker.
+# -v zsh=1: zsh runs the command, so an unquoted $PWD is one word.
 #
 # The scan follows the quotes of the shell: a quoted ; & | or newline does not split a
 # command. A $( ), a ` `, a ( ), an unquoted heredoc body, a shell -c TEXT, an eval and a
@@ -321,7 +322,17 @@ function check_words(seg,   n, j, k, w, p) {
       j++
       while (j <= n && seg[j] ~ /^-./) {
         w = seg[j]
-        if ((p == "xargs" && w ~ /^-[ILnPdsEa]$/) || (p == "env" && w ~ /^-[uCS]$/) ||
+        # env -S splits its value into a command and runs it: an S in a group of short
+        # options (-iS), or a prefix of --split-string (--sp). The value is the text after
+        # the S or the =, else the next word. The env of macOS takes a folder after -P.
+        if (p == "env" && w ~ /^-[^-]*S/) {
+          w = substr(w, index(w, "S") + 1)
+          env_split(w != "" ? w : arg(seg, j + 1))
+        } else if (p == "env" && w ~ /^--s/) {
+          env_split(index(w, "=") ? substr(w, index(w, "=") + 1) : arg(seg, j + 1))
+        }
+        w = seg[j]
+        if ((p == "xargs" && w ~ /^-[ILnPdsEa]$/) || (p == "env" && (w ~ /^-[^-]*[uCSP]$/ || w ~ /^--[ucs][a-z-]*$/)) ||
             (p == "sudo" && w ~ /^-[ugChpUrtD]$/) || (p == "nice" && w == "-n") ||
             (p == "timeout" && w ~ /^-[sk]$/)) j += 2
         else j++
@@ -354,32 +365,111 @@ function shell_at(seg, k,   i, w) {
   LS[DEPTH] = 1
 }
 
+# inlist(w, list): 1 when the word w is one of the words of the list " a b c ".
+function inlist(w, list) { return w != "" && w !~ / / && index(list, " " w " ") > 0 }
+
 # rex_check(seg, j): block a rex call (the word j) that changes the Renux window. A read
-# (ls, wait, capture, help, --help, a read of the API) stays free. A --help after --
-# belongs to the program that rex starts. rex block close stays free, so that the worker
-# can close its job tab: the guard cannot tell who started a block.
-function rex_check(seg, j,   i, sub1, a3, a4) {
-  for (i = j + 1; i <= seg["n"]; i++) {
-    if (seg[i] == "--") break
-    if (seg[i] == "--help") return
+# (ls, wait, capture, help, an ls or an inspect, a read of the API) and a call that only
+# prints the help stay free. rex block close stays free, so that the worker can close its
+# job tab: the guard cannot tell who started a block. rex split and rex send (also rex
+# block send) stay free: the user lets a worker split a pane and type into a tab. The
+# guard checks the command of a split.
+#
+# The guard reads the words as rex (cobra and pflag) does. First cobra finds the command
+# words (rex block ls): the words that are not options, up to --. For it, a long option
+# with no = and a 2-char short option take the next word as their value, except
+# --autostart, --verbose, --help, -v and -h. Then pflag reads the other words: the
+# options of the whole call and the arguments of the command. For it, a short option or a
+# group of them (-vs) takes the next word when its last letter is not v or h. A --help or
+# a -h that is not the value of an option prints the help. pflag stops at --.
+function rex_check(seg, j,   n, i, w, want, nc, cmd, at1, isc, help, na, args, sub1, a3, a4) {
+  n = seg["n"]
+  # rex has no --version option: rex --version prints an error and changes nothing.
+  if (n == j + 1 && seg[n] == "--version") return
+  nc = 0; want = 1
+  for (i = j + 1; i <= n && nc < want; i++) {
+    w = seg[i]
+    if (w == "--") break
+    if (w ~ /^--./) {
+      if (index(w, "=") == 0 && !inlist(w, " --autostart --verbose --help ")) i++
+    } else if (w ~ /^-./) {
+      if (length(w) == 2 && w != "-v" && w != "-h") i++
+    } else {
+      cmd[++nc] = w; isc[i] = 1
+      if (nc == 1) at1 = i
+      if (nc == 1 && inlist(w, " block session window client server config api ")) want = 2
+    }
   }
-  sub1 = arg(seg, j + 1); a3 = arg(seg, j + 2); a4 = arg(seg, j + 3)
-  if (index(" capture help --help version keymap ls list wait whoami events actions ", " " sub1 " ") > 0 && sub1 !~ / /) return
+  # The help. Here a short option takes the next word when its last letter is not v or h:
+  # more words than pflag takes, so that a value is never a help.
+  help = 0
+  for (i = j + 1; i <= n; i++) {
+    if (isc[i]) continue
+    w = seg[i]
+    if (w == "--") break
+    if (w == "--help" || w == "-h") help = 1
+    else if (w ~ /^--./) {
+      if (index(w, "=") == 0 && !inlist(w, " --autostart --verbose ")) i = next_arg(i, n, isc)
+    } else if (w ~ /^-./) {
+      if (w !~ /[vh]$/) i = next_arg(i, n, isc)
+    }
+  }
+  if (help) return
+  # The arguments of the command, with the short options of rex api call: -s, -S and -C
+  # take the next word when they end their group (-vs x), not with a value in the word
+  # (-srs1 or -s=rs1).
+  na = 0
+  for (i = j + 1; i <= n; i++) {
+    if (isc[i]) continue
+    w = seg[i]
+    if (w == "--") {
+      for (i++; i <= n; i++) if (!isc[i]) args[++na] = seg[i]
+      break
+    }
+    if (w ~ /^--./) {
+      if (index(w, "=") == 0 && !inlist(w, " --autostart --verbose --help ")) i = next_arg(i, n, isc)
+    } else if (w ~ /^-./) {
+      if (w ~ /^-[vh]*[sCS]$/) i = next_arg(i, n, isc)
+    } else args[++na] = w
+  }
+  sub1 = cmd[1]; a3 = cmd[2]; a4 = args[1]
+  if (inlist(sub1, " capture help version keymap ls list wait whoami events actions ")) return
+  if (sub1 == "send") return
+  if (sub1 == "split") { split_cmd(seg, at1 + 1); return }
   if (sub1 == "run") {
-    if (job_tab(seg, j + 2)) return
+    # A job tab has no option before run: the scan of its options starts after run.
+    if (at1 == j + 1 && job_tab(seg, j + 2)) return
   } else if (sub1 == "block") {
-    if (a3 == "close") return
+    # rex has no block info and no block get: they print the help of rex block.
+    if (inlist(a3, " close send ls list inspect info get types capture ")) return
     sub1 = "block " a3
+  } else if (sub1 == "session" || sub1 == "window" || sub1 == "client") {
+    if (inlist(a3, " ls list inspect ")) return
+    sub1 = sub1 " " a3
   } else if (sub1 == "server") {
     if (a3 == "status") return
     sub1 = "server " a3
-  } else if (sub1 == "api" && a3 == "call") {
-    if (index(" session.list session.list_blocks session.view session.describe_block target.resolve help.all session.help " \
+  } else if (sub1 == "config") {
+    if (a3 == "check") return
+    sub1 = "config " a3
+  } else if (sub1 == "api" && a3 != "call") {
+    if (inlist(a3, " list ls describe ")) return
+    sub1 = "api " a3
+  } else if (sub1 == "api") {
+    if (inlist(a4, " session.list session.list_blocks session.list_clients session.view session.describe_block " \
+      "target.resolve help.all session.help client.list client.inspect server.status " \
       "com.superlogical.terminal.title com.superlogical.terminal.process com.superlogical.terminal.program_status " \
-      "com.superlogical.terminal.pwd com.superlogical.terminal.size com.superlogical.terminal.shell ", " " a4 " ") > 0 && a4 !~ / / && a4 != "") return
+      "com.superlogical.terminal.pwd com.superlogical.terminal.size com.superlogical.terminal.shell ")) return
     sub1 = "api call " a4
   }
   blk("change the Renux window (rex" (sub1 != "" ? " " sub1 : "") ")")
+}
+
+# next_arg(i, n, isc): the index of the value of the option at i: the next word that is
+# not a command word. pflag reads the words with no command word.
+function next_arg(i, n, isc) {
+  for (i++; i <= n && isc[i]; i++) ;
+  return i
 }
 
 # job_tab(seg, k): 1 when the words from k are the options of a job tab: rex run
@@ -387,7 +477,7 @@ function rex_check(seg, j,   i, sub1, a3, a4) {
 # job tab (no --split, --block or --window). An option with a value takes the next word,
 # as the program does. Each value is a word that the shell does not change. The words
 # after -- are the command of the tab: the guard checks them too.
-function job_tab(seg, k,   n, i, r, take, focus, own, bad, ended, tab) {
+function job_tab(seg, k,   n, i, r, take, focus, own, bad, ended) {
   n = seg["n"]; own = 1; take = ""; focus = 0; bad = 0; ended = 0
   for (i = k; i <= n; i++) {
     r = gtext(seg["s", i], seg["e", i])
@@ -403,22 +493,58 @@ function job_tab(seg, k,   n, i, r, take, focus, own, bad, ended, tab) {
     else if (r != "--keep-open" && r != "--interactive" && r != "--json" && r != "--wait") bad = 1
   }
   if (!ended || !focus || !own || bad) return 0
+  cmd_from(seg, ended + 1)
+  return 1
+}
+
+# value_opt(w): 1 when the option w of rex run, rex split or rex send takes the next word
+# as its value, also when that word is -- or --help.
+function value_opt(w) {
+  return index(" -s --session -w --window -b --block -c --cwd --shell --label --split --ratio " \
+    "-S --server -C --client --timeout --color ", " " w " ") > 0 && w !~ / /
+}
+
+# env_split(t): scan the text t of env -S as a command. In it, env reads \_ as a space.
+function env_split(t) {
+  gsub(/\\_/, " ", t)
+  scan_text(t)
+}
+
+# split_cmd(seg, k): check the command of a rex split, with its options from the word k.
+# An option with a value takes the next word, as the program does. The command starts
+# after the first -- that is not a value, or at the first word that is not an option.
+function split_cmd(seg, k,   n, i) {
+  n = seg["n"]
+  for (i = k; i <= n; i++) {
+    if (seg[i] == "--") { i++; break }
+    if (seg[i] !~ /^-/) break
+    # A group of short options (-vb) takes the next word when it ends with a value letter.
+    if (value_opt(seg[i]) || seg[i] ~ /^-[vh]*[bswcSC]$/) i++
+  }
+  cmd_from(seg, i)
+}
+
+# cmd_from(seg, k): check the words from k as a command of their own.
+function cmd_from(seg, k,   n, i, tab) {
+  n = seg["n"]
   split("", tab)
   tab["n"] = 0
-  for (i = ended + 1; i <= n; i++) {
+  for (i = k; i <= n; i++) {
     tab[++tab["n"]] = seg[i]
     tab["s", tab["n"]] = seg["s", i]
     tab["e", tab["n"]] = seg["e", i]
   }
   if (tab["n"] > 0) check_words(tab)
-  return 1
 }
 
 # value_ok(r): 1 when the shell gives the text r as one word: a word of safe marks, or a
 # word in one pair of quotes. A $( ) in a quoted word is a command of its own: the scan
-# checks it.
+# checks it. In zsh, an unquoted $PWD or ${PWD}, with a path of safe marks after a /, is
+# also one word: zsh does not split it. Only at the top of the command: in a shell -c
+# text, an eval or a heredoc fed to a shell, the shell can split it.
 function value_ok(r) {
-  return r ~ "^[A-Za-z0-9_./:@+=,~-]+$" || r ~ "^\"([^\"\\\\]|\\\\.)*\"$" || r ~ "^'[^']*'$"
+  return r ~ "^[A-Za-z0-9_./:@+=,~-]+$" || r ~ "^\"([^\"\\\\]|\\\\.)*\"$" || r ~ "^'[^']*'$" ||
+    (zsh && DEPTH == 1 && r ~ "^[$]([{]PWD[}]|PWD)(/[A-Za-z0-9_./:@+=,~-]*)?$")
 }
 
 # own_session(r): 1 when the text r is the session of the worker. The text $REX_SESSION

@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# board.sh in Renux: open, stop, restart, running, and the guard between the two backends.
+# board.sh in Renux: open, stop, running, and the guard between the two backends.
 
 bats_require_minimum_version 1.5.0
 load helper
@@ -45,7 +45,7 @@ rex_orch() {
   [ -n "$(calls '^rex -C client:c1 do session.select')" ]
   [ "$(line_of 'do session.select')" -lt "$(line_of '^rex send ')" ]
   rex_args send
-  [ "${RUN_ARGS[4]}" = 'BOARD=my\ board BOARD_ROLE=orchestrator claude --effort high --autocompact 200k -n my-board-orchestrator -- /board-orchestrator\ my\ board' ]
+  [ "${RUN_ARGS[4]}" = 'BOARD=my\ board BOARD_ROLE=orchestrator claude --effort high --autocompact 200k -n my-board-orchestrator --settings '\''{"env":{"BOARD":"my board","BOARD_ROLE":"orchestrator"}}'\'' -- /board-orchestrator\ my\ board' ]
   [ "$(cut -f1 "$STATE/orchestrator-my-board")" = "block:00000000-0000-0000-0000-000000000001" ]
   [ "$(cut -f2 "$STATE/orchestrator-my-board")" = "my board" ]
 }
@@ -68,6 +68,18 @@ rex_orch() {
   [ "${RUN_ARGS[3]}" = "$O" ]
   [[ "${RUN_ARGS[4]}" == "BOARD=home BOARD_ROLE=orchestrator claude --effort high"* ]]
   [[ "$(jq -r .typed "$STATE/rex/$O.json")" =~ ^[0-9]+\ [0-9]+$ ]]
+}
+
+@test "open on Rex gives the orchestrator its board values in the settings env" {
+  # A claude that Rex resumes gets the env of a new terminal, not the BOARD=... prefix.
+  rex_orch home shell
+  board open home
+  [ "$status" -eq 0 ]
+  rex_args send
+  eval "words=(${RUN_ARGS[4]})"
+  RUN_ARGS=("${words[@]}")
+  [ "$(arg_after --settings | jq -c .env)" = '{"BOARD":"home","BOARD_ROLE":"orchestrator"}' ]
+  [ "${RUN_ARGS[-1]}" = "/board-orchestrator home" ]
 }
 
 @test "open on Rex starts again when the old session is gone" {
@@ -95,23 +107,6 @@ rex_orch() {
   [[ "$output" == *"no orchestrator"* ]]
 }
 
-@test "restart on Rex types claude in the recorded orchestrator" {
-  rex_orch home shell
-  board restart home "$O"
-  [ "$status" -eq 0 ]
-  rex_args send
-  [ "${RUN_ARGS[3]}" = "$O" ]
-  [[ "${RUN_ARGS[4]}" == "BOARD=home BOARD_ROLE=orchestrator claude --effort high"* ]]
-  [ -z "$(calls '^rex -C ')" ]
-}
-
-@test "restart exits 3 for another block" {
-  rex_orch home shell
-  board restart home block:00000000-0000-0000-0000-000000000007
-  [ "$status" -eq 3 ]
-  [ -z "$(calls '^rex send ')" ]
-}
-
 @test "stop on Rex removes the records before the kill ends the popup" {
   rex_orch home claude
   # ctrl+b X in the board session: the kill closes the popup, and board.sh gets SIGHUP.
@@ -137,19 +132,6 @@ rex_orch() {
   [ -z "$(calls '^rex new ')" ]
 }
 
-@test "open on Rex sees a live watcher that runs with --autostart=false" {
-  fake_spawners
-  rex_orch home claude
-  mkdir -p "$STATE/rex"
-  bash -c 'exec -a "rex --autostart=false do -s session:fake-1 /x/board-watch.lua dispatch=/x/dispatch.sh session=session:fake-1 outbox=/x/o" sleep 30' &
-  pid=$!
-  printf '%s\n' "$pid" >"$STATE/rex/watch-session:fake-1.pid"
-  board open home
-  kill "$pid"
-  [ "$status" -eq 0 ]
-  [ ! -s "$FAKE_DIR/spawn.log" ]
-}
-
 @test "open on Rex names rex when typing claude fails" {
   rex_orch home shell
   cat >"$BATS_TEST_TMPDIR/rex-no-send" <<EOS
@@ -163,58 +145,6 @@ EOS
   board open home
   [ "$status" -eq 1 ]
   [[ "$output" == *"rex did not start claude in $O"* ]]
-}
-
-@test "open on Rex starts the watcher once" {
-  fake_spawners
-  board open "my board"
-  [ "$status" -eq 0 ]
-  [ "$(wc -l <"$FAKE_DIR/spawn.log")" -eq 1 ]
-  grep -Eq 'do -s session:[^ ]+ .*board-watch.lua dispatch=.*dispatch.sh session=session:[^ ]+ outbox=.*/rex/outbox-session:[^ ]+\.jsonl$' "$FAKE_DIR/spawn.log"
-  # A live watcher: the pid file names a process that runs "rex do ... board-watch.lua".
-  session=$(sed -E 's/.* do -s ([^ ]+) .*/\1/' "$FAKE_DIR/spawn.log")
-  bash -c 'exec -a "rex do -s $0 /x/board-watch.lua dispatch=/x/dispatch.sh session=$0 outbox=/x/o" sleep 30' "$session" &
-  pid=$!
-  printf '%s\n' "$pid" >"$STATE/rex/watch-$session.pid"
-  : >"$FAKE_DIR/spawn.log"
-  board open "my board"
-  kill "$pid"
-  [ "$status" -eq 0 ]
-  [ ! -s "$FAKE_DIR/spawn.log" ]
-}
-
-@test "open on Rex starts the watcher again when the pid is a watcher of another session" {
-  fake_spawners
-  rex_orch home claude
-  mkdir -p "$STATE/rex"
-  bash -c 'exec -a "rex do -s session:other /x/board-watch.lua" sleep 30' &
-  pid=$!
-  printf '%s\n' "$pid" >"$STATE/rex/watch-session:fake-1.pid"
-  board open home
-  kill "$pid"
-  [ "$status" -eq 0 ]
-  [ "$(wc -l <"$FAKE_DIR/spawn.log")" -eq 1 ]
-}
-
-@test "open on Rex starts the watcher again when the pid is not a watcher" {
-  fake_spawners
-  rex_orch home claude
-  mkdir -p "$STATE/rex"
-  sleep 30 &
-  pid=$!
-  printf '%s\n' "$pid" >"$STATE/rex/watch-session:fake-1.pid"
-  board open home
-  kill "$pid"
-  [ "$status" -eq 0 ]
-  [ "$(wc -l <"$FAKE_DIR/spawn.log")" -eq 1 ]
-}
-
-@test "restart on Rex starts the watcher" {
-  fake_spawners
-  rex_orch home shell
-  board restart home "$O"
-  [ "$status" -eq 0 ]
-  [ "$(wc -l <"$FAKE_DIR/spawn.log")" -eq 1 ]
 }
 
 @test "open on Rex names Renux when the session does not open" {
@@ -245,17 +175,3 @@ EOS
   done
 }
 
-@test "open on Rex replaces an old watcher that does not deliver the queue" {
-  fake_spawners
-  rex_orch home claude
-  mkdir -p "$STATE/rex"
-  bash -c 'exec -a "rex do -s session:fake-1 /x/board-watch.lua dispatch=/x/dispatch.sh session=session:fake-1" sleep 30' &
-  pid=$!
-  printf '%s\n' "$pid" >"$STATE/rex/watch-session:fake-1.pid"
-  board open home
-  [ "$status" -eq 0 ]
-  [ "$(wc -l <"$FAKE_DIR/spawn.log")" -eq 1 ]
-  # Two watchers would send each notice twice: the old one is stopped.
-  sleep 0.2
-  ! kill -0 "$pid" 2>/dev/null
-}

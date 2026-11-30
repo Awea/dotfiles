@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
-# The hand-over to the mailbox of the board service.
+# The mailbox of the switchboard service: the ping, and the queue while the service is
+# down.
 
 bats_require_minimum_version 1.5.0
 load helper
@@ -14,12 +15,12 @@ setup() {
   mkdir -p "$STATE"
   # A Unix socket path has at most about 104 bytes: use a short folder.
   SOCK_DIR=$(mktemp -d /tmp/bm.XXXX)
-  export BOARD_SOCKET="$SOCK_DIR/b.sock"
+  export SWITCHBOARD_SOCKET="$SOCK_DIR/b.sock"
 }
 
 teardown() {
-  kill_watchers
   [ -z "${SOCK_PID:-}" ] || kill "$SOCK_PID" 2>/dev/null || true
+  [ -z "${OLD_PID:-}" ] || kill "$OLD_PID" 2>/dev/null || true
   rm -rf "$SOCK_DIR"
 }
 
@@ -27,39 +28,39 @@ dispatch() { run bash "$SKILL_DIR/dispatch.sh" "$@"; }
 
 # fake_socket REPLY: start the fake service socket in the background.
 fake_socket() {
-  "$SKILL_DIR/test/fake-board-socket" "$BOARD_SOCKET" "$1" &
+  "$SKILL_DIR/test/fake-switchboard-socket" "$SWITCHBOARD_SOCKET" "$1" &
   SOCK_PID=$!
   local i
-  for i in $(seq 50); do [ -S "$BOARD_SOCKET" ] && return 0; sleep 0.1; done
+  for i in $(seq 50); do [ -S "$SWITCHBOARD_SOCKET" ] && return 0; sleep 0.1; done
   return 1
 }
 
-mailbox() { bash -c 'source "$1/term.sh"; board_mailbox "$2"' _ "$SKILL_DIR" "$1"; }
+mailbox() { bash -c 'source "$1/term.sh"; switchboard_mailbox "$2"' _ "$SKILL_DIR" "$1"; }
 
-@test "board_mailbox is true when the service says true" {
+@test "switchboard_mailbox is true when the service says true" {
   fake_socket '{"v":1,"mailbox":true}'
   run mailbox session:fake-1
   [ "$status" -eq 0 ]
 }
 
-@test "board_mailbox is false with mailbox false" {
+@test "switchboard_mailbox is false with mailbox false" {
   fake_socket '{"v":1,"mailbox":false}'
   run mailbox session:fake-1
   [ "$status" -eq 1 ]
 }
 
-@test "board_mailbox is false with no socket" {
+@test "switchboard_mailbox is false with no socket" {
   run mailbox session:fake-1
   [ "$status" -eq 1 ]
 }
 
-@test "board_mailbox is false when the server closes with no line" {
+@test "switchboard_mailbox is false when the server closes with no line" {
   fake_socket ''
   run mailbox session:fake-1
   [ "$status" -eq 1 ]
 }
 
-@test "board_mailbox is false when the server does not answer" {
+@test "switchboard_mailbox is false when the server does not answer" {
   fake_socket HANG
   start=$SECONDS
   run mailbox session:fake-1
@@ -67,76 +68,171 @@ mailbox() { bash -c 'source "$1/term.sh"; board_mailbox "$2"' _ "$SKILL_DIR" "$1
   [ $((SECONDS - start)) -lt 3 ]
 }
 
-@test "board_socket uses BOARD_SOCKET, then XDG_RUNTIME_DIR, then TMPDIR" {
-  run bash -c 'source "$1/term.sh"; board_socket' _ "$SKILL_DIR"
-  [ "$output" = "$BOARD_SOCKET" ]
-  unset BOARD_SOCKET
-  XDG_RUNTIME_DIR=/run/x/ run bash -c 'source "$1/term.sh"; board_socket' _ "$SKILL_DIR"
-  [ "$output" = /run/x/board.sock ]
+@test "switchboard_socket uses SWITCHBOARD_SOCKET, then XDG_RUNTIME_DIR, then TMPDIR" {
+  run bash -c 'source "$1/term.sh"; switchboard_socket' _ "$SKILL_DIR"
+  [ "$output" = "$SWITCHBOARD_SOCKET" ]
+  unset SWITCHBOARD_SOCKET
+  XDG_RUNTIME_DIR=/run/x/ run bash -c 'source "$1/term.sh"; switchboard_socket' _ "$SKILL_DIR"
+  [ "$output" = /run/x/switchboard.sock ]
   unset XDG_RUNTIME_DIR
-  TMPDIR=/tmp/t/ run bash -c 'source "$1/term.sh"; board_socket' _ "$SKILL_DIR"
-  [ "$output" = /tmp/t/board.sock ]
+  TMPDIR=/tmp/t/ run bash -c 'source "$1/term.sh"; switchboard_socket' _ "$SKILL_DIR"
+  [ "$output" = /tmp/t/switchboard.sock ]
 }
 
-# notice_setup: an orchestrator P of garden and a worker W.
-notice_setup() {
+@test "switchboard_socket uses the old board.sock only while no switchboard.sock is a socket" {
+  unset SWITCHBOARD_SOCKET
+  "$SKILL_DIR/test/fake-switchboard-socket" "$SOCK_DIR/board.sock" '' &
+  SOCK_PID=$!
+  local i
+  for i in $(seq 50); do [ -S "$SOCK_DIR/board.sock" ] && break; sleep 0.1; done
+  [ -S "$SOCK_DIR/board.sock" ]
+  XDG_RUNTIME_DIR=$SOCK_DIR run bash -c 'source "$1/term.sh"; switchboard_socket' _ "$SKILL_DIR"
+  [ "$output" = "$SOCK_DIR/board.sock" ]
+  kill "$SOCK_PID"
+  wait "$SOCK_PID" 2>/dev/null || true
+  "$SKILL_DIR/test/fake-switchboard-socket" "$SOCK_DIR/switchboard.sock" '' &
+  SOCK_PID=$!
+  for i in $(seq 50); do [ -S "$SOCK_DIR/switchboard.sock" ] && break; sleep 0.1; done
+  "$SKILL_DIR/test/fake-switchboard-socket" "$SOCK_DIR/board.sock" '' &
+  OLD_PID=$!
+  for i in $(seq 50); do [ -S "$SOCK_DIR/board.sock" ] && break; sleep 0.1; done
+  [ -S "$SOCK_DIR/switchboard.sock" ]
+  [ -S "$SOCK_DIR/board.sock" ]
+  XDG_RUNTIME_DIR=$SOCK_DIR run bash -c 'source "$1/term.sh"; switchboard_socket' _ "$SKILL_DIR"
+  kill "$OLD_PID"
+  wait "$OLD_PID" 2>/dev/null || true
+  [ "$output" = "$SOCK_DIR/switchboard.sock" ]
+}
+
+# garden_setup: an orchestrator P of garden and a worker W.
+garden_setup() {
   fake_block session:fake-1 "$P" window:p-1 orchestrator claude
   rex_record_file "$P" '{"board":"garden","role":"orchestrator","rex_session":"session:fake-1","window":"window:p-1"}'
   printf '%s\tgarden\n' "$P" >"$STATE/orchestrator-garden"
   rex_worker "$W" garden s1
 }
 
-@test "notice sends nothing and writes no record when the mailbox runs" {
-  notice_setup
-  fake_socket '{"v":1,"mailbox":true}'
-  dispatch notice "$W" blocked "approve Bash"
-  [ "$status" -eq 0 ]
-  [ -z "$(calls '^rex send ')" ]
-  [ "$(jq -r '.notice // "none"' "$STATE/rex/$W.json")" = none ]
-  [ ! -s "$STATE/rex/outbox-session:fake-1.jsonl" ]
-}
-
-@test "notice working clears the notice field also when the mailbox runs" {
-  notice_setup
-  rec="$STATE/rex/$W.json"
-  jq '.notice = "blocked"' "$rec" >"$rec.tmp" && mv "$rec.tmp" "$rec"
-  fake_socket '{"v":1,"mailbox":true}'
-  dispatch notice "$W" working
-  [ "$status" -eq 0 ]
-  [ "$(jq -r '.notice // "none"' "$rec")" = none ]
-}
-
-@test "with the mailbox down, notice works as today" {
-  notice_setup
-  fake_socket '{"v":1,"mailbox":false}'
-  dispatch notice "$W" blocked "approve Bash"
-  [ "$status" -eq 0 ]
-  [ "$(calls '^rex send ' | wc -l)" -eq 1 ]
-  [ "$(jq -r .notice "$STATE/rex/$W.json")" = blocked ]
-}
-
-@test "deliver sends nothing and removes the quiet files when the mailbox runs" {
-  notice_setup
-  out="$STATE/rex/outbox-session:fake-1.jsonl"
-  jq -cn --arg p "$P" '{to:$p, board:"garden", text:"<rex>x</rex>", at:0}' >"$out"
-  : >"$out.quiet-1"
-  : >"$out.waits-1"
-  before=$(cat "$out")
-  fake_socket '{"v":1,"mailbox":true}'
-  dispatch deliver session:fake-1
-  [ "$status" -eq 0 ]
-  [ -z "$(calls '^rex send ')" ]
-  [ "$(cat "$out")" = "$before" ]
-  [ ! -e "$out.quiet-1" ]
-  [ ! -e "$out.waits-1" ]
-}
-
-@test "tell queues for the orchestrator when the mailbox runs and no watcher runs" {
-  notice_setup
-  fake_socket '{"v":1,"mailbox":true}'
+tell_as_worker() {
   export REX_SESSION=session:fake-1 REX_BLOCK=$W BOARD=garden BOARD_NAME=fix-login BOARD_ORCHESTRATOR=$P
-  dispatch tell "report fix-login /r.md"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" tell "report fix-login /r.md"
+}
+
+@test "tell with the mailbox up queues the message and warns of nothing" {
+  garden_setup
+  fake_socket '{"v":1,"mailbox":true}'
+  tell_as_worker
   [ "$status" -eq 0 ]
+  [ -z "$stderr" ]
   [ -z "$(calls '^rex send ')" ]
-  [ "$(wc -l <"$STATE/rex/outbox-session:fake-1.jsonl")" -eq 1 ]
+  [ "$(wc -l <"$OUTBOX")" -eq 1 ]
+}
+
+@test "tell with the service down queues the message and says that it waits" {
+  garden_setup
+  tell_as_worker
+  [ "$status" -eq 0 ]
+  [ "$stderr" = "dispatch: the switchboard service does not answer. The message waits in the queue." ]
+  [ -z "$(calls '^rex send ')" ]
+  jq -e '.to == "garden:orchestrator" and .from == "garden:fix-login" and has("board") == false' "$OUTBOX"
+}
+
+@test "answer to a busy worker with the service down queues the words" {
+  garden_setup
+  export REX_BLOCK=$P REX_SESSION=session:fake-1
+  rex_status "$W" working
+  printf 'Use main.\n' >"$BATS_TEST_TMPDIR/a.md"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" answer "$W" "$BATS_TEST_TMPDIR/a.md"
+  [ "$status" -eq 0 ]
+  [ "$stderr" = "dispatch: the switchboard service does not answer. The message waits in the queue." ]
+  [ -z "$(calls '^rex send ')" ]
+  jq -e '.to == "garden:fix-login" and .from == "garden:orchestrator" and has("role") == false' "$OUTBOX"
+}
+
+@test "the notice and deliver commands are gone" {
+  garden_setup
+  jq -cn --arg p "$P" '{to:$p, board:"garden", text:"<rex>x</rex>", at:0}' >"$OUTBOX"
+  before=$(cat "$OUTBOX")
+  dispatch notice "$W" blocked "approve Bash"
+  [ "$status" -eq 2 ]
+  dispatch deliver session:fake-1
+  [ "$status" -eq 2 ]
+  [ -z "$(calls '^rex send ')" ]
+  [ "$(cat "$OUTBOX")" = "$before" ]
+  [ ! -e "$SKILL_DIR/board-watch.lua" ]
+}
+
+# term FUNC ARG...: run FUNC of term.sh, with lib.sh for state_dir and board_slug.
+term() { run --separate-stderr bash -c 'source "$1/lib.sh"; "${@:2}"' _ "$SKILL_DIR" "$@"; }
+
+@test "outbox_add writes a line to the outbox of the board of the name" {
+  garden_setup
+  fake_socket '{"v":1,"mailbox":true}'
+  term outbox_add garden:orchestrator hi
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ]
+  [ "$(wc -l <"$OUTBOX")" -eq 1 ]
+  jq -e '.to == "garden:orchestrator" and .text == "hi" and (.at | type) == "number" and
+    (keys | sort) == ["at", "text", "to"]' "$OUTBOX"
+}
+
+@test "outbox_add gives the name of the sender worker as from" {
+  garden_setup
+  fake_socket '{"v":1,"mailbox":true}'
+  REX_BLOCK=$W term outbox_add garden:orchestrator hi
+  [ "$status" -eq 0 ]
+  jq -e '.from == "garden:fix-login"' "$OUTBOX"
+}
+
+@test "outbox_add writes the receipt name" {
+  garden_setup
+  fake_socket '{"v":1,"mailbox":true}'
+  term outbox_add garden:orchestrator "card x" perso:orchestrator
+  [ "$status" -eq 0 ]
+  jq -e '.text == "card x" and .receipt == "perso:orchestrator"' "$OUTBOX"
+}
+
+@test "outbox_add with the service down keeps the line and says that it waits" {
+  garden_setup
+  term outbox_add garden:orchestrator hi
+  [ "$status" -eq 0 ]
+  [ "$stderr" = "dispatch: the switchboard service does not answer. The message waits in the queue." ]
+  jq -e '.to == "garden:orchestrator"' "$OUTBOX"
+}
+
+@test "outbox_add to a board with no orchestrator record keeps the line and warns of nothing" {
+  fake_socket '{"v":1,"mailbox":false}'
+  term outbox_add garden:orchestrator hi
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ]
+  jq -e '.to == "garden:orchestrator"' "$STATE/rex/outbox-garden.jsonl"
+}
+
+@test "switchboard_mailbox asks for the mailbox of the board" {
+  export FAKE_SOCKET_LOG="$BATS_TEST_TMPDIR/socket.log"
+  fake_socket '{"v":1,"mailbox":true}'
+  run mailbox garden
+  [ "$status" -eq 0 ]
+  [ "$(cat "$FAKE_SOCKET_LOG")" = '{"v":1,"mailbox":"garden"}' ]
+}
+
+@test "name_of gives the name of a worker and of an orchestrator" {
+  garden_setup
+  term name_of "$W"
+  [ "$output" = garden:fix-login ]
+  term name_of "$P"
+  [ "$output" = garden:orchestrator ]
+  term name_of block:01a1ef2a-0000-7000-8000-0000000000ff
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+}
+
+@test "outbox_waiting finds a line to the name" {
+  garden_setup
+  term outbox_waiting garden:fix-login
+  [ "$status" -eq 1 ]
+  jq -cn '{to:"garden:fix-login", text:"x", at:0}' >"$OUTBOX"
+  term outbox_waiting garden:fix-login
+  [ "$status" -eq 0 ]
+  term outbox_waiting garden:orchestrator
+  [ "$status" -eq 1 ]
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # dispatch.sh close of a task worker: it runs make worktree-teardown, removes the worktree
 # of the card and deletes its branch when the default branch has all its commits. A done
-# worker keeps its worktree until the close: the user can still refuse the changes.
+# worker keeps its worktree until the close or resume-clear: the user can still refuse the changes.
 
 bats_require_minimum_version 1.5.0
 load helper
@@ -284,6 +284,102 @@ other_repo_close() {
   ! git -C "$REPO" show-ref -q --verify refs/heads/fix-login
 }
 
+# rebase_merge: commit 2 changes on the branch of the worker, then put copies of them on
+# the main of origin after another commit, as a rebase merge of a forge does.
+rebase_merge() {
+  printf 'a\n' >"$WT/a.txt"
+  git -C "$WT" add a.txt
+  git -C "$WT" commit -q -m 'add a'
+  printf 'b\n' >"$WT/b.txt"
+  git -C "$WT" add b.txt
+  git -C "$WT" commit -q -m 'add b'
+  git -C "$REPO" checkout -q main
+  printf 'other\n' >"$REPO/other.txt"
+  git -C "$REPO" add other.txt
+  git -C "$REPO" commit -q -m other
+  git -C "$REPO" cherry-pick main..fix-login >/dev/null
+  git -C "$REPO" push -q origin main
+}
+
+@test "close deletes a branch that a rebase merge put on the default branch" {
+  start_worker
+  rebase_merge
+  ! git -C "$REPO" merge-base --is-ancestor fix-login main
+  close
+  [ "$status" -eq 0 ]
+  [ ! -e "$WT" ]
+  ! git -C "$REPO" show-ref -q --verify refs/heads/fix-login
+}
+
+@test "close keeps a branch with one commit that the rebase merge does not have" {
+  start_worker
+  rebase_merge
+  printf 'c\n' >"$WT/c.txt"
+  git -C "$WT" add c.txt
+  git -C "$WT" commit -q -m 'add c'
+  sha=$(git -C "$WT" rev-parse HEAD)
+  close
+  [ "$status" -eq 0 ]
+  [ ! -e "$WT" ]
+  [ "$(git -C "$REPO" rev-parse fix-login)" = "$sha" ]
+  [[ "$stderr" == *"kept the branch fix-login of $REPO"* ]]
+}
+
+@test "close keeps a branch with a merge commit, after a rebase merge of its other commits" {
+  start_worker
+  git -C "$WT" checkout -q -b side
+  printf 's\n' >"$WT/s.txt"
+  git -C "$WT" add s.txt
+  git -C "$WT" commit -q -m 'add s'
+  git -C "$WT" checkout -q fix-login
+  # The merge adds a file of its own: only the merge commit has it.
+  git -C "$WT" merge -q --no-ff --no-commit side >/dev/null
+  printf 'm\n' >"$WT/m.txt"
+  git -C "$WT" add m.txt
+  git -C "$WT" commit -q -m merge
+  sha=$(git -C "$WT" rev-parse HEAD)
+  git -C "$REPO" checkout -q main
+  git -C "$REPO" cherry-pick side >/dev/null
+  git -C "$REPO" push -q origin main
+  close
+  [ "$status" -eq 0 ]
+  [ ! -e "$WT" ]
+  [ "$(git -C "$REPO" rev-parse fix-login)" = "$sha" ]
+  [[ "$stderr" == *"kept the branch fix-login of $REPO"* ]]
+}
+
+@test "close keeps a branch when the default branch has its change with other spaces" {
+  start_worker
+  printf 'if x:\n    y\n' >"$WT/a.py"
+  git -C "$WT" add a.py
+  git -C "$WT" commit -q -m 'add a'
+  sha=$(git -C "$WT" rev-parse HEAD)
+  git -C "$REPO" checkout -q main
+  printf 'if x:\n  y\n' >"$REPO/a.py"
+  git -C "$REPO" add a.py
+  git -C "$REPO" commit -q -m 'add a'
+  git -C "$REPO" push -q origin main
+  [ "$(git -C "$REPO" cherry main fix-login | cut -c1)" = - ]
+  close
+  [ "$status" -eq 0 ]
+  [ ! -e "$WT" ]
+  [ "$(git -C "$REPO" rev-parse fix-login)" = "$sha" ]
+  [[ "$stderr" == *"kept the branch fix-login of $REPO"* ]]
+}
+
+@test "close keeps a branch with an empty commit when the default branch has another one" {
+  start_worker
+  git -C "$WT" commit -q --allow-empty -m note
+  sha=$(git -C "$WT" rev-parse HEAD)
+  git -C "$REPO" checkout -q main
+  git -C "$REPO" commit -q --allow-empty -m other
+  close
+  [ "$status" -eq 0 ]
+  [ ! -e "$WT" ]
+  [ "$(git -C "$REPO" rev-parse fix-login)" = "$sha" ]
+  [[ "$stderr" == *"kept the branch fix-login of $REPO"* ]]
+}
+
 @test "close keeps a worktree with a detached HEAD that the default branch does not have" {
   start_worker
   git -C "$WT" checkout -q --detach
@@ -326,15 +422,49 @@ other_repo_close() {
   ! git -C "$REPO" show-ref -q --verify refs/heads/fix-login
 }
 
-@test "resume-clear keeps the worktree of a done worker with work that is not merged, and runs its teardown" {
+@test "resume-clear removes the worktree of a done worker that a rebase merge put on main" {
+  start_worker
+  rebase_merge
+  gone "$W"
+  resume_clear
+  [ "$status" -eq 0 ]
+  [ ! -e "$WT" ]
+  ! git -C "$REPO" show-ref -q --verify refs/heads/fix-login
+}
+
+@test "resume-clear removes the worktree of a done worker with work that is not merged, and keeps its branch" {
+  # A squash or a squash merge gives the default branch the work with other commits.
   start_worker
   git -C "$WT" commit -q --allow-empty -m work
   gone "$W"
   resume_clear
   [ "$status" -eq 0 ]
-  [ -d "$WT" ]
-  [ -z "$stderr" ]
+  [ ! -e "$WT" ]
   [ "$(cat "$BATS_TEST_TMPDIR/teardown-ran")" = "$WT with git" ]
+  git -C "$REPO" show-ref -q --verify refs/heads/fix-login
+  [[ "$stderr" == *"kept the branch fix-login of $REPO"* ]]
+}
+
+@test "resume-clear keeps the worktree of a done worker with changes that are not committed" {
+  start_worker
+  git -C "$WT" commit -q --allow-empty -m work
+  printf 'draft\n' >"$WT/draft.txt"
+  gone "$W"
+  resume_clear
+  [ "$status" -eq 0 ]
+  [ -f "$WT/draft.txt" ]
+  [[ "$stderr" == *"kept the worktree $WT: it has changes that are not committed"* ]]
+}
+
+@test "resume-clear keeps the worktree of a done worker with a detached HEAD that the default branch does not have" {
+  start_worker
+  git -C "$WT" checkout -q --detach
+  git -C "$WT" commit -q --allow-empty -m loose
+  gone "$W"
+  resume_clear
+  [ "$status" -eq 0 ]
+  [ -d "$WT" ]
+  [[ "$stderr" == *"kept the worktree $WT: its detached HEAD has commits that the default branch does not have"* ]]
 }
 
 @test "resume-clear keeps the worktree of a worker that is not done" {

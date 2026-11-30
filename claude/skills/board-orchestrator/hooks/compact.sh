@@ -5,11 +5,13 @@
 set -uo pipefail
 # The board, the role and the session are in the env of the pane.
 [ -n "${REX_BLOCK:-}" ] || exit 0
+# The headless fork of fork-compact.sh: the new worker gets its card in its first prompt.
+[ "${FORK_COMPACT:-}" != 1 ] || exit 0
 board=${BOARD:-}
 [ -n "$board" ] || exit 0
 case "${BOARD_ROLE:-}" in
   orchestrator)
-    text="You are the orchestrator of the board $board. The compact removed the text of the board-orchestrator skill. Before any other action, read ~/.claude/skills/board-orchestrator/SKILL.md with the Read tool and follow it, with \"$board\" as the whole argument text. Do not start again at rule 1: continue the work of the summary with the rules of the skill. Where the summary and the skill do not agree, the skill wins, for example on what you write to the user."
+    text="You are the orchestrator of the board $board. The compact removed the text of the board-orchestrator skill. Before any other action, read ~/.claude/skills/board-orchestrator/SKILL.md with the Read tool and follow it, with \"$board\" as the whole argument text. Do not start again at rule 1: continue the work of the summary with the rules of the skill. Where the summary and the skill do not agree, the skill wins, for example on what you write to the user. For a turn with no line to the user, write only the quiet line \"Nothing for you.\" of the skill, also when the summary says that each turn needs visible output."
     ;;
   worker)
     # shellcheck source=SCRIPTDIR/../lib.sh

@@ -37,6 +37,41 @@ rex_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-$1-${2:-1}.args"; }
   jq -e '.status.state == "blocked"' <<<"$output"
 }
 
+# rex_status_records BLOCK JSON: the records of the program status of BLOCK.
+rex_status_records() { printf '{"records":%s}\n' "$2" >"$FAKE_DIR/rex/status-$1.json"; }
+
+# Claude keeps its root record on working while a background shell runs. The Stop hook
+# (claude/hooks/turn-status.sh) then adds the record "turn": the worker waits.
+@test "rex_get shows done when the turn ended and a background shell still runs" {
+  source "$SKILL_DIR/lib.sh"
+  rex_status_records "$W" '[{"state":"working","app":"claude-code"},
+    {"id":"b1","state":"working","app":"claude-code","title":"sleep 600"},
+    {"id":"summary","state":"idle","msg":"eA=="},
+    {"id":"turn","state":"done","app":"claude-code"}]'
+  run rex_get "$W"
+  jq -e '.status == {app: "claude-code", state: "done"}' <<<"$output"
+}
+
+@test "rex_get takes the root record, not the first record" {
+  source "$SKILL_DIR/lib.sh"
+  rex_status_records "$W" '[{"id":"b1","state":"working","app":"claude-code"},
+    {"state":"done","app":"claude-code"}]'
+  run rex_get "$W"
+  jq -e '.status.state == "done"' <<<"$output"
+}
+
+@test "rex_get keeps working with no turn record, and blocked with one" {
+  source "$SKILL_DIR/lib.sh"
+  rex_status_records "$W" '[{"state":"working","app":"claude-code"},
+    {"id":"b1","state":"working","app":"claude-code"}]'
+  run rex_get "$W"
+  jq -e '.status.state == "working"' <<<"$output"
+  rex_status_records "$W" '[{"state":"blocked","app":"claude-code"},
+    {"id":"turn","state":"done","app":"claude-code"}]'
+  run rex_get "$W"
+  jq -e '.status.state == "blocked"' <<<"$output"
+}
+
 @test "rex_get of a closed block exits 1" {
   source "$SKILL_DIR/lib.sh"
   run rex_get block:00000000-0000-0000-0000-00000000dead

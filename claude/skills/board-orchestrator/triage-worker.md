@@ -6,9 +6,10 @@ The orchestrator applies only the changes that the user approved.
 
 Read only: the report is the one file you write. Read the board, the task notes, the
 repos and the forge with `gh … view`, `gh … list`, the git reads and the files. Your
-permissions refuse a vault or repo edit, a push, a forge write, a git write, `gh api`,
-`board-ro` and `ssh`. Another write asks the user: do not make it. Live data and the
-hosts of a project are not part of a triage.
+permissions refuse a vault or repo edit, a push, a forge write, a git write, `gh api`
+and `ssh`. Another write asks the user: do not make it. When your permissions allow
+`board-ro` or a live-data MCP read, use it only for the proof of a card. The hosts of a
+project are not part of a triage.
 
 ## Classes
 

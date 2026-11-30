@@ -94,3 +94,54 @@ rex_lib_block() {
   [ "$status" -eq 0 ]
   [ "$(jq -r '.board' <<<"$output")" = garden ]
 }
+
+# The live switchboard service listens on $XDG_RUNTIME_DIR/switchboard.sock. A test must
+# never reach it.
+@test "the tests never use the socket of the live switchboard service" {
+  source_lib
+  run switchboard_socket
+  [[ "$output" == "$BATS_TEST_TMPDIR"/* ]]
+}
+
+# --- Home board of a project ---
+
+@test "project_board reads the board: field of a project note in each form" {
+  source_lib
+  local n="$BATS_TEST_TMPDIR/p.md"
+  for v in '[[Boards/perso]]' '"[[Boards/perso|the perso board]]"' 'Boards/perso.md' 'perso' "'[[perso]]'"; do
+    printf -- '---\ntype: project\nboard: %s\n---\n# P\n' "$v" >"$n"
+    run project_board "$n"
+    [ "$status" -eq 0 ]
+    [ "$output" = perso ]
+  done
+}
+
+@test "project_board prints nothing for a note with no board field or no note" {
+  source_lib
+  printf -- '---\ntype: project\n---\nboard: [[Boards/body]]\n' >"$BATS_TEST_TMPDIR/p.md"
+  run project_board "$BATS_TEST_TMPDIR/p.md"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run project_board "$BATS_TEST_TMPDIR/missing.md"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "project_homes lists each project note with a board, and only those" {
+  source_lib
+  local v="$BATS_TEST_TMPDIR/vault"
+  mkdir -p "$v/Projects"
+  printf -- '---\nboard: [[Boards/perso]]\n---\n' >"$v/Projects/dotfiles.md"
+  printf -- '---\nboard: acme\n---\n' >"$v/Projects/web app.md"
+  printf -- '---\ntype: project\n---\nboard: trade\n' >"$v/Projects/free.md"
+  run project_homes "$v"
+  [ "$status" -eq 0 ]
+  [ "$(sort <<<"$output")" = $'Projects/dotfiles\tperso\nProjects/web app\tacme' ]
+}
+
+@test "project_homes prints nothing for a vault with no Projects folder" {
+  source_lib
+  run project_homes "$BATS_TEST_TMPDIR/none"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}

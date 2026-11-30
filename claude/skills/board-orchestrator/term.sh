@@ -10,17 +10,11 @@ term_self() { printf '%s\n' "${REX_BLOCK:-}"; }
 term_get() { rex_get "$@"; }
 term_label() { rex_label "$@"; }
 term_send() { rex_send "$@"; }
-term_message() { rex_message "$@"; }
-# term_post ADDR TEXT BOARD and term_tell ADDR TEXT BOARD: as term_send and term_message,
-# for a message to the orchestrator of BOARD. It can wait in a queue until the user stops
-# typing.
-term_post() { rex_post "$@"; }
-term_tell() { rex_tell "$@"; }
-# term_can_queue ADDR, term_waiting ADDR and term_queue_message ADDR TEXT BOARD: words for
-# a busy worker wait in the queue until it is idle. See rex_queue_message.
-term_can_queue() { rex_can_queue "$@"; }
-term_waiting() { rex_waiting "$@"; }
-term_queue_message() { rex_queue_message "$@"; }
+# term_tell NAME TEXT, term_post NAME TEXT and term_waiting NAME: the outbox of the board
+# of the name NAME (BOARD:orchestrator or BOARD:SLUG). See outbox_add.
+term_tell() { outbox_add "$1" "$(_rex_tag "$2")"; }
+term_post() { outbox_add "$1" "$2"; }
+term_waiting() { outbox_waiting "$1"; }
 # term_prompt_state ADDR: empty, typed or none. See rex_prompt_state.
 term_prompt_state() { rex_prompt_state "$@"; }
 term_read() { rex_read "$@"; }
@@ -163,13 +157,21 @@ rex_get() {
   st=$(_rex_method "$session" "$full" program_status) || st='{}'
   rec=$(cat "$(_rex_rec_file "$full")" 2>/dev/null) || rec='{}'
   # Claude reports its version as the process name, so the name comes from the path.
+  # The status: the root record of the agent (no id). Claude keeps it on working while a
+  # background shell or subagent runs, also when its turn ended. The record "turn" of
+  # claude/hooks/turn-status.sh then tells that the agent waits for the user: done.
   jq -cn --arg a "$full" --argjson p "$proc" --argjson st "$st" --argjson r "$rec" '
     def base: split("/") | last;
+    def agent_status: [.records[]? | select(.app != null)] as $all
+      | ([$all[] | select(.id == null)][0] // [$all[] | select(.id != "turn")][0]) as $root
+      | if $root == null then {}
+        elif $root.state == "working" and any($all[]; .id == "turn") then {app: $root.app, state: "done"}
+        else {app: $root.app, state: $root.state} end;
     {address: $a, state: "live",
      pid: $p.child.pid,
      argv: [$p.child.invoked_path],
      foreground: {name: ($p.foreground.invoked_path // "" | base), pid: $p.foreground.pid},
-     status: ([$st.records[]? | select(.app != null)][0] // null | if . == null then {} else {app, state} end),
+     status: ($st | agent_status),
      labels: {board: $r.board, "board.role": $r.role, "board.session": $r.session,
               "board.typed": $r.typed} | with_entries(select(.value != null))}'
 }
@@ -230,38 +232,58 @@ _rex_tag() {
 # rex_message ADDR TEXT: a message to an agent, tagged with the sender.
 rex_message() { rex_send "$1" "$(_rex_tag "$2")"; }
 
-# A message to an orchestrator waits in a queue until the user does not type in it. rex
-# send types the text at the cursor, and its Enter sends the text of the user with it.
-# Rex does not tell when a user types, so the board watcher reads the input box of
-# Claude Code: each second, while the queue has lines, it runs dispatch.sh deliver.
+# A message to an agent waits in the outbox of the board of the agent. rex send types the
+# text at the cursor, and its Enter sends the text of the user with it. The mailbox of the
+# switchboard service reads the input box of Claude Code and sends the outbox. While the
+# service is down, the messages wait in the outbox.
 
-# rex_outbox SESSION: the queue file of the messages to the orchestrators of SESSION. One
-# JSON line for each message: {to: block ID, board, text, at: epoch seconds}.
-rex_outbox() { printf '%s/rex/outbox-%s.jsonl\n' "$(state_dir)" "$1"; }
+# outbox_file BOARD: the outbox file of BOARD. One JSON line for each message: {to: name,
+# text, at: epoch seconds}, and optional from and receipt names.
+outbox_file() { printf '%s/rex/outbox-%s.jsonl\n' "$(state_dir)" "$(board_slug "$1")"; }
 
-# _rex_watcher_args SESSION: the arguments of the live board watcher of SESSION. Exit 1
-# when none runs. A reused pid does not count: the process must be a rex do of the
-# watcher script for that session.
-_rex_watcher_args() {
-  local pid args
-  pid=$(cat "$(state_dir)/rex/watch-$1.pid" 2>/dev/null) || return 1
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
-  args=$(ps -o args= -p "$pid" 2>/dev/null) || return 1
-  [[ "$args" == *" do -s $1 "* ]] || return 1
-  grep -Eq 'rex[^ ]*( --autostart=[a-z]+)? do .*board-watch\.lua' <<<"$args" || return 1
-  printf '%s\n' "$args"
+# name_of ADDR: the name of the block ADDR. BOARD:orchestrator when the record
+# orchestrator-BOARD names the block, else BOARD:NAME from the last workers line of the
+# block. Exit 1 when the block has no name.
+name_of() {
+  local short f addr line
+  [ -n "$1" ] || return 1
+  short=$(rex_short "$1")
+  for f in "$(state_dir)"/orchestrator-*; do
+    [ -f "$f" ] || continue
+    addr=$(cut -f1 "$f")
+    [ -n "$addr" ] && [ "$(rex_short "$addr")" = "$short" ] || continue
+    printf '%s:orchestrator\n' "${f##*/orchestrator-}"
+    return 0
+  done
+  f="$(state_dir)/workers"
+  [ -f "$f" ] || return 1
+  line=$(awk -F '\t' -v s="$short" 'substr($1, length($1) - 7) == s { line = $0 } END { if (line != "") print line }' "$f")
+  [ -n "$line" ] || return 1
+  printf '%s:%s\n' "$(board_slug "$(cut -f3 <<<"$line")")" "$(cut -f7 <<<"$line")"
 }
 
-# board_socket: the path of the socket of the board service.
-board_socket() {
+# self_name: the name of the block of the caller (REX_BLOCK), else nothing.
+self_name() { [ -z "${REX_BLOCK:-}" ] || name_of "$REX_BLOCK" || true; }
+
+# switchboard_socket: the path of the socket of the switchboard service. The app had the
+# name "board" before: until "make install" of switchboard, the old service listens on
+# board.sock. So when switchboard.sock is not a socket and board.sock is, use board.sock.
+switchboard_socket() {
   local dir=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}
-  printf '%s\n' "${BOARD_SOCKET:-${dir%/}/board.sock}"
+  dir=${dir%/}
+  if [ -n "${SWITCHBOARD_SOCKET:-}" ]; then
+    printf '%s\n' "$SWITCHBOARD_SOCKET"
+  elif [ ! -S "$dir/switchboard.sock" ] && [ -S "$dir/board.sock" ]; then
+    printf '%s\n' "$dir/board.sock"
+  else
+    printf '%s\n' "$dir/switchboard.sock"
+  fi
 }
 
-# board_mailbox SESSION: exit 0 when the board service runs the mailbox of SESSION. The
-# service delivers the outbox and makes the worker notices then. A missing socket, a
-# refused connect, a close with no line, or a time-out (1 s) gives exit 1.
-board_mailbox() {
+# switchboard_mailbox BOARD: exit 0 when the switchboard service runs the mailbox of
+# BOARD. The service delivers the outbox and makes the worker notices then. A missing
+# socket, a refused connect, a close with no line, or a time-out (1 s) gives exit 1.
+switchboard_mailbox() {
   local req reply
   req=$(jq -cn --arg s "$1" '{v:1, mailbox:$s}') || return 1
   reply=$(perl -MIO::Socket::UNIX -e '
@@ -274,17 +296,8 @@ board_mailbox() {
     my $line = <$s>;
     exit 1 unless defined $line;
     print $line;
-  ' "$(board_socket)" "$req" 2>/dev/null) || return 1
+  ' "$(switchboard_socket)" "$req" 2>/dev/null) || return 1
   jq -e '.mailbox == true' <<<"$reply" >/dev/null 2>&1
-}
-
-# rex_queues SESSION: exit 0 when the board service runs the mailbox of SESSION, or the
-# live watcher of SESSION delivers the queue. An older watcher has no outbox argument.
-rex_queues() {
-  local args
-  board_mailbox "$1" && return 0
-  args=$(_rex_watcher_args "$1") || return 1
-  [[ "$args" == *" outbox="* ]]
 }
 
 # _rex_lock FILE and _rex_unlock FILE: a lock on FILE, as the folder FILE.lock with the pid
@@ -315,54 +328,36 @@ _rex_unlock() {
   [ "$(cat "$1.lock/pid" 2>/dev/null || true)" != "${BASHPID:-$$}" ] || rm -rf "$1.lock"
 }
 
-# _rex_enqueue SESSION BLOCK BOARD TEXT [ROLE]: add TEXT for the full block ID BLOCK to the
-# queue of SESSION. ROLE worker marks words for a worker: deliver sends them only to an idle
-# or done worker, and never to another block.
-_rex_enqueue() {
-  local file
-  file=$(rex_outbox "$1")
+# outbox_add TO TEXT [RECEIPT]: add TEXT for the name TO to the outbox of the board of
+# TO. The line has the name of the sender as from, when it has one, and RECEIPT when it is
+# given: the mailbox then sends a "delivered" line to RECEIPT. When the mailbox of the
+# switchboard service does not answer, stderr says that TEXT waits. Exit 1 when the lock
+# fails, or when TO is not a name BOARD:X.
+outbox_add() {
+  local board=${1%%:*} file from
+  [[ $1 == ?*:?* ]] || return 1
+  file=$(outbox_file "$board")
+  from=$(self_name)
+  mkdir -p "${file%/*}"
   _rex_lock "$file" || return 1
-  jq -cn --arg t "$2" --arg b "$3" --arg x "$4" --arg r "${5:-}" --argjson at "$(date +%s)" \
-    '{to: $t, board: $b, text: $x, at: $at} + (if $r != "" then {role: $r} else {} end)' >>"$file"
+  jq -cn --arg t "$1" --arg x "$2" --arg f "$from" --arg r "${3:-}" --argjson at "$(date +%s)" \
+    '{to: $t, text: $x, at: $at} + (if $f != "" then {from: $f} else {} end)
+      + (if $r != "" then {receipt: $r} else {} end)' >>"$file"
   _rex_unlock "$file"
+  # A board with no orchestrator record does not run, so the service has no mailbox for
+  # it. The line waits for the next start of that board: that is no fault.
+  [ -f "$(record_file "$board")" ] || return 0
+  switchboard_mailbox "$(board_slug "$board")" ||
+    printf 'dispatch: the switchboard service does not answer. The message waits in the queue.\n' >&2
 }
 
-# rex_post ADDR TEXT BOARD: send TEXT to the orchestrator ADDR of BOARD. When the watcher of
-# its session delivers the queue, TEXT goes into the queue. Else it goes at once.
-rex_post() {
-  local full session
-  if ! _rex_target "$1" || ! rex_queues "$session"; then
-    rex_send "$1" "$2"
-    return
-  fi
-  _rex_enqueue "$session" "$full" "$3" "$2"
-}
-
-# rex_tell ADDR TEXT BOARD: rex_post of TEXT tagged with the sender.
-rex_tell() { rex_post "$1" "$(_rex_tag "$2")" "$3"; }
-
-# rex_can_queue ADDR: exit 0 when the watcher of the session of ADDR delivers the queue.
-rex_can_queue() {
-  local full session
-  _rex_target "$1" && rex_queues "$session"
-}
-
-# rex_waiting ADDR: exit 0 when the queue has words for ADDR that wait.
-rex_waiting() {
-  local full session file
-  _rex_target "$1" || return 1
-  file=$(rex_outbox "$session")
+# outbox_waiting TO: exit 0 when the outbox has a line for the name TO.
+outbox_waiting() {
+  local file
+  file=$(outbox_file "${1%%:*}")
   [ -s "$file" ] || return 1
-  jq -enR --arg t "$full" '[inputs | fromjson? | select(type == "object" and .to == $t)] | length > 0' \
+  jq -enR --arg t "$1" '[inputs | fromjson? | select(type == "object" and .to == $t)] | length > 0' \
     "$file" >/dev/null 2>&1
-}
-
-# rex_queue_message ADDR TEXT BOARD: TEXT tagged with the sender goes into the queue, for
-# the worker ADDR of BOARD. Exit 1 when no watcher of its session delivers the queue.
-rex_queue_message() {
-  local full session
-  _rex_target "$1" && rex_queues "$session" || return 1
-  _rex_enqueue "$session" "$full" "$3" "$(_rex_tag "$2")" worker
 }
 
 # rex_prompt_state ADDR: the input box of the Claude Code in ADDR. empty: the box shows no
@@ -418,118 +413,6 @@ rex_prompt_state() {
     }
     print "none\n";
   '
-}
-
-# _rex_ready ADDR [ROLE]: exit 0 when ADDR takes a message now: its input box is empty, and
-# an orchestrator is not blocked. A worker (ROLE worker) must be idle or done: text typed
-# into a permission prompt can select an option.
-_rex_ready() {
-  local st
-  st=$(rex_get "$1" | jq -r '.status.state // empty') || return 1
-  if [ "${2:-}" = worker ]; then
-    case "$st" in idle | done) ;; *) return 1 ;; esac
-  else
-    [ "$st" != blocked ] || return 1
-  fi
-  [ "$(rex_prompt_state "$1")" = empty ]
-}
-
-# rex_deliver SESSION: send the queue of SESSION to each orchestrator or worker whose input
-# box stayed empty for BOARD_OUTBOX_QUIET seconds (default 2). The watcher calls it each
-# second while the queue has lines, so a user who types and stops for one second keeps the
-# prompt. A worker gets its words only when it is idle or done. A message to a gone
-# orchestrator goes to the live orchestrator of its board. With none, and for a gone
-# worker, the message is dropped and stderr says so. A broken line of the queue is dropped. When a
-# message waits for more than 5 minutes, stderr says it once. Exit 1 when a send fails:
-# its messages stay. When only the Enter fails, the text is in the box: the messages are
-# dropped, so that they do not go twice, and stderr says it. A kill of dispatch.sh deliver
-# (the timeout of the watcher) does not stop this function: it runs in a subshell of
-# dispatch.sh, so it trims the queue after a send.
-rex_deliver() {
-  local session=$1 file quiet=${BOARD_OUTBOX_QUIET:-2} to board addr text stamp since now
-  local q oldest waits r role rc=0 done_to=()
-  file=$(rex_outbox "$session")
-  [ -s "$file" ] || return 0
-  _rex_lock "$file" || return 1
-  _rex_locked=$file
-  trap '_rex_unlock "$_rex_locked"' EXIT
-  trap 'exit 143' TERM INT HUP
-  q=$(jq -cR 'fromjson? | select(type == "object" and (.to | type) == "string")' "$file")
-  # The loop reads fd 3: the rex calls in it must not read the list.
-  while IFS= read -r to <&3; do
-    [ -n "$to" ] || continue
-    board=$(jq -r --arg t "$to" 'select(.to == $t) | .board // empty' <<<"$q" | head -1)
-    text=$(jq -r --arg t "$to" 'select(.to == $t) | .text' <<<"$q")
-    oldest=$(jq -r --arg t "$to" 'select(.to == $t) | .at // empty' <<<"$q" | head -1)
-    role=$(jq -r --arg t "$to" 'select(.to == $t) | .role // empty' <<<"$q" | head -1)
-    now=$(date +%s)
-    addr=$to
-    if [ "$role" = worker ]; then
-      if ! rex_get "$to" >/dev/null 2>&1; then
-        # A failed Rex call keeps the words for the next check: drop them only when Rex
-        # answers and its session does not list the block.
-        _rex_gone "$session" "$to" || continue
-        printf 'dispatch: the worker %s is gone. Dropped: %s\n' "$to" "$text" >&2
-        rm -f "$file.quiet-$(rex_short "$to")" "$file.waits-$(rex_short "$to")"
-        done_to+=("$to")
-        continue
-      fi
-    elif ! rex_get "$to" >/dev/null 2>&1; then
-      if ! addr=$(orchestrator_of "$board" 2>/dev/null) || ! rex_get "$addr" >/dev/null 2>&1; then
-        printf 'dispatch: no orchestrator of the board %s runs. Dropped: %s\n' "$board" "$text" >&2
-        done_to+=("$to")
-        continue
-      fi
-    fi
-    stamp="$file.quiet-$(rex_short "$addr")"
-    waits="$file.waits-$(rex_short "$addr")"
-    if ! _rex_ready "$addr" "$role"; then
-      rm -f "$stamp"
-      if [[ "$oldest" =~ ^[0-9]+$ ]] && [ $((now - oldest)) -ge 300 ] && [ ! -e "$waits" ]; then
-        if [ "$role" = worker ]; then
-          printf 'dispatch: words to the worker %s wait since %s s: it works or is blocked, or its input box is not empty, or it shows no box.\n' \
-            "$addr" "$((now - oldest))" >&2
-        else
-          printf 'dispatch: a message to %s waits since %s s: its input box is not empty, or it is blocked or shows no box.\n' \
-            "$addr" "$((now - oldest))" >&2
-        fi
-        : >"$waits"
-      fi
-      continue
-    fi
-    [ -f "$stamp" ] || printf '%s\n' "$now" >"$stamp"
-    since=$(cat "$stamp")
-    [ $((now - since)) -ge "$quiet" ] || continue
-    r=0
-    rex_send "$addr" "$text" || r=$?
-    case "$r" in
-      0)
-        rm -f "$stamp" "$waits"
-        done_to+=("$to")
-        ;;
-      2)
-        printf 'dispatch: the Enter after the message to %s failed. The user must press Enter.\n' "$addr" >&2
-        rm -f "$stamp" "$waits"
-        done_to+=("$to")
-        rc=1
-        ;;
-      *)
-        printf 'dispatch: could not send to the %s %s.\n' "${role:-orchestrator}" "$addr" >&2
-        rc=1
-        ;;
-    esac
-  done 3< <(jq -r '.to' <<<"$q" | awk '!seen[$0]++')
-  # Write the queue again: it drops the sent messages and the broken lines.
-  if jq -c --args 'select(.to as $t | $ARGS.positional | index($t) | not)' ${done_to[@]+"${done_to[@]}"} \
-    <<<"$q" >"$file.tmp.$$"; then
-    mv "$file.tmp.$$" "$file"
-  else
-    rm -f "$file.tmp.$$"
-    printf 'dispatch: could not write the queue %s.\n' "$file" >&2
-    rc=1
-  fi
-  _rex_unlock "$file"
-  return "$rc"
 }
 
 rex_read() {
@@ -649,32 +532,8 @@ rex_tell_cmd() { printf '%s/.claude/skills/board-orchestrator/dispatch.sh tell "
 # rex_tell_rule: the allow rule for that command.
 rex_tell_rule() { printf 'Bash(%s/.claude/skills/board-orchestrator/dispatch.sh tell *)\n' "$HOME"; }
 
-# rex_watch SESSION: make sure that one board watcher listens to the Rex session SESSION.
-# Rex does not tell an orchestrator that a worker is blocked or exited: board-watch.lua
-# does, through dispatch.sh notice. It also delivers the queue of rex_post. The pid file
-# keeps the pid of its rex do process. The start is detached, and a wrapper writes the pid
-# and then execs rex, so the pid stays. An older watcher with no queue is stopped first:
-# two watchers would send each notice twice.
-rex_watch() {
-  local session=$1 dir pidfile here log
-  [ -n "$session" ] || return 1
-  dir="$(state_dir)/rex"
-  mkdir -p "$dir"
-  pidfile="$dir/watch-$session.pid"
-  if _rex_watcher_args "$session" >/dev/null; then
-    rex_queues "$session" && return 0
-    kill "$(cat "$pidfile")" 2>/dev/null || true
-  fi
-  here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-  # shellcheck disable=SC2016 # The wrapper shell expands $$ and $1.
-  local cmd=(bash -c 'echo $$ >"$1"; shift; exec "$@"' watch "$pidfile"
-    "${REX[@]}" "do" -s "$session" "$here/board-watch.lua" "dispatch=$here/dispatch.sh" "session=$session"
-    "outbox=$(rex_outbox "$session")")
-  # The log keeps what the watcher says on stderr, so a failed notice leaves a trace.
-  log="$dir/watch-$session.log"
-  if command -v setsid >/dev/null 2>&1; then
-    setsid -f "${cmd[@]}" </dev/null >/dev/null 2>>"$log"
-  else
-    nohup "${cmd[@]}" </dev/null >/dev/null 2>>"$log" &
-  fi
+# rex_ask_rules: the allow rules for dispatch.sh peers and dispatch.sh ask, one on each line.
+rex_ask_rules() {
+  printf 'Bash(%s/.claude/skills/board-orchestrator/dispatch.sh peers)\n' "$HOME"
+  printf 'Bash(%s/.claude/skills/board-orchestrator/dispatch.sh ask *)\n' "$HOME"
 }

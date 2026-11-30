@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # dispatch.sh view-check: the orchestrator checks that a start request comes from the board
-# view pane of its own window, before it starts a worker (SKILL.md rule 6).
+# view pane of its own window, before it starts a worker (view.md).
 
 bats_require_minimum_version 1.5.0
 load helper
@@ -8,7 +8,9 @@ load helper
 O=block:01a1ef15-4833-735e-9530-226d79648a16
 V=block:01a1ef2a-0000-7000-8000-0000b0a2d001
 SH=/nix/store/hasnvc0j36gg6qrdsfcx7yivx3c2bpqr-bash-5.3p20/bin/sh
-WRAPPED=/nix/store/fnsp5048h1bvan7df7l02ig9k96yh84s-board-0.1.0/bin/.board-view-wrapped
+WRAPPED=/nix/store/fnsp5048h1bvan7df7l02ig9k96yh84s-switchboard-0.1.0/bin/.switchboard-view-wrapped
+# The pane of the app before its rename to switchboard.
+OLD_WRAPPED=/nix/store/fnsp5048h1bvan7df7l02ig9k96yh84s-board-0.1.0/bin/.board-view-wrapped
 
 setup() {
   rex_setup
@@ -42,6 +44,22 @@ view_block() {
   dispatch view-check "${V: -8}"
   [ "$status" -eq 0 ]
   [ "$output" = "view-check: ok" ]
+}
+
+@test "view-check accepts a board view pane that runs the release from before the rename" {
+  view_block session:fake-1 window:fake-1 "board view"
+  pane_process "$SH $OLD_WRAPPED garden"
+  dispatch view-check "${V: -8}"
+  [ "$status" -eq 0 ]
+  [ "$output" = "view-check: ok" ]
+}
+
+@test "view-check refuses a mix of the old and the new release names" {
+  view_block session:fake-1 window:fake-1 "board view"
+  pane_process "$SH /nix/store/fnsp5048h1bvan7df7l02ig9k96yh84s-board-0.1.0/bin/.switchboard-view-wrapped garden"
+  dispatch view-check "${V: -8}"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"does not run the board view of the board garden"* ]]
 }
 
 @test "view-check refuses a board view tab that a worker opened in another window" {
@@ -105,7 +123,7 @@ view_block() {
 }
 
 @test "view-check runs only in an orchestrator in Renux" {
-  unset REX_SESSION
+  unset REX_SESSION REX_BLOCK
   dispatch view-check "${V: -8}"
   [ "$status" -eq 2 ]
 }

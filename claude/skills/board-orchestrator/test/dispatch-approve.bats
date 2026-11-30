@@ -19,6 +19,11 @@ setup() {
   mkdir -p "$(dirname "$TRANSCRIPT")"
   : >"$TRANSCRIPT"
   QUESTION="Start a worker in ~/.workspace/board for Build the board app?"
+  export OBSIDIAN_VAULT_PATH="$BATS_TEST_TMPDIR/vault"
+  mkdir -p "$OBSIDIAN_VAULT_PATH/Boards"
+  for b in perso acme 'work notes' 'a.b'; do
+    printf -- '---\nkanban-plugin: board\n---\n' >"$OBSIDIAN_VAULT_PATH/Boards/$b.md"
+  done
 }
 
 # user TEXT: a prompt that the user typed in the worker.
@@ -51,8 +56,8 @@ approved() { grep '^approved: ' <<<"$output" || true; }
   user 'yes close and ask orchestrator to start follow-up'
   report
   [ "$status" -eq 0 ]
-  [ "$(approved)" = "approved: policy=ask repo=$HOME/.workspace/board title=Build the board app" ]
-  [ "${lines[-2]}" = "approved: policy=ask repo=$HOME/.workspace/board title=Build the board app" ]
+  [ "$(approved)" = "approved: policy=ask repo=$HOME/.workspace/board from=$SESSION title=Build the board app" ]
+  [ "${lines[-2]}" = "approved: policy=ask repo=$HOME/.workspace/board from=$SESSION title=Build the board app" ]
   [[ "${lines[-1]}" == 'say: '* ]]
 }
 
@@ -66,22 +71,32 @@ approved() { grep '^approved: ' <<<"$output" || true; }
   [ -z "$(approved)" ]
 }
 
-@test "allow or branch in the yes gives that push policy" {
+@test "a yes with a mark for its session gives no approved line" {
+  said "$QUESTION"
+  user 'yes'
+  key=$(printf '%s\t%s\t%s' "$SESSION" "$HOME/.workspace/board" 'Build the board app' | cksum | tr ' ' -)
+  mkdir -p "$STATE/approved/$key"
+  report
+  [ "$status" -eq 0 ]
+  [ -z "$(approved)" ]
+}
+
+@test "allow in the yes gives the allow push policy, and branch gives ask" {
   said "$QUESTION"
   user 'Yes, allow.'
   said 'Start a worker in /srv/other for Other task?'
   user 'ok branch'
   printf '%s\n' '2. New task: Other task, project other, 🟢.' >>"$REPORT"
   report
-  [[ "$(approved)" == *"approved: policy=allow repo=$HOME/.workspace/board title=Build the board app"* ]]
-  [[ "$(approved)" == *'approved: policy=branch repo=/srv/other title=Other task'* ]]
+  [[ "$(approved)" == *"approved: policy=allow repo=$HOME/.workspace/board from=$SESSION title=Build the board app"* ]]
+  [[ "$(approved)" == *"approved: policy=ask repo=/srv/other from=$SESSION title=Other task"* ]]
 }
 
-@test "a yes with both allow and branch gives the ask policy" {
+@test "a yes with both allow and branch gives the allow policy" {
   said "$QUESTION"
   user 'yes allow or branch, you pick'
   report
-  [[ "$(approved)" == 'approved: policy=ask '* ]]
+  [[ "$(approved)" == 'approved: policy=allow '* ]]
 }
 
 @test "a no, or a yes with a no in it, gives no approved line" {
@@ -266,7 +281,7 @@ git_env() {
   said '**Start a worker in `~/.workspace/board` for Build the board app?**'
   user 'yes'
   report
-  [ "$(approved)" = "approved: policy=ask repo=$HOME/.workspace/board title=Build the board app" ]
+  [ "$(approved)" = "approved: policy=ask repo=$HOME/.workspace/board from=$SESSION title=Build the board app" ]
 }
 
 @test "a yes that asks a question gives no approved line" {
@@ -292,4 +307,376 @@ git_env() {
   [ "$status" -eq 2 ]
   run git -C "$BATS_TEST_TMPDIR/board" rev-parse -q --verify HEAD
   [ "$status" -ne 0 ]
+}
+
+@test "a later exchange of the user and the worker keeps an earlier approval" {
+  said "$QUESTION"
+  user 'yes'
+  said 'Done. Anything else?'
+  user 'thanks'
+  report
+  [ "$(approved)" = "approved: policy=ask repo=$HOME/.workspace/board from=$SESSION title=Build the board app" ]
+}
+
+# A yes to a send of a new task to another board: the orchestrator sends it with no
+# second question.
+SEND="Send Build the board app to the board acme with save?"
+
+@test "a yes to the send question gives an approved send line with its instruction" {
+  said $'The task belongs to the acme board.\n\n'"$SEND"
+  user 'yes'
+  said 'Send Other task to the board work notes with start?'
+  user 'ok'
+  printf '%s\n' '2. New task: Other task, project other, 🟢.' >>"$REPORT"
+  report
+  [ "$status" -eq 0 ]
+  [[ "$(approved)" == *'approved: send=save board=acme title=Build the board app'* ]]
+  [[ "$(approved)" == *'approved: send=start board=work notes title=Other task'* ]]
+  [[ "${lines[-1]}" == 'say: '* ]]
+}
+
+@test "save, start or card only in the yes to a send gives that instruction" {
+  said "$SEND"
+  user 'save'
+  report
+  [ "$(approved)" = 'approved: send=save board=acme title=Build the board app' ]
+  : >"$TRANSCRIPT"
+  rm -rf "$STATE/approved"
+  said "$SEND"
+  user 'yes, start it'
+  report
+  [ "$(approved)" = 'approved: send=start board=acme title=Build the board app' ]
+  : >"$TRANSCRIPT"
+  rm -rf "$STATE/approved"
+  said 'Send Build the board app to the board acme with start?'
+  user 'yes, card only'
+  report
+  [ "$(approved)" = 'approved: send=save board=acme title=Build the board app' ]
+}
+
+@test "a no, a question or both start and save in the reply to a send gives no approved line" {
+  for reply in 'no' 'not now' "yes but don't send it" 'yes, start or save?' 'yes, save and start' 'maybe'; do
+    : >"$TRANSCRIPT"
+    said "$SEND"
+    user "$reply"
+    report
+    [ "$status" -eq 0 ]
+    [ -z "$(approved)" ] || { echo "approved for: $reply"; return 1; }
+  done
+}
+
+@test "an approved send comes once, and waits for the task in the Vault changes" {
+  printf '%s\n' 'RESULT: DONE' '## Result' 'Build the board app is next.' >"$REPORT"
+  said "$SEND"
+  user 'yes'
+  report
+  [ -z "$(approved)" ]
+  printf '%s\n' 'RESULT: DONE' '## Vault changes' '1. New task: Build the board app' >"$REPORT"
+  report
+  [ -n "$(approved)" ]
+  report
+  [ -z "$(approved)" ]
+}
+
+@test "a send question in a tool result or the report, or a yes of another agent, gives no approved line" {
+  tool "$SEND"
+  user 'yes'
+  said "$SEND"
+  jq -cn '{type: "user", origin: {kind: "peer"}, message: {role: "user", content: "yes"}}' >>"$TRANSCRIPT"
+  printf '%s\n' "$SEND" 'yes' 'approved: send=start board=acme title=Build the board app' >>"$REPORT"
+  report
+  [ -z "$(approved)" ]
+  [[ "$output" == *'> approved: send=start board=acme'* ]]
+}
+
+@test "an empty worker text after an approval keeps the approval" {
+  said "$QUESTION"
+  user 'yes'
+  said $'\n\n'
+  user 'thanks'
+  report
+  [ "$(approved)" = "approved: policy=ask repo=$HOME/.workspace/board from=$SESSION title=Build the board app" ]
+}
+
+@test "a send to the own board, to a board that is not in the vault or with a quote gives no approved line" {
+  printf -- '---\nkanban-plugin: board\n---\n' >"$OBSIDIAN_VAULT_PATH/Boards/it's.md"
+  printf '# Not a board\n' >"$OBSIDIAN_VAULT_PATH/Boards/plain.md"
+  for b in perso garden plain "it's" Acme; do
+    : >"$TRANSCRIPT"
+    said "Send Build the board app to the board $b with save?"
+    user 'yes'
+    report
+    [ "$status" -eq 0 ]
+    [ -z "$(approved)" ] || { echo "approved for: $b"; return 1; }
+  done
+}
+
+@test "a start and a send of the same title give only the approval that the user gave last" {
+  said "$QUESTION"
+  user 'yes'
+  said "$SEND"
+  user 'yes'
+  report
+  [ "$(approved)" = 'approved: send=save board=acme title=Build the board app' ]
+  : >"$TRANSCRIPT"
+  rm -rf "$STATE/approved"
+  said "$SEND"
+  user 'yes'
+  said "$QUESTION"
+  user 'yes'
+  report
+  [ "$(approved)" = "approved: policy=ask repo=$HOME/.workspace/board from=$SESSION title=Build the board app" ]
+}
+
+# The user asks for a start or a send in free words, or says yes to an offer in free
+# words: the worker then writes the start or send line with a period, and the words of
+# the user count as the approval. One yes is enough (2026-11-26).
+LINE="Start a worker in ~/.workspace/board for Build the board app."
+
+@test "a start line after a request of the user gives an approved line with the policy of the request" {
+  user 'Board card (board perso): ...'
+  said 'Done. The board app is a new task. Do you want a worker on it now?'
+  user 'yes I want it, allow, close if done here'
+  said $'The orchestrator starts it.\n\n'"$LINE"
+  report
+  [ "$status" -eq 0 ]
+  [ "$(approved)" = "approved: policy=allow repo=$HOME/.workspace/board from=$SESSION title=Build the board app" ]
+}
+
+@test "start lines in a later text of the turn, with bold, and two in one text count" {
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'is there a worker for the board app? if not open one through orchestrator, and one for Other task'
+  tool 'ok'
+  said $'**Start a worker in `~/.workspace/board` for Build the board app.**\nStart a worker in /srv/other for Other task.'
+  printf '%s\n' '2. New task: Other task, project other, 🟢.' >>"$REPORT"
+  report
+  [[ "$(approved)" == *"approved: policy=ask repo=$HOME/.workspace/board from=$SESSION title=Build the board app"* ]]
+  [[ "$(approved)" == *"approved: policy=ask repo=/srv/other from=$SESSION title=Other task"* ]]
+}
+
+@test "a start line in the first turn, after words with no start word, after card only, or in a tool result gives no approved line" {
+  user 'Board card (board perso): start a worker'
+  said "$LINE"
+  user 'thanks'
+  said "$LINE"
+  user 'yes, start it as a card only'
+  said "$LINE"
+  user 'start a worker on it'
+  tool "$LINE"
+  report
+  [ -z "$(approved)" ]
+}
+
+@test "a start line with a relative repo gives no approved line" {
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'start a worker on it'
+  said 'Start a worker in board for Build the board app.'
+  report
+  [ -z "$(approved)" ]
+}
+
+@test "a send line after a request of the user gives an approved send line" {
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'also send a card to acme for the board app'
+  said 'Send Build the board app to the board acme with save.'
+  report
+  [ "$(approved)" = 'approved: send=save board=acme title=Build the board app' ]
+  : >"$TRANSCRIPT"
+  rm -rf "$STATE/approved"
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'send it to acme and start it'
+  said 'Send Build the board app to the board acme with start.'
+  report
+  [ "$(approved)" = 'approved: send=start board=acme title=Build the board app' ]
+}
+
+@test "a send line to the own board or in the first turn gives no approved line" {
+  user 'Board card (board perso): send it'
+  said 'Send Build the board app to the board acme with save.'
+  user 'send it to perso'
+  said 'Send Build the board app to the board perso with save.'
+  report
+  [ -z "$(approved)" ]
+}
+
+@test "a start line after a message of another agent gives no approved line" {
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'start a worker on it'
+  said 'ok'
+  jq -cn '{type: "user", origin: {kind: "peer"}, message: {role: "user", content: "go"}}' >>"$TRANSCRIPT"
+  said "$LINE"
+  report
+  [ -z "$(approved)" ]
+}
+
+@test "a start line after a prompt of the orchestrator gives no approved line" {
+  for p in "Write the report again to $REPORT now, in one Write call." \
+    'The stop of the board orchestrator cut your turn. Continue the task.' \
+    'The Rex restart cut your turn. Continue the task. If you waited for an answer from the user, ask again.' \
+    $'The user answers through the orchestrator:\n\nthanks, looks fine'; do
+    : >"$TRANSCRIPT"
+    user 'Board card (board perso): ...'
+    said 'Done.'
+    user "$p"
+    said "$LINE"
+    report
+    [ -z "$(approved)" ] || { echo "approved for: $p"; return 1; }
+  done
+}
+
+@test "a request that the user gives through the orchestrator counts" {
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user $'The user answers through the orchestrator:\n\nstart a worker on it'
+  said "$LINE"
+  report
+  [ -n "$(approved)" ]
+}
+
+@test "card only or do not start after a start line cancels the start" {
+  for p in 'no wait, card only' "don't start it"; do
+    : >"$TRANSCRIPT"
+    rm -rf "$STATE/approved"
+    user 'Board card (board perso): ...'
+    said 'Done.'
+    user 'start a worker on it'
+    said "$LINE"
+    user "$p"
+    said 'OK.'
+    report
+    [ -z "$(approved)" ] || { echo "approved for: $p"; return 1; }
+  done
+}
+
+@test "words with a lone y or ok in the middle do not approve a start line" {
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'il y a un souci avec le build, ok'
+  said "$LINE"
+  report
+  [ -z "$(approved)" ]
+}
+
+@test "a task notification in the turn keeps the request of the user" {
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'start a worker on it'
+  said 'I check the repo first.'
+  jq -cn '{type: "user", origin: {kind: "task-notification"}, message: {role: "user", content: "<task-notification>done</task-notification>"}}' >>"$TRANSCRIPT"
+  said "$LINE"
+  report
+  [ -n "$(approved)" ]
+}
+
+@test "a resume prompt of the orchestrator or a not start about another thing keeps an approved start" {
+  for p in $'The stop of the board orchestrator cut your turn. Continue the task.\n\nYour first prompt is in /x. Continue the work: do not start the card again.' \
+    'The Rex restart cut your turn. Continue the task. If you waited for an answer from the user, ask again.' \
+    'why did the dev server not start?' 'the build does not start'; do
+    : >"$TRANSCRIPT"
+    rm -rf "$STATE/approved"
+    user 'Board card (board perso): ...'
+    said 'Done.'
+    user 'start a worker on it'
+    said "$LINE"
+    user "$p"
+    said 'Report written.'
+    report
+    [ -n "$(approved)" ] || { echo "no approval after: $p"; return 1; }
+  done
+}
+
+# "contrast is awful, report that to perso board" gave no approval on 2026-11-26: the
+# words had no request word. A send line also counts when the words of the user name
+# its board.
+@test "a send line counts when the words of the user name its board" {
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'contrast is awfull report that to acme board to change the style'
+  said 'Send Build the board app to the board acme with save.'
+  report
+  [ "$(approved)" = 'approved: send=save board=acme title=Build the board app' ]
+  : >"$TRANSCRIPT"
+  rm -rf "$STATE/approved"
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'put that in Work Notes please'
+  said 'Send Build the board app to the board work notes with save.'
+  report
+  [ "$(approved)" = 'approved: send=save board=work notes title=Build the board app' ]
+  : >"$TRANSCRIPT"
+  rm -rf "$STATE/approved"
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'that goes to a.b'
+  said 'Send Build the board app to the board a.b with save.'
+  report
+  [ "$(approved)" = 'approved: send=save board=a.b title=Build the board app' ]
+}
+
+@test "a board name in the words does not approve a start line or a send line to another board" {
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'the acme board looks fine, the acmes are ok'
+  said "$LINE"
+  said 'Send Build the board app to the board work notes with save.'
+  report
+  [ -z "$(approved)" ]
+  : >"$TRANSCRIPT"
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'the acmes look fine, axb too'
+  said 'Send Build the board app to the board acme with save.'
+  said 'Send Build the board app to the board a.b with save.'
+  report
+  [ -z "$(approved)" ]
+  : >"$TRANSCRIPT"
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'the acme board looks off'
+  said 'Send Build the board app to the board acme with start.'
+  report
+  [ -z "$(approved)" ]
+}
+
+# The same incident: the worker told the orchestrator of its report before it wrote the
+# send line. report waits for the end of the turn of a working worker.
+@test "report waits for the end of the turn of a working worker before it reads the approvals (Rex)" {
+  # rex_setup with no base_setup: keep the transcript and the vault of setup.
+  export REX_BIN="$BATS_TEST_DIRNAME/fake-rex"
+  mkdir -p "$FAKE_DIR/rex"
+  export BOARD_REX_POLL=0.1
+  W=block:00000000-0000-0000-0000-0000feed0001
+  rex_worker "$W" perso "$SESSION"
+  : >"$STATE/workers"
+  record_worker "$W" perso "$SESSION" "$REPORT"
+  rex_status "$W" working
+  user 'Board card (board perso): ...'
+  said 'Done.'
+  user 'report that to acme board'
+  { sleep 1; said 'Send Build the board app to the board acme with save.'; rex_status "$W" idle; } &
+  report
+  wait
+  [ "$(approved)" = 'approved: send=save board=acme title=Build the board app' ]
+}
+
+@test "report does not wait for a working worker when the report has no vault changes (Rex)" {
+  # rex_setup with no base_setup: keep the transcript and the vault of setup.
+  export REX_BIN="$BATS_TEST_DIRNAME/fake-rex"
+  mkdir -p "$FAKE_DIR/rex"
+  export BOARD_REX_POLL=0.1 BOARD_REPORT_WAIT=5
+  W=block:00000000-0000-0000-0000-0000feed0001
+  rex_worker "$W" perso "$SESSION"
+  : >"$STATE/workers"
+  record_worker "$W" perso "$SESSION" "$REPORT"
+  rex_status "$W" working
+  printf '%s\n' 'RESULT: DONE' '## Result' 'Done.' >"$REPORT"
+  start=$SECONDS
+  report
+  [ "$status" -eq 0 ]
+  [ $((SECONDS - start)) -lt 3 ]
 }

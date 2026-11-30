@@ -8,8 +8,9 @@ setup() { rex_setup; }
 
 guard() {
   local json
-  json=$(jq -cn --arg c "$1" --arg d "${2:-${REPO:-$BATS_TEST_TMPDIR}}" --arg s "${3:-s1}" \
-    '{session_id: $s, cwd: $d, tool_name: "Bash", tool_input: {command: $c}}')
+  json=$(jq -cn --arg c "$1" --arg d "${2:-${REPO:-$BATS_TEST_TMPDIR}}" --arg s "${3:-s1}" --arg t "${TRANSCRIPT:-}" \
+    '{session_id: $s, cwd: $d, tool_name: "Bash", tool_input: {command: $c}}
+      + (if $t == "" then {} else {transcript_path: $t} end)')
   run bash "$SKILL_DIR/hooks/guard.sh" <<<"$json"
 }
 decision() { jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$output"; }
@@ -24,7 +25,7 @@ blocked() {
 @test "guard blocks rex window new for a Rex worker" {
   rex_worker
   guard 'rex window new'
-  blocked 'change the Renux window (rex window)'
+  blocked 'change the Renux window (rex window new)'
 }
 
 @test "guard blocks rex do for a Rex worker" {
@@ -71,6 +72,29 @@ blocked() {
   [ "$status" -eq 0 ]
 }
 
+@test "guard lets a Rex worker open a file in a pane with rex-pane open" {
+  rex_worker
+  guard '~/.bin/rex-pane open README.md 12'
+  [ "$status" -eq 0 ]
+  guard 'rex-pane open "$PWD/a b.txt"'
+  [ "$status" -eq 0 ]
+}
+
+@test "guard tells a Rex worker to open a file with rex-pane open on a rex run split" {
+  rex_worker
+  local c
+  for c in 'rex run --split right -- fresh a.txt' 'rex run --focus=false --split=right -- fresh a.txt'; do
+    guard "$c"
+    [ "$status" -eq 2 ] || { echo "not blocked: $c"; return 1; }
+    [[ "$output" == *"board-orchestrator: To show a file to the user in a pane on the right, run ~/.bin/rex-pane open PATH [LINE]."* ]]
+  done
+  for c in 'rex block focus b9' 'rex run -- make'; do
+    guard "$c"
+    [ "$status" -eq 2 ] || { echo "not blocked: $c"; return 1; }
+    [[ "$output" != *"rex-pane open"* ]] || { echo "a hint for: $c"; return 1; }
+  done
+}
+
 @test "guard lets a Rex worker wait for a shared job" {
   rex_worker
   guard 'rex wait block:01a1 --for 3600s --json'
@@ -115,6 +139,43 @@ blocked() {
   [ "$status" -eq 0 ]
   guard 'rex block focus b9'
   blocked 'change the Renux window (rex block focus)'
+}
+
+@test "guard allows a Rex worker to split a pane and to send text to a block" {
+  rex_worker
+  for c in 'rex split' 'rex split -b "$REX_BLOCK" --split=below --focus=false -- htop' \
+    'rex split -s rs2 -w w9 --label x --cwd /tmp -- make test' \
+    "rex block send -b b2 'make test'" "rex send -s rs2 -b b2 'ls'" 'printf "y\n" | rex block send -b b2'; do
+    guard "$c"
+    [ "$status" -eq 0 ] || { echo "blocked: $c: $output"; return 1; }
+    [ -z "$output" ] || { echo "output: $c: $output"; return 1; }
+  done
+}
+
+@test "guard checks the command of a Rex worker split" {
+  rex_worker
+  local c
+  for c in 'rex split -b b2 -- rex window new' "rex split '--' rex window new" 'rex split "--" rex window new' \
+    'rex split \-- rex window new' 'rex split --label -- -- rex window new' 'rex split -b -- -- rex window new' \
+    'rex split -vb b2 -- rex window new' 'rex split -vc /tmp -- rex window new' \
+    'rex split --label --help -- rex window new' 'rex split --focus=false rex window new'; do
+    guard "$c"
+    [[ "$output" == *"(rex window new)"* ]] || { echo "not blocked: $c: $output"; return 1; }
+  done
+}
+
+@test "guard reads a --help value of a Rex worker job tab as a value" {
+  rex_worker
+  guard 'rex run --focus=false --label --help -- rex window new'
+  blocked 'change the Renux window (rex window new)'
+}
+
+@test "guard blocks a Rex worker send-key" {
+  rex_worker
+  guard 'rex send-key -b b2 enter'
+  blocked 'change the Renux window (rex send-key)'
+  guard 'rex block send-key -b b2 enter'
+  blocked 'change the Renux window (rex block send-key)'
 }
 
 @test "guard allows grep rex file" {
@@ -181,6 +242,62 @@ refused() {
     "rex api call com.superlogical.terminal.program_status '{}'"
 }
 
+@test "guard allows the rex reads of blocks, sessions, windows, clients, the API and the version" {
+  rex_worker
+  allowed 'rex --version' 'rex block ls' 'rex block list --json' 'rex block inspect b2' \
+    'rex block info b2' 'rex block types' 'rex session list --json 2>/dev/null' 'rex session ls' \
+    'rex session inspect s1' 'rex window ls' 'rex window inspect w1' 'rex client list' \
+    'rex client inspect c1' 'rex api describe session.new_split' 'rex api list' 'rex api ls' \
+    'rex config check' 'rex -v block ls' 'rex -S 127.0.0.1:1 --timeout 1s ls' \
+    'rex --autostart=false api call session.list_blocks "{}"' \
+    'rex api call -s "$REX_SESSION" session.view' 'rex api call session.view -s rs1' \
+    'rex api call --session=rs1 com.superlogical.terminal.program_status "{}"' \
+    'rex api call session.list_clients' 'rex api call client.list' 'rex api call server.status'
+}
+
+@test "guard blocks a rex call that changes the window after options" {
+  rex_worker
+  refused 'rex --force ls kill s' 'rex --timeout ls kill s' \
+    'rex -C c1 focus b2' 'rex block --x ls focus b2' 'rex session kill s' 'rex session rename s x' \
+    'rex window focus w' 'rex window close w' 'rex client kill c' 'rex config reload' \
+    'rex api call -s rs1 session.focus_block {}' 'rex api call --session rs1 session.new_split' \
+    'rex api call -s session.view session.focus_block' 'rex api call --autostart' \
+    'rex --autostart=false run --focus=false -- make' 'rex -s ls kill s' \
+    'rex api call -vs session.view session.focus_block {}' 'rex api call -vC session.view session.new_split {}' \
+    'rex -vC kill ls' 'rex --version ls kill s' \
+    'rex api call -s=rs1 session.focus_block session.view' 'rex api call -srs1 session.focus_block session.view' \
+    'rex api call -Cc1 session.new_split session.list' 'rex -Cc1 api call session.focus_block session.view'
+  allowed 'rex api call -srs1 session.view' 'rex -Cc1 api call -s rs1 session.list_blocks {}'
+}
+
+@test "guard does not take the value of an option as --help" {
+  rex_worker
+  refused 'rex -C --help kill s' 'rex api call -s --help session.focus_block {}' \
+    'rex run --label --help --focus=true -- make' 'rex window new --label --help' \
+    'rex --timeout -h kill s'
+  allowed 'rex kill --help' 'rex -v window new -h' 'rex api call session.focus_block --help'
+}
+
+@test "guard allows a job tab in the folder of the call in zsh" {
+  rex_worker
+  export SHELL=/bin/zsh
+  allowed 'rex run -s "$REX_SESSION" --focus=false --keep-open --interactive --label x --cwd $PWD --json -- make' \
+    'rex run --focus=false --cwd $PWD/src/a -- make' 'rex run --focus=false --cwd=${PWD} -- make' \
+    'rex run --focus=false --cwd "$PWD/a b" -- make' 'echo $(rex run --focus=false --cwd $PWD -- make)'
+  refused 'rex run --focus=false --cwd $B -- make' 'rex run --focus=false --cwd $PWD$X -- make' \
+    'rex run --focus=false --cwd ${PWD:-/x --split=right} -- make' \
+    'rex run --focus=false --cwd $PWD/$(echo x) -- make' \
+    "bash -c 'rex run --focus=false --cwd \$PWD -- make'" 'eval "rex run --focus=false --cwd $PWD -- make"' \
+    $'bash <<EOF\nrex run --focus=false --cwd $PWD -- make\nEOF'
+}
+
+@test "guard allows a quoted PWD but not an unquoted one in a job tab in bash" {
+  rex_worker
+  export SHELL=/bin/bash
+  allowed 'rex run --focus=false --cwd "$PWD" -- make'
+  refused 'rex run --focus=false --cwd $PWD -- make'
+}
+
 @test "guard finds rex in quotes, substitutions, shells and redirections" {
   rex_worker
   refused 'echo "$(rex kill s)"' 'echo "`rex kill s`"' 'x="$(echo "$(rex kill s)")"' \
@@ -199,7 +316,12 @@ refused() {
     "timeout 10 bash -c 'echo a; rex kill s'" 'nice -n 5 bash -c "a; rex kill s"' \
     'hc run --bg -- bash -c "a; rex kill s"' "find . -exec sh -c 'echo; rex kill s' \\;" \
     'echo s | xargs -I{} rex kill {}' 'echo s | xargs -n 1 rex kill' 'sudo -E rex kill s' \
-    'env -u X rex kill s' 'timeout 10 rex kill s' 'nice -n 5 rex kill s'
+    'env -u X rex kill s' 'timeout 10 rex kill s' 'nice -n 5 rex kill s' \
+    'env -S "rex kill s"' 'env -S"rex kill s"' 'env --split-string="rex kill s"' 'env --split-string "rex kill s"' \
+    'env -iS "rex kill s"' 'env --split "rex kill s"' 'env --sp="rex kill s"' 'env -iu X rex kill s' \
+    'env --unset X rex kill s' 'env -iC /tmp rex kill s' \
+    "env -S 'rex\\_kill\\_s'" 'env -P /usr/bin rex kill s'
+  allowed 'env -S "rex ls"'
 }
 
 @test "guard reads a heredoc fed to a shell as commands" {
@@ -259,7 +381,7 @@ refused() {
   [ -z "$output" ]
 }
 
-@test "the push rules apply to a Rex worker" {
+@test "the review check of a push applies to a Rex worker" {
   rex_worker
   export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
   ORIGIN="$BATS_TEST_TMPDIR/origin.git" REPO="$BATS_TEST_TMPDIR/repo"
@@ -272,13 +394,15 @@ refused() {
   git -C "$REPO" push -q -u origin master
   git -C "$REPO" remote set-head origin master
   mkdir -p "$REPO/.claude"
-  printf '{"env":{"BOARD_PUSH_POLICY":"branch"}}\n' >"$REPO/.claude/settings.local.json"
+  printf '{"permissions":{"ask":["Bash(git push*)"]}}\n' >"$REPO/.claude/settings.local.json"
   git -C "$REPO" checkout -q -b feat
   git -C "$REPO" commit -q --allow-empty -m two
+  TRANSCRIPT="$BATS_TEST_TMPDIR/transcript.jsonl"
+  : >"$TRANSCRIPT"
   guard 'git push -u origin HEAD'
   [ "$status" -eq 0 ]
   [ "$(decision)" = ask ]
-  [[ "$(jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$output")" == *"first push of the branch feat"* ]]
+  [[ "$(jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$output")" == *"no reviewer agent ran in this session"* ]]
 }
 
 @test "compact tells a Rex orchestrator to read the skill again" {
@@ -299,6 +423,14 @@ refused() {
   [[ "$ctx" == *"Before any other action, read $f with the Read tool"* ]]
   [[ "$ctx" == *"Do not start the card again"* ]]
   [[ "$ctx" == *"the file wins, with one exception: a request or a decision of the user after the first prompt wins over the file."* ]]
+}
+
+@test "compact is silent in the headless fork of fork-compact.sh" {
+  export REX_BLOCK=b1 BOARD="my board" BOARD_ROLE=worker BOARD_SESSION=s1 FORK_COMPACT=1
+  prompt_file s1 'Fix the login bug.' >/dev/null
+  run bash "$SKILL_DIR/hooks/compact.sh" <<<'{"source":"compact"}'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
 }
 
 @test "compact is silent for a Rex worker with no prompt file or a bad session" {

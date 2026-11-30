@@ -19,7 +19,7 @@ bash ~/.claude/skills/board-orchestrator/dispatch.sh note-add NOTE BOARD LINE TI
    `[[Tasks/...]]` and `[[Projects/...]]` links: the scan gets the task note and the repo
    of the card from them. When the line does not fit, cut the state text first, then the
    worker address or the session. Do this pass for each card of `cards` with
-   `context_long` true, one card at a time, after rule 4 and after each new `cards` scan.
+   `context_long` true (the `Long cards` section of `board-scan.sh start`), one card at a time, after rule 4 and after each new `cards` scan.
    When you give the pass to a subagent, give it the full text of this rule 8 unchanged.
    1. Run `board-scan.sh card BOARD '<title>'` and find the card line
       ("Find a card" in `SKILL.md`). Its `context_line` is the full text. When `context_long` is now

@@ -62,15 +62,26 @@ sent_id() { basename "$(queue_files)" .json; }
   [ "$(jq -r .from_address "$f")" = "$O" ]
   [ "$(jq -r .title_line "$f")" = "$TITLE" ]
   [ "$(jq -r .context_line "$f")" = "$CONTEXT" ]
-  [ "$output" = "send: $id sent to $P" ]
-  [ "$(calls '^rex send ' | wc -l)" -eq 1 ]
+  [ "$output" = "send: $id queued for garden. You get a line when its orchestrator has it." ]
+  [ -z "$(calls '^rex send ')" ]
+}
+
+@test "send queues the card ping with a receipt and types nothing (Rex)" {
+  printf '%s\twork\n' "$O" >"$STATE/orchestrator-work"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" send garden start "$CARD"
+  [ "$status" -eq 0 ]
+  [ -z "$(calls '^rex send ')" ]
+  [ "$(wc -l <"$OUTBOX")" -eq 1 ]
+  jq -e --arg t "<rex from=\"${O: -8} work-orchestrator\">card $(sent_id)</rex>" \
+    '.to == "garden:orchestrator" and .text == $t and .receipt == "work:orchestrator"' "$OUTBOX"
 }
 
 @test "send queues the card when the orchestrator of the other board does not run (Rex)" {
   rm "$STATE/orchestrator-garden"
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" send garden save "$CARD"
   [ "$status" -eq 0 ]
-  [ "$output" = "send: $(sent_id) queued, no orchestrator of garden runs" ]
+  [ "$output" = "send: $(sent_id) queued for garden. You get a line when its orchestrator has it." ]
+  jq -e '.to == "garden:orchestrator"' "$OUTBOX"
   [ -z "$(calls '^rex send ')" ]
 }
 
@@ -80,7 +91,7 @@ sent_id() { basename "$(queue_files)" .json; }
   fake_block session:fake-1 "$O" window:fake-1 orchestrator claude
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" send garden save "$CARD"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"queued, no orchestrator of garden runs" ]]
+  [ "$output" = "send: $(sent_id) queued for garden. You get a line when its orchestrator has it." ]
   [ -z "$(calls '^rex send ')" ]
 }
 

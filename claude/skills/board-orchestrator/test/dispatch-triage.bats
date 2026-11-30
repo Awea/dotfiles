@@ -329,6 +329,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   report=$(sed -n 2p <<<"$output")
   [[ "$addr" == block:* ]]
   [[ "$report" == "$XDG_STATE_HOME/board-orchestrator-hc/triage-alpha-"*.md ]]
+  [ "$(sed -n 3p <<<"$output")" = "${addr: -8}" ]
   wn_args
   [ "$(arg_after --cwd)" = "$V" ]
   has_arg BOARD_NAME=triage-alpha
@@ -372,10 +373,11 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   settings=$(arg_after --settings)
   for rule in 'Bash(git push*)' 'Bash(gh pr merge*)' 'Bash(gh pr comment*)' 'Bash(gh issue edit*)' \
     'Bash(gh api*)' 'Bash(board-ro*)' 'Bash(ssh*)' mcp__forgejo__create_issue_comment \
+    'Bash(forge-pr*)' 'Bash(~/.bin/forge-pr*)' \
     "Edit(/$V/**)" "Edit(/$REPO/**)"; do
     jq -e --arg r "$rule" '.permissions.deny | index($r)' <<<"$settings" >/dev/null || { echo "deny: $rule"; return 1; }
   done
-  for rule in 'Bash(gh pr view*)' 'Bash(git -C * log*)' "Read(/$REPO/**)"; do
+  for rule in 'Bash(gh pr view*)' 'Bash(git -C * log*)' 'Bash(git log*)' "Read(/$REPO/**)"; do
     jq -e --arg r "$rule" '.permissions.allow | index($r)' <<<"$settings" >/dev/null || { echo "allow: $rule"; return 1; }
   done
   jq -e '.enabledPlugins["obsidian-second-brain@obsidian-second-brain"] == false' <<<"$settings"
@@ -416,6 +418,112 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   jq -e '.permissions.allow | (index("mcp__cloudflare-api") or index("Bash(board-ro *)")) | not' <<<"$settings" >/dev/null
 }
 
+# read_setup: the board alpha has a settings.read.json with read rules, a deny rule and an
+# Edit rule, and an appsignal server that no read rule names.
+read_setup() {
+  triage_setup
+  printf '{"mcpServers":{"forgejo":{"command":"forgejo-mcp"},"cloudflare-api":{"command":"cf"},"appsignal":{"command":"as"}}}\n' \
+    >"$BOARD_RESOURCES_HOME/alpha/mcp.json"
+  printf '{"permissions":{"allow":["Bash(board-ro *)","mcp__cloudflare-api__search","Edit(/x/**)","Write(/x/**)"],"deny":["mcp__cloudflare-api__execute"]}}\n' \
+    >"$BOARD_RESOURCES_HOME/alpha/settings.read.json"
+}
+
+@test "the triage worker gets the read rules of settings.read.json, not its edit rules" {
+  read_setup
+  triage
+  wn_args
+  settings=$(arg_after --settings)
+  jq -e '.permissions.allow | index("Bash(board-ro *)") and index("mcp__cloudflare-api__search")' <<<"$settings" >/dev/null
+  jq -e '.permissions.allow | (index("Edit(/x/**)") or index("Write(/x/**)") or index("mcp__cloudflare-api")) | not' <<<"$settings" >/dev/null
+  jq -e '.permissions.deny | index("mcp__cloudflare-api__execute") and index("Bash(pass show *)")' <<<"$settings" >/dev/null
+  jq -e '.permissions.deny | index("Bash(board-ro*)") | not' <<<"$settings" >/dev/null
+  jq -e '.permissions.deny | index("Bash(git push*)")' <<<"$settings" >/dev/null
+}
+
+@test "the triage worker gets the forge servers and the servers of its read rules" {
+  read_setup
+  triage
+  report=$(sed -n 2p <<<"$output")
+  wn_args
+  mcp=$(arg_after --mcp-config)
+  [ "$mcp" = "${report%.md}-mcp.json" ]
+  [ "$(jq -c '.mcpServers | keys' "$mcp")" = '["cloudflare-api","forgejo"]' ]
+}
+
+@test "the triage worker gives board-ro its board and denies board-ro notebook" {
+  read_setup
+  triage
+  wn_args
+  settings=$(arg_after --settings)
+  jq -e '.env.BOARD_RESOURCES_BOARD == "alpha"' <<<"$settings"
+  jq -e '.permissions.deny | index("Bash(board-ro notebook*)")' <<<"$settings" >/dev/null
+}
+
+# no_read_check: the settings and the MCP config of the last triage worker are the ones of
+# a board with no settings.read.json.
+no_read_check() {
+  wn_args
+  settings=$(arg_after --settings)
+  jq -e '.permissions.deny | index("Bash(board-ro*)") and index("Bash(git push*)") and index("Bash(pass show *)")' <<<"$settings" >/dev/null
+  jq -e '.permissions.allow | index("Bash(board-ro *)") | not' <<<"$settings" >/dev/null
+  [ "$(jq -c '.mcpServers | keys' "$(arg_after --mcp-config)")" = '["forgejo"]' ]
+}
+
+@test "an empty settings.read.json gives the settings of a board with no read file" {
+  read_setup
+  : >"$BOARD_RESOURCES_HOME/alpha/settings.read.json"
+  triage
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"settings.read.json is not a valid settings file"* ]]
+  no_read_check
+}
+
+# bad_read TEXT: a triage of a board whose settings.read.json holds TEXT starts with the
+# settings of a board with no read file.
+bad_read() {
+  read_setup
+  printf '%s\n' "$1" >"$BOARD_RESOURCES_HOME/alpha/settings.read.json"
+  triage
+  [ "$status" -eq 0 ]
+  no_read_check
+}
+
+@test "a settings.read.json that is not valid JSON gives no read rule" {
+  bad_read '{bad'
+}
+
+@test "a settings.read.json with two values gives no read rule" {
+  bad_read '{} {}'
+}
+
+@test "a settings.read.json with an allow string gives no read rule" {
+  bad_read '{"permissions":{"allow":"Bash(board-ro *)"}}'
+}
+
+@test "a settings.read.json that is not an object gives no read rule" {
+  bad_read '[]'
+}
+
+@test "a board settings.json that is not valid JSON stops the triage start" {
+  triage_setup
+  : >"$BOARD_RESOURCES_HOME/alpha/settings.json"
+  triage
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"the worker settings are not valid"* ]]
+  [ ! -e "$FAKE_DIR/rex/rex-window-new-1.args" ]
+  ! ls "$XDG_STATE_HOME/board-orchestrator-hc/"triage-alpha-*-mcp.json 2>/dev/null
+}
+
+@test "a read rule for a whole server or a server with a dot in its name gives its server" {
+  read_setup
+  printf '{"mcpServers":{"my.db":{"command":"db"},"appsignal":{"command":"as"},"aiven":{"command":"ai"}}}\n' \
+    >"$BOARD_RESOURCES_HOME/alpha/mcp.json"
+  printf '{"permissions":{"allow":["mcp__my_db__get_*","mcp__aiven"]}}\n' >"$BOARD_RESOURCES_HOME/alpha/settings.read.json"
+  triage
+  wn_args
+  [ "$(jq -c '.mcpServers | keys' "$(arg_after --mcp-config)")" = '["aiven","my.db"]' ]
+}
+
 @test "the triage worker settings deny the other forge writes and the git writes" {
   triage_setup
   triage
@@ -423,7 +531,8 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   settings=$(arg_after --settings)
   for rule in 'Bash(gh pr review*)' 'Bash(gh issue close*)' 'Bash(gh workflow*)' 'Bash(gh run*)' 'Bash(tea*)' \
     'Bash(git -C * branch -D*)' 'Bash(git -C * reset*)' 'Bash(git -C * checkout*)' 'Bash(git -C * clean*)' \
-    'Bash(git -C * commit*)' 'Bash(git -C * worktree remove*)'; do
+    'Bash(git -C * commit*)' 'Bash(git -C * worktree remove*)' 'Bash(git commit*)' 'Bash(git reset*)' \
+    'Bash(git branch -D*)'; do
     jq -e --arg r "$rule" '.permissions.deny | index($r)' <<<"$settings" >/dev/null || { echo "deny: $rule"; return 1; }
   done
 }

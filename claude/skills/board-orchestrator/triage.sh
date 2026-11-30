@@ -232,7 +232,7 @@ TRIAGE_ALLOW=('Bash(gh pr view*)' 'Bash(gh pr list*)' 'Bash(gh issue view*)' 'Ba
 # The calls that a triage worker never makes, on top of the push, forge and merge rules of
 # dispatch.sh. The vault and the repos get an Edit rule each. A deny rule wins over an
 # allow rule, also over an allow rule of the board.
-TRIAGE_DENY=('Bash(gh api*)' 'Bash(board-ro*)' 'Bash(ssh*)' 'Bash(mosh*)'
+TRIAGE_DENY=('Bash(gh api*)' 'Bash(board-ro notebook*)' 'Bash(ssh*)' 'Bash(mosh*)'
   'Bash(gh pr review*)' 'Bash(gh pr reopen*)' 'Bash(gh issue close*)' 'Bash(gh issue reopen*)'
   'Bash(gh issue delete*)' 'Bash(gh release*)' 'Bash(gh workflow*)' 'Bash(gh run*)' 'Bash(gh label*)'
   'Bash(tea*)'
@@ -242,15 +242,48 @@ TRIAGE_DENY=('Bash(gh api*)' 'Bash(board-ro*)' 'Bash(ssh*)' 'Bash(mosh*)'
   'Bash(git -C * reset*)' 'Bash(git -C * checkout*)' 'Bash(git -C * switch*)' 'Bash(git -C * restore*)'
   'Bash(git -C * clean*)' 'Bash(git -C * stash*)' 'Bash(git -C * commit*)' 'Bash(git -C * rebase*)'
   'Bash(git -C * merge *)' 'Bash(git -C * tag -d*)' 'Bash(git -C * update-ref*)' 'Bash(git -C * rm *)'
-  'Bash(git -C * worktree remove*)' 'Bash(git -C * worktree prune*)' 'Bash(git -C * gc*)')
+  'Bash(git -C * worktree remove*)' 'Bash(git -C * worktree prune*)' 'Bash(git -C * gc*)'
+  'Bash(git -C * add *)' 'Bash(git -C * apply *)' 'Bash(git -C * am *)' 'Bash(git -C * cherry-pick *)'
+  'Bash(git -C * revert *)' 'Bash(git -C * mv *)' 'Bash(git -C * tag *)' 'Bash(git -C * worktree add*)'
+  'Bash(git -C * config *)' 'Bash(git -C * notes *)' 'Bash(git -C * remote *)'
+  # A -c setting (core.pager) and these options of a read call run a command or write a
+  # file.
+  'Bash(git -C * -c *)' 'Bash(git *--output*)' 'Bash(git *--upload-pack*)'
+  'Bash(git *--open-files-in-pager*)' 'Bash(git grep*-O*)' 'Bash(git -C * grep*-O*)')
 
-# triage_settings BOARD VAULT: the settings JSON of a triage worker of BOARD: its allow
-# and deny rules.
-triage_settings() {
-  local repo
-  local -a allow=("${TRIAGE_ALLOW[@]}" "Read(/$(state_dir)/**)")
+# The plain git read calls of a read worker in its repo, with no -C.
+READ_GIT_ALLOW=('Bash(git fetch*)' 'Bash(git log*)' 'Bash(git show*)' 'Bash(git diff*)' 'Bash(git status*)'
+  'Bash(git merge-base*)' 'Bash(git ls-remote*)' 'Bash(git worktree list*)' 'Bash(git branch -r*)'
+  'Bash(git grep*)' 'Bash(git rev-parse*)' 'Bash(git blame*)')
+
+# read_only_settings BOARD CWD: the settings JSON of a worker that only reads (a triage
+# worker in the vault, a read worker in CWD): its allow and deny rules. It can read the
+# vault, CWD and the repos of BOARD, and edit none of them.
+read_only_settings() {
+  local repo vault="" top rule
+  local -a allow=("${TRIAGE_ALLOW[@]}" "${READ_GIT_ALLOW[@]}" "Read(/$(state_dir)/**)")
   local -a deny=("${GIT_PUSH_RULES[@]}" "${GH_FORGE_RULES[@]}" "${GH_MERGE_RULES[@]}"
-    "${FORGEJO_FORGE_RULES[@]}" "${TRIAGE_DENY[@]}" "Edit(/$2/**)")
+    "${FORGEJO_FORGE_RULES[@]}" "${FORGE_PR_RULES[@]}" "${TRIAGE_DENY[@]}")
+  # Each git write with -C also gets its plain form: a repo allow rule can take it.
+  for rule in "${TRIAGE_DENY[@]}"; do
+    [[ "$rule" != 'Bash(git -C * '* ]] || deny+=("Bash(git ${rule#'Bash(git -C * '}")
+  done
+  # A vault path that is not a folder gives no rule: an empty path gives a rule for /.
+  if vault=$(vault_path) && vault=$(cd -- "$vault" 2>/dev/null && pwd -P); then
+    allow+=("Read(/$vault/**)")
+    deny+=("Edit(/$vault/**)")
+  else
+    vault=""
+  fi
+  if [ "$2" != "$vault" ]; then
+    allow+=("Read(/$2/**)")
+    deny+=("Edit(/$2/**)")
+  fi
+  # A CWD in a sub-folder of a repo: other_tops leaves out that repo, so it gets its rules here.
+  if top=$(git -C "$2" rev-parse --show-toplevel 2>/dev/null) && [ "$top" != "$2" ]; then
+    allow+=("Read(/$top/**)")
+    deny+=("Edit(/$top/**)")
+  fi
   while IFS= read -r repo; do
     allow+=("Read(/$repo/**)")
     deny+=("Edit(/$repo/**)")

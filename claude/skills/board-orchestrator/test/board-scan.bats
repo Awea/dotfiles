@@ -313,6 +313,85 @@ EOF
   [[ "$stderr" == *"card BOARD TEXT"* ]]
 }
 
+@test "board-scan find gives the cards whose context line has the text, also in Done" {
+  make_board
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" find main "RESULT"
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 2 ]
+  [ "$(line 0 | jq -r .column)" = '✅ Done' ]
+  [ "$(line 0 | jq -r .match)" = context ]
+  [ "$(line 0 | jq -r .title_line)" = '- [x] 🟡 **[alpha] Finished** ✅ 2026-01-01' ]
+  [ "$(line 0 | jq -r .context_line)" = $'\tResult.' ]
+  [ "$(line 0 | jq -r .line)" = "$(grep -n 'Finished' "$V/Boards/main.md" | cut -d: -f1)" ]
+  [ "$(line 1 | jq -c '[.board, .found, .done]')" = '["main",1,2]' ]
+}
+
+@test "board-scan find gives a Done card by its title, with the same fields as card" {
+  make_board
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" find main "[alpha] older"
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 2 ]
+  [ "$(line 0 | jq -c '[.column, .title, .match, .checked, .context_line]')" = '["✅ Done","[alpha] Older","title",true,""]' ]
+  bash "$PLUGIN_DIR/board-scan.sh" card main "two lines" | head -1 >"$BATS_TEST_TMPDIR/card"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" find main "two lines"
+  [ "$(line 0 | jq -c --slurpfile c "$BATS_TEST_TMPDIR/card" '(keys - ["match"]) == ($c[0] | keys) and (del(.match) == $c[0])')" = true ]
+}
+
+@test "board-scan find puts the title matches first, then the context matches" {
+  make_board
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" find main "beta"
+  [ "$status" -eq 0 ]
+  # The title lines of Later work, Someone else and Two lines have the text.
+  [ "$(sed '$d' <<<"$output" | jq -r .match | uniq -c | awk '{print $2 $1}' | paste -sd ' ' -)" = 'title3' ]
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" find main "owner:"
+  [ "$(sed '$d' <<<"$output" | jq -c '[.title, .match]' | paste -sd ' ' -)" = '["[beta] Someone else","title"] ["[beta] Two lines","context"]' ]
+  # A context match above a title match on the board comes after it.
+  printf -- '---\nkanban-plugin: board\n---\n\n## 📥 Backlog\n\n- [ ] **[alpha] First**\n\tAbout the cache.\n\n## ✅ Done\n\n- [x] **[alpha] Cache fix**\n' >"$V/Boards/order.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" find order "cache"
+  [ "$status" -eq 0 ]
+  [ "$(sed '$d' <<<"$output" | jq -c '[.title, .match]' | paste -sd ' ' -)" = '["[alpha] Cache fix","title"] ["[alpha] First","context"]' ]
+}
+
+@test "board-scan find prints at most 10 cards, and found gives all of them" {
+  make_board
+  {
+    printf -- '---\nkanban-plugin: board\n---\n\n## 📥 Backlog\n\n'
+    printf -- '- [ ] 🟡 **[alpha] Open card**\n\tFrom the retro.\n'
+    printf -- '\n## ✅ Done\n\n'
+    for i in $(seq 1 12); do
+      printf -- '- [x] 🟡 **[alpha] Retro card %s** ✅ 2026-01-01\n\tDone.\n' "$i"
+    done
+  } >"$V/Boards/many.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" find many "retro"
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 11 ]
+  [ "$(line 0 | jq -r .title)" = '[alpha] Retro card 1' ]
+  [ "$(line 9 | jq -r .title)" = '[alpha] Retro card 10' ]
+  [ "$(line 10 | jq -c '[.found, .done]')" = '[13,12]' ]
+}
+
+@test "board-scan find with no text or an empty text gives the usage" {
+  make_board
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" find main
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"find BOARD TEXT"* ]]
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" find main ''
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"find BOARD TEXT"* ]]
+}
+
+@test "board-scan card and cards give no Done card and no found field" {
+  make_board
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" card main "finished"
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 1 ]
+  [ "$(line 0 | jq 'has("found")')" = false ]
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" cards main
+  [ "$status" -eq 0 ]
+  [ "$(sed '$d' <<<"$output" | jq -s -c 'map(select(.column == "✅ Done")) | length')" = 0 ]
+  [ "$(tail -1 <<<"$output" | jq 'has("found")')" = false ]
+}
+
 @test "board-scan card with an empty text gives the full line of each card of the open columns" {
   # The triage worker gets the exact text of each card, to name it in a change.
   make_board
@@ -487,10 +566,415 @@ BOARD
   [ "$(line 0 | jq .inbox)" -eq 0 ]
 }
 
-@test "a card that waits for a PR deploy gives its PR and file links, not its task links or view link" {
-  printf -- '---\nkanban-plugin: board\n---\n\n## ⏳ Waiting On\n\n- [ ] 🟡 **[alpha] Check the logs after the deploy** · waits for the [PR #796](https://forge.example/o/r/pull/796) deploy\n\tCount the errors. [plan](file:///home/u/plan.md) [view](https://herdr.invalid/pane/wQ:p2) [[Tasks/Daily check]] [[Projects/alpha]]\n- [ ] 🟢 **[alpha] No link**\n\tShort. [[Projects/alpha]]\n' >"$V/Boards/links.md"
+@test "a card that waits for a PR deploy gives its PR and file links, not its task links" {
+  printf -- '---\nkanban-plugin: board\n---\n\n## ⏳ Waiting On\n\n- [ ] 🟡 **[alpha] Check the logs after the deploy** · waits for the [PR #796](https://forge.example/o/r/pull/796) deploy\n\tCount the errors. [plan](file:///home/u/plan.md) [[Tasks/Daily check]] [[Projects/alpha]]\n- [ ] 🟢 **[alpha] No link**\n\tShort. [[Projects/alpha]]\n' >"$V/Boards/links.md"
   run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" cards links
   [ "$status" -eq 0 ]
   [ "$(line 0 | jq -c .links)" = '["[PR #796](https://forge.example/o/r/pull/796)","[plan](file:///home/u/plan.md)"]' ]
   [ "$(line 1 | jq -c 'has("links")')" = false ]
+}
+
+# The start sections. A fake dispatch.sh prints $D/<cmd>.out and $D/<cmd>.err, and exits
+# with $D/<cmd>.code (0 when there is no such file).
+fake_dispatch() {
+  D="$BATS_TEST_TMPDIR/d"
+  mkdir -p "$D"
+  cat >"$BATS_TEST_TMPDIR/fake-dispatch" <<'FAKE'
+#!/usr/bin/env bash
+d="$(dirname "$0")/d"
+[ ! -f "$d/$1.out" ] || cat "$d/$1.out"
+[ ! -f "$d/$1.err" ] || cat "$d/$1.err" >&2
+exit "$(cat "$d/$1.code" 2>/dev/null || echo 0)"
+FAKE
+  export BOARD_SCAN_DISPATCH="$BATS_TEST_TMPDIR/fake-dispatch"
+}
+
+# Print the lines of section $1 of the last start output, with no blank line.
+section() {
+  awk -v h="== $1 ==" '$0 == h { f = 1; next } /^== .* ==$/ { f = 0 } f && NF' <<<"$output"
+}
+
+@test "board-scan start prints the due board tasks as the numbered list of rule 4" {
+  make_board
+  fake_dispatch
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  local repo="$BATS_TEST_TMPDIR/repo-a"
+  [ "$(section 'Due board tasks')" = "1. No date and no link — no folder
+2. 🟡 [alpha] Running — [$repo](file://$repo)" ]
+}
+
+@test "board-scan start marks a due auto card with no read-only list as a board task" {
+  make_board
+  fake_dispatch
+  printf -- '---\nkanban-plugin: board\n---\n\n## 📥 Backlog\n\n- [ ] 🟢 **[beta] Auto beta**\n\t[[Tasks/Tilde task]] [[Projects/beta]]\n- [ ] 🟢 **[gamma] Auto gamma**\n\t[[Tasks/Tilde task]] [[Projects/gamma]]\n' >"$V/Boards/auto.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start auto
+  [ "$status" -eq 0 ]
+  local repo="$HOME/code/repo-b"
+  [ "$(section 'Due board tasks')" = "1. 🟢 [beta] Auto beta — [$repo](file://$repo) — auto, no read-only list
+2. 🟢 [gamma] Auto gamma — no folder — auto, no repo" ]
+  [ -z "$(section 'Due automatic tasks')" ]
+}
+
+@test "board-scan start lists the due automatic task with its task, repo and prompt" {
+  make_board
+  fake_dispatch
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section 'Due automatic tasks')" = "- [alpha] Daily check — task Tasks/Daily check.md — repo $BATS_TEST_TMPDIR/repo-a — prompt yes" ]
+}
+
+@test "board-scan start marks a read card in the due list" {
+  fake_dispatch
+  printf -- '---\nmode: read\n---\n# Q\n' >"$V/Tasks/Question.md"
+  printf -- '---\nkanban-plugin: board\n---\n\n## 📥 Backlog\n\n- [ ] 🟡 **[x] Answer a question**\n\t[[Tasks/Question]]\n' >"$V/Boards/read.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start read
+  [ "$status" -eq 0 ]
+  [ "$(section 'Due board tasks')" = "1. 🟡 [x] Answer a question — [$V]($(printf 'file://%s' "$V")) — read" ]
+}
+
+@test "board-scan start lists the cards that wait, with the reason, and the done count" {
+  make_board
+  fake_dispatch
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section 'Cards that wait')" = "- [beta] Someone else — waits for the user
+- [beta] Two lines — owner someone
+Done: 2 cards." ]
+}
+
+@test "board-scan start takes an owner claude as no owner" {
+  fake_dispatch
+  printf -- '---\nkanban-plugin: board\n---\n\n## 📋 This Week\n\n- [ ] 🟡 **[x] Mine** owner: Claude\n' >"$V/Boards/own.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start own
+  [ "$status" -eq 0 ]
+  [ "$(section 'Due board tasks')" = "1. 🟡 [x] Mine — no folder" ]
+}
+
+@test "board-scan start gives each inbox message on one line with its date, and the projects of each board" {
+  make_board
+  make_inbox
+  fake_dispatch
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section Inbox)" = "- _inbox/2026-11-04-173424.md — 2026-11-04 17:34 — check the PR 1219 against the backend
+- _inbox/2026-11-05-081500.md — 2026-11-05 08:15 — buy milk and eggs
+Projects of each board: main: alpha, beta; other: delta, gamma" ]
+}
+
+@test "board-scan start cuts a long inbox message at 100 characters" {
+  make_board
+  mkdir -p "$V/_inbox"
+  printf '%s\n' "$(printf 'a%.0s' $(seq 1 150))" >"$V/_inbox/note.md"
+  fake_dispatch
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section Inbox | head -1)" = "- _inbox/note.md — note — $(printf 'a%.0s' $(seq 1 100))…" ]
+}
+
+@test "board-scan start prints no empty section, and No due board task. for a board with no due card" {
+  fake_dispatch
+  printf -- '---\nkanban-plugin: board\n---\n\n## 📥 Backlog\n\n- [ ] 🟡 **[x] Later** @{2999-01-01}\n' >"$V/Boards/later.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start later
+  [ "$status" -eq 0 ]
+  [ "$(section 'Due board tasks')" = "No due board task." ]
+  [ "$(section 'Cards that wait')" = "Done: 0 cards." ]
+  [[ "$output" != *"== Due automatic tasks =="* ]]
+  [[ "$output" != *"== Inbox =="* ]]
+  [[ "$output" != *"== Rules =="* ]]
+  [[ "$output" != *"== Other headings =="* ]]
+}
+
+@test "board-scan start prints the rules of the vault first" {
+  make_board
+  fake_dispatch
+  printf '# Rules\n\n## Section 0 — Read first\nKeep it.\n\n## Other\nNo.\n' >"$V/_CLAUDE.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "== Rules ==" ]
+  [ "$(section Rules)" = "## Section 0 — Read first
+Keep it." ]
+}
+
+@test "board-scan start exits 2 for a missing board" {
+  fake_dispatch
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start nope
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"no board nope"* ]]
+}
+
+@test "board-scan start gives the other headings of the board" {
+  make_board
+  fake_dispatch
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section 'Other headings')" = "board-scan: 1 cards under other headings: Odd column" ]
+}
+
+@test "board-scan start shows each running worker with its card, status and link, and keeps its card out of the due list" {
+  make_board
+  fake_dispatch
+  printf '%s\n' '{"address":"block:0000-aaaabbbb","name":"running","status":"working","mode":"task","report_exists":false,"first_line":null,"waits":false}' \
+    '{"address":"block:0000-ccccdddd","name":"zzz","status":"idle","mode":"task","report_exists":true,"first_line":"RESULT: WAITS FOR USER","waits":true}' \
+    '{"address":"block:0000-eeeeffff","name":"triage-main","status":"working","mode":"triage","report_exists":false,"first_line":null,"waits":false}' >"$D/workers.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section 'Running workers')" = "- [alpha] Running — works — [aaaabbbb](renux://block/aaaabbbb)
+  report: none · column 🔨 In Progress
+- no card: zzz — waits for you — [ccccdddd](renux://block/ccccdddd)
+  report: RESULT: WAITS FOR USER
+- triage — works — [eeeeffff](renux://block/eeeeffff)
+  report: none" ]
+  [ "$(section 'Due board tasks')" = "1. No date and no link — no folder" ]
+}
+
+@test "board-scan start says No running worker. when no worker runs" {
+  make_board
+  fake_dispatch
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section 'Running workers')" = "No running worker." ]
+}
+
+@test "board-scan start finds the card of a worker by the slug file, and by a prefix of the name" {
+  make_board
+  fake_dispatch
+  mkdir -p "$HOME/.local/state/board-orchestrator-hc"
+  printf 'dc-x\tdaily-check\n' >"$HOME/.local/state/board-orchestrator-hc/cards"
+  printf '%s\n' '{"address":"block:0000-aaaabbbb","name":"two-lines-2","status":"done","mode":"task","report_exists":false,"first_line":null,"waits":false}' \
+    '{"address":"block:0000-ccccdddd","name":"dc-x","status":"working","mode":"auto","report_exists":false,"first_line":null,"waits":false}' >"$D/workers.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section 'Running workers' | grep '^-')" = "- [beta] Two lines — done — [aaaabbbb](renux://block/aaaabbbb)
+- [alpha] Daily check — works — [ccccdddd](renux://block/ccccdddd)" ]
+  [ -z "$(section 'Due automatic tasks')" ]
+}
+
+@test "board-scan start gives no card for a worker name that matches two cards or only a part of a word" {
+  fake_dispatch
+  printf -- '---\nkanban-plugin: board\n---\n\n## 📥 Backlog\n\n- [ ] 🟡 **[x] Fix the login page**\n- [ ] 🟡 **[x] Fix the login form**\n- [ ] 🟡 **[x] Runner**\n' >"$V/Boards/two.md"
+  printf '%s\n' '{"address":"block:0000-aaaabbbb","name":"fix-the-login","status":"working","mode":"task","waits":false}' \
+    '{"address":"block:0000-ccccdddd","name":"run","status":"working","mode":"task","waits":false}' >"$D/workers.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start two
+  [ "$status" -eq 0 ]
+  [ "$(section 'Running workers' | grep '^-')" = "- no card: fix-the-login — works — [aaaabbbb](renux://block/aaaabbbb)
+- no card: run — works — [ccccdddd](renux://block/ccccdddd)" ]
+  [ "$(section 'Due board tasks' | wc -l)" -eq 3 ]
+}
+
+@test "board-scan start numbers the closed workers that are not done, and lists the done ones after" {
+  make_board
+  fake_dispatch
+  printf '%s\n' '{"session":"s2","mode":"task","name":"later-work","report_exists":true,"first_line":"RESULT: DONE","done":true}' \
+    '{"session":"s1","mode":"task","name":"running","report_exists":true,"first_line":"RESULT: WAITS FOR USER","done":false}' \
+    '{"session":"s3","mode":"task","name":"gone","report_exists":false,"first_line":"","done":false}' >"$D/resumable.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section 'Closed workers')" = "1. [alpha] Running — session s1 — report: RESULT: WAITS FOR USER
+2. no card: gone — session s3 — report: none
+- [beta] Later work — session s2 — done" ]
+  [ "$(section 'Due board tasks')" = "3. No date and no link — no folder" ]
+}
+
+@test "board-scan start shows a failed dispatch read in its section, and prints the other sections" {
+  make_board
+  fake_dispatch
+  printf 'dispatch: REX_BLOCK is empty. Run this in the board orchestrator.\n' >"$D/workers.err"
+  echo 2 >"$D/workers.code"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section 'Running workers')" = "failed: dispatch: REX_BLOCK is empty. Run this in the board orchestrator." ]
+  [ "$(section 'Due board tasks' | wc -l)" -eq 2 ]
+}
+
+@test "board-scan start adds the queue cards at the end of the due list, with to start only for start" {
+  make_board
+  fake_dispatch
+  printf '%s\n' '{"id":"20261125-101010-abcdef","from":"acme","instruction":"start","title_line":"- [ ] 🟡 **[alpha] Sent card**","context_line":"\tFrom acme. [[Projects/alpha]]","sent":"x","live":false}' \
+    '{"id":"20261125-101011-abcdef","from":"trade","instruction":"save","title_line":"- [ ] 🟢 **[gamma] Saved card**","context_line":"","sent":"x","live":false}' >"$D/queue.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  local repo="$BATS_TEST_TMPDIR/repo-a"
+  [ "$(section 'Due board tasks')" = "1. No date and no link — no folder
+2. 🟡 [alpha] Running — [$repo](file://$repo)
+3. 🟡 [alpha] Sent card — [$repo](file://$repo) — from acme, to start
+4. 🟢 [gamma] Saved card — no folder — from trade" ]
+  [ "$(section 'Queue cards')" = "$(jq -c . "$D/queue.out")" ]
+}
+
+@test "board-scan start prints the triage line" {
+  make_board
+  fake_dispatch
+  printf 'triage: not due, 6 open cards, limit 100\n' >"$D/triage-check.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section Triage)" = "triage: not due, 6 open cards, limit 100" ]
+}
+
+@test "board-scan start keeps the sections in the order of the rules" {
+  make_board
+  make_inbox
+  fake_dispatch
+  printf '# R\n\n## Section 0 — x\ny\n' >"$V/_CLAUDE.md"
+  local long
+  long=$(printf 'y%.0s' $(seq 1 250))
+  awk -v l="$long" '{ print } /^## 📥 Backlog/ { print ""; print "- [ ] 🟡 **[alpha] Long one**"; print "\t" l " [[Projects/alpha]]" }' "$V/Boards/main.md" >"$V/Boards/main.tmp"
+  mv "$V/Boards/main.tmp" "$V/Boards/main.md"
+  printf '%s\n' '{"session":"s1","mode":"task","name":"gone","first_line":"","done":false}' >"$D/resumable.out"
+  printf '%s\n' '{"id":"20261125-101010-abcdef","from":"acme","instruction":"start","title_line":"- [ ] 🟡 **[alpha] Sent card**","context_line":"","sent":"x","live":false}' >"$D/queue.out"
+  printf 'triage: not due\n' >"$D/triage-check.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(grep '^== ' <<<"$output" | tr '\n' '|')" = "== Rules ==|== Running workers ==|== Closed workers ==|== Due automatic tasks ==|== Due board tasks ==|== Cards that wait ==|== Long cards ==|== Queue cards ==|== Inbox ==|== Triage ==|== Other headings ==|" ]
+}
+
+@test "board-scan start of a board of 100 cards and 10 workers fits in the 30000 characters of the Bash tool" {
+  make_board
+  fake_dispatch
+  local i
+  {
+    printf -- '---\nkanban-plugin: board\n---\n\n## 📥 Backlog\n\n'
+    for i in $(seq 1 100); do
+      printf -- '- [ ] 🟡 **[alpha] Card %s with a title of a usual length for a board task of this user, %s**\n\t%s [[Projects/alpha]]\n' "$i" "$i" "$(printf 'z%.0s' $(seq 1 150))"
+    done
+  } >"$V/Boards/big.md"
+  for i in $(seq 1 10); do
+    printf '{"address":"block:0000-%08d","name":"card-%s-with-a-title-of-a","status":"working","mode":"task","report_exists":true,"first_line":"RESULT: WAITS FOR USER","waits":true}\n' "$i" "$i"
+  done >"$D/workers.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start big
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | wc -m)" -lt 30000 ]
+}
+
+@test "board-scan start finds the Done card of a worker" {
+  make_board
+  fake_dispatch
+  printf '%s\n' '{"address":"block:0000-aaaabbbb","name":"finished","status":"done","mode":"task","report_exists":true,"first_line":"RESULT: DONE","waits":false}' >"$D/workers.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section 'Running workers')" = "- [alpha] Finished — done — [aaaabbbb](renux://block/aaaabbbb)
+  report: RESULT: DONE · column ✅ Done" ]
+}
+
+@test "board-scan start lists the long cards for rule 8" {
+  long_board
+  fake_dispatch
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start long
+  [ "$status" -eq 0 ]
+  [ "$(section 'Long cards')" = "- [alpha] Long card" ]
+}
+
+@test "board-scan start numbers the due board tasks after the closed workers, so that one answer covers both" {
+  make_board
+  fake_dispatch
+  printf '%s\n' '{"session":"s1","mode":"task","name":"gone","first_line":"","done":false}' \
+    '{"session":"s2","mode":"task","name":"gone-too","first_line":"","done":false}' >"$D/resumable.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section 'Due board tasks' | cut -c1-3)" = "3. 
+4. " ]
+}
+
+@test "board-scan start lists a queue card that is on the board already only once" {
+  make_board
+  fake_dispatch
+  printf '%s\n' '{"id":"20261125-101010-abcdef","from":"acme","instruction":"start","title_line":"- [ ] 🟡 **[alpha] Running**","context_line":"","sent":"x","live":false}' >"$D/queue.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section 'Due board tasks' | grep -c 'Running')" -eq 1 ]
+  [ "$(section 'Queue cards' | wc -l)" -eq 1 ]
+}
+
+@test "board-scan start finds a Done card whose title has a star" {
+  fake_dispatch
+  printf -- '---\nkanban-plugin: board\n---\n\n## ✅ Done\n\n- [x] 🟡 **[x] Make 2*3 work** ✅ 2026-01-01\n' >"$V/Boards/star.md"
+  printf '%s\n' '{"address":"block:0000-aaaabbbb","name":"make-2-3-work","status":"done","mode":"task","first_line":"RESULT: DONE","waits":false}' >"$D/workers.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start star
+  [ "$status" -eq 0 ]
+  [ "$(section 'Running workers' | head -1)" = "- [x] Make 2*3 work — done — [aaaabbbb](renux://block/aaaabbbb)" ]
+}
+
+@test "board-scan start takes the open card of a worker when a Done card has the same title" {
+  fake_dispatch
+  printf -- '---\nkanban-plugin: board\n---\n\n## 📥 Backlog\n\n- [ ] 🟡 **[x] Again**\n- [ ] 🟡 **[x] Other**\n\n## ✅ Done\n\n- [x] 🟡 **[x] Again** ✅ 2026-01-01\n' >"$V/Boards/again.md"
+  printf '%s\n' '{"address":"block:0000-aaaabbbb","name":"again","status":"working","mode":"task","waits":false}' >"$D/workers.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start again
+  [ "$status" -eq 0 ]
+  [ "$(section 'Running workers' | head -1)" = "- [x] Again — works — [aaaabbbb](renux://block/aaaabbbb)" ]
+  [ "$(section 'Due board tasks')" = "1. 🟡 [x] Other — no folder" ]
+}
+
+@test "board-scan start marks an Answer card of a research question as a read card" {
+  fake_dispatch
+  printf -- '---\nkanban-plugin: board\n---\n\n## 📥 Backlog\n\n- [ ] 🟢 **[alpha] Answer: why is the test slow**\n\tQuestion. [[Projects/alpha]]\n- [ ] 🟢 **Answer: what runs**\n' >"$V/Boards/answer.md"
+  mkdir -p "$BATS_TEST_TMPDIR/repo-a"
+  printf -- '---\nrepo: %s\n---\n' "$BATS_TEST_TMPDIR/repo-a" >"$V/Projects/alpha.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start answer
+  [ "$status" -eq 0 ]
+  local repo="$BATS_TEST_TMPDIR/repo-a"
+  [ "$(section 'Due board tasks')" = "1. 🟢 [alpha] Answer: why is the test slow — [$repo](file://$repo) — read
+2. 🟢 Answer: what runs — [$V](file://$V) — read" ]
+}
+
+# --- Home board of a project ---
+
+# home_board: the project gamma has the home board other, and the board main gets a card of
+# gamma in This Week and a card of alpha, whose home board is main.
+home_board() {
+  make_board
+  printf -- '---\ntype: project\nboard: "[[Boards/other]]"\n---\n# Gamma\n' >"$V/Projects/gamma.md"
+  printf -- '---\ntype: project\nrepo: %s\nboard: main\n---\n# A\n' "$BATS_TEST_TMPDIR/repo-a" >"$V/Projects/alpha.md"
+  awk '{ print } /^## 📋 This Week$/ { print ""; print "- [ ] 🟢 **[gamma] Not ours**"; print "\tSent here by error. [[Projects/gamma]]" }' \
+    "$V/Boards/main.md" >"$V/Boards/main.tmp"
+  mv "$V/Boards/main.tmp" "$V/Boards/main.md"
+}
+
+@test "board-scan cards gives home for a card of a project of another board only" {
+  home_board
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" cards main
+  [ "$status" -eq 0 ]
+  [ "$(jq -sc '[.[] | select(.title) | select(.home) | [.title, .home]]' <<<"$output")" = '[["[gamma] Not ours","other"]]' ]
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" card main "not ours"
+  [ "$(line 0 | jq -r .home)" = other ]
+}
+
+@test "board-scan start puts a card of a project of another board in the cards that wait, not in the due list" {
+  home_board
+  fake_dispatch
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [[ "$(section 'Due board tasks')" != *"Not ours"* ]]
+  [[ "$(section 'Cards that wait')" == *"- [gamma] Not ours — project of the board other: send it there (boards.md)"* ]]
+}
+
+@test "the inbox summary lists a project with a home board under that board only" {
+  make_board
+  make_inbox
+  printf -- '---\nboard: [[Boards/other]]\n---\n' >"$V/Projects/beta.md"
+  printf -- '---\nboard: other\n---\n' >"$V/Projects/zeta.md"
+  printf -- '---\nboard: main\n---\n' >"$V/Projects/delta.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" inbox
+  [ "$status" -eq 0 ]
+  [ "$(line 2 | jq -c .boards)" = '{"main":["Projects/alpha","Projects/delta"],"other":["Projects/beta","Projects/gamma","Projects/zeta"]}' ]
+}
+
+@test "board-scan home prints the home board of a project, in each name form" {
+  printf -- '---\nboard: [[Boards/perso]]\n---\n' >"$V/Projects/dotfiles.md"
+  for p in dotfiles Projects/dotfiles Projects/dotfiles.md '[[Projects/dotfiles]]'; do
+    run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" home "$p"
+    [ "$status" -eq 0 ]
+    [ "$output" = perso ]
+  done
+}
+
+@test "board-scan home prints nothing for a project with no home board or no note" {
+  printf -- '---\ntype: project\n---\n' >"$V/Projects/free.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" home free
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" home missing
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" home
+  [ "$status" -eq 2 ]
 }

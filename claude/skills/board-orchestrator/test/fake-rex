@@ -195,8 +195,18 @@ case "$cmd" in
     [ "${FAKE_REX_KILL_HUP:-}" != 1 ] || kill -HUP "$PPID"
     ;;
   server)
-    printf 'running\npid: 4242\n'
+    printf 'running\npid: 4242\nstarted: %s\n' "${FAKE_REX_STARTED:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
     ;;
   do) : ;;
+  whoami)
+    # Rex finds the session of the caller from REX_BLOCK.
+    jq -c --arg b "${REX_BLOCK:-}" 'select(.block_id == $b) | {session_id}' "$d/blocks.jsonl" 2>/dev/null | head -n 1
+    ;;
+  split)
+    # The new block of a split: block 101, 102 and on. It goes in no window of the view.
+    save_args split "$@"
+    b=$(block_id "$((100 + $(next split)))")
+    jq -cn --arg b "$b" '{window_id:"window:fake-1", block_ids:[$b], revision:2}'
+    ;;
   *) : ;;
 esac

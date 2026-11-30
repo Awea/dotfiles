@@ -139,5 +139,5 @@ left() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" left "$@"; }
   [ "$status" -eq 0 ]
   left "$(sed -n 1p <<<"$output")"
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"left runs only for a task worker"* ]]
+  [[ "$stderr" == *"left runs only for a task or read worker"* ]]
 }

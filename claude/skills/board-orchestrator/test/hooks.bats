@@ -17,10 +17,12 @@ guard() {
 decision() { jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$output"; }
 reason() { jq -r '.hookSpecificOutput.permissionDecisionReason // empty' <<<"$output"; }
 
-# branch_repo: REPO, a clone of a bare origin with the branch master, with the branch
-# push policy, on a new branch feat that origin does not have.
-branch_repo() {
+# push_repo: REPO, a clone of a bare origin with the branch master, with the allow push
+# policy, on a new branch feat that origin does not have.
+push_repo() {
   export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+  # A fixed time for the commits and the reflog: the review tests do not read the clock.
+  export GIT_COMMITTER_DATE="@1750000000 +0000"
   ORIGIN="$BATS_TEST_TMPDIR/origin.git" REPO="$BATS_TEST_TMPDIR/repo"
   git init -q --bare "$ORIGIN"
   git -C "$ORIGIN" symbolic-ref HEAD refs/heads/master
@@ -31,308 +33,264 @@ branch_repo() {
   git -C "$REPO" push -q -u origin master
   git -C "$REPO" remote set-head origin master
   mkdir -p "$REPO/.claude"
-  printf '{"env":{"BOARD_PUSH_POLICY":"branch"}}\n' >"$REPO/.claude/settings.local.json"
+  printf '{"permissions":{"allow":["Bash(git push*)"]}}\n' >"$REPO/.claude/settings.local.json"
   git -C "$REPO" checkout -q -b feat
   git -C "$REPO" commit -q --allow-empty -m two
 }
 
-# push_feat: the first push of feat, after the user allowed it.
-push_feat() {
-  guard 'git push -u origin HEAD'
-  [ "$(decision)" = ask ]
-  git -C "$REPO" push -q -u origin HEAD 2>/dev/null
-  git -C "$REPO" commit -q --allow-empty -m three
-}
-
-# agent_call EPOCH TYPE: add to TRANSCRIPT an Agent call of the subagent type TYPE at
-# the time EPOCH, as Claude Code writes it.
+# agent_call EPOCH TYPE [ID]: add to TRANSCRIPT an Agent call of the subagent type TYPE
+# at the time EPOCH, with the tool use ID ID, as Claude Code writes it.
 agent_call() {
-  jq -cn --argjson e "$1" --arg t "$2" \
+  jq -cn --argjson e "$1" --arg t "$2" --arg id "${3:-tu-x}" \
     '{type: "assistant", timestamp: ($e | todate | sub("Z$"; ".123Z")),
-      message: {content: [{type: "tool_use", name: "Agent",
+      message: {content: [{type: "tool_use", id: $id, name: "Agent",
         input: {subagent_type: $t, description: "Review the branch", prompt: "x"}}]}}' >>"$TRANSCRIPT"
 }
 
-# review_repo: branch_repo with an empty transcript.
+# review_repo: push_repo with an empty transcript.
 review_repo() {
-  branch_repo
+  push_repo
   TRANSCRIPT="$BATS_TEST_TMPDIR/transcript.jsonl"
   : >"$TRANSCRIPT"
 }
 
 compact() { run bash "$SKILL_DIR/hooks/compact.sh" <<<'{"source":"compact"}'; }
 
-@test "guard asks for the first push of a branch in a branch repo" {
-  as_worker
-  branch_repo
-  guard 'git push -u origin HEAD'
-  [ "$status" -eq 0 ]
-  [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"first push of the branch feat"* ]]
-}
-
-@test "guard allows a later push to the branch after the user allowed its first push" {
-  as_worker
-  branch_repo
-  push_feat
-  for c in 'git push' 'git push origin feat' 'git push -u origin HEAD' 'git push --force-with-lease' \
-    'git push origin HEAD:feat' 'git push -q origin refs/heads/feat' 'git push origin feat:' "cd $REPO && git push"; do
-    guard "$c"
-    [ "$status" -eq 0 ]
-    [ "$(decision)" = allow ] || { echo "not allowed: $c: $output"; return 1; }
-  done
-  guard "git -C $REPO push" "$BATS_TEST_TMPDIR"
-  [ "$(decision)" = allow ]
-  guard 'git push' "$REPO/.claude"
-  [ "$(decision)" = allow ]
-}
-
-@test "guard asks again when the user refused the first push" {
-  as_worker
-  branch_repo
-  guard 'git push -u origin HEAD'
-  [ "$(decision)" = ask ]
-  guard 'git push -u origin HEAD'
-  [ "$(decision)" = ask ]
-}
-
-@test "guard asks for the first push to a branch that origin already has" {
-  as_worker
-  branch_repo
-  git -C "$REPO" push -q origin feat 2>/dev/null
-  guard 'git push origin feat'
-  [ "$(decision)" = ask ]
-}
-
-@test "guard keeps the approval of a branch to one session" {
-  as_worker
-  branch_repo
-  push_feat
-  guard 'git push' "$REPO" s2
-  [ "$(decision)" = ask ]
-}
-
-@test "guard asks for each push to the default branch, also a bare push on it" {
-  as_worker
-  branch_repo
-  push_feat
-  for c in 'git push origin master' 'git push origin HEAD:master' 'git push origin feat:refs/heads/master' \
-    'git push origin HEAD:main' 'git push origin feat master'; do
-    guard "$c"
-    [ "$(decision)" = ask ] || { echo "not asked: $c: $output"; return 1; }
-    [[ "$(reason)" == *"default branch"* ]]
-  done
-  git -C "$REPO" checkout -q master
-  git -C "$REPO" commit -q --allow-empty -m four
-  guard 'git push'
-  [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"default branch master"* ]]
-  guard 'git push'
-  [ "$(decision)" = ask ]
-}
-
-@test "guard asks for a bare push to a default branch upstream" {
-  as_worker
-  branch_repo
-  git -C "$REPO" checkout -q -b other --track origin/master
-  guard 'git push'
-  [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"default branch"* ]]
-}
-
-@test "guard asks for a push that it cannot read" {
-  as_worker
-  branch_repo
-  push_feat
-  for c in 'git push && echo ok' 'git commit -m x; git push' 'git push 2>&1 | tail -3' 'git push -f' \
-    'git push --force' 'git push origin +feat' 'git push --all' 'git push --tags' 'git push other feat' \
-    'git push origin :feat' 'git push --delete origin feat' 'git push origin "feat"' 'git -c push.default=matching push' \
-    'GIT_TRACE=1 git push' 'git push origin v1:refs/tags/v1' 'git push --mirror' 'git push origin $(git branch --show-current)'; do
-    guard "$c"
-    [ "$(decision)" = ask ] || { echo "not asked: $c: $output"; return 1; }
-  done
-}
-
-@test "guard asks for a cd folder name with a command in it" {
-  as_worker
-  branch_repo
-  push_feat
-  mkdir "$REPO/\$(touch\${IFS}pwned)"
-  guard "cd \$(touch\${IFS}pwned) && git push origin feat"
-  [ "$(decision)" = ask ]
-}
-
-@test "guard asks for a short name or a source that reaches another ref" {
-  as_worker
-  branch_repo
-  push_feat
-  git -C "$REPO" tag v1
-  git -C "$REPO" update-ref refs/remotes/origin/heads/master HEAD
-  for c in 'git push origin HEAD:heads/master' 'git push origin heads/master' 'git push origin v1:feat' \
-    'git push origin HEAD:tags/v1' 'git push origin HEAD:remotes/x' 'git push origin v1'; do
-    guard "$c"
-    [ "$(decision)" = ask ] || { echo "not asked: $c: $output"; return 1; }
-  done
-  git -C "$REPO" checkout -q master
-  guard 'git push origin @'
-  [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"default branch master"* ]]
-}
-
-@test "guard reads origin, not the local origin refs, for the approval" {
-  as_worker
-  branch_repo
-  guard 'git push -u origin HEAD'
-  [ "$(decision)" = ask ]
-  git -C "$REPO" update-ref refs/remotes/origin/feat HEAD
-  guard 'git push -u origin HEAD'
-  [ "$(decision)" = ask ]
-}
-
-@test "guard asks for a push with a push setting that changes the target" {
-  as_worker
-  branch_repo
-  push_feat
-  local key
-  for key in push.default=matching remote.origin.mirror=true remote.origin.pushurl=/x \
-    url./y.pushInsteadOf=/z remote.origin.push=refs/heads/feat:refs/heads/master \
-    push.recurseSubmodules=on-demand submodule.recurse=true; do
-    git -C "$REPO" config "${key%%=*}" "${key#*=}"
-    guard 'git push'
-    [ "$(decision)" = ask ] || { echo "not asked: $key: $output"; return 1; }
-    git -C "$REPO" config --unset "${key%%=*}"
-  done
-  guard 'git push'
-  [ "$(decision)" = allow ]
-}
-
-@test "guard asks for a push to the default branch of origin when the local origin/HEAD is gone" {
-  as_worker
-  branch_repo
-  git -C "$REPO" push -q origin master:trunk 2>/dev/null
-  git -C "$ORIGIN" symbolic-ref HEAD refs/heads/trunk
-  git -C "$REPO" remote set-head origin -d
-  guard 'git push origin HEAD:trunk'
-  [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"default branch trunk"* ]]
-}
-
 @test "guard reads the policy of a card folder in a sub-folder of the repo" {
   as_worker
-  branch_repo
+  review_repo
   mkdir -p "$REPO/app/.claude"
-  mv "$REPO/.claude/settings.local.json" "$REPO/app/.claude/"
-  guard 'git push origin HEAD:master' "$REPO/app"
+  rm "$REPO/.claude/settings.local.json"
+  printf '{"permissions":{"ask":["Bash(git push*)"]}}\n' >"$REPO/app/.claude/settings.local.json"
+  guard 'git push -u origin feat' "$REPO/app"
   [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"default branch"* ]]
+  [[ "$(reason)" == *"no reviewer agent ran"* ]]
 }
 
-# ssh_origin SCRIPT: origin as an ssh URL, with core.sshCommand set to SCRIPT, a fake ssh
-# that runs the git command on this host.
-ssh_origin() {
-  printf '#!/bin/sh\n%s\nfor a; do last=$a; done\nexec sh -c "$last"\n' "$1" >"$BATS_TEST_TMPDIR/fake-ssh"
-  chmod +x "$BATS_TEST_TMPDIR/fake-ssh"
-  unset GIT_SSH_COMMAND
-  git -C "$REPO" config core.sshCommand "$BATS_TEST_TMPDIR/fake-ssh"
-  git -C "$REPO" remote set-url origin "ssh://fake$ORIGIN"
-}
-
-@test "guard reads origin with the core.sshCommand of the repo" {
+@test "guard does not decide a push, a PR edit or a forge-pr call with no review check, or outside a repo" {
   as_worker
-  branch_repo
-  ssh_origin ':'
-  push_feat
-  guard 'git push'
-  [ "$(decision)" = allow ]
-}
-
-@test "guard asks when origin does not answer in 5 s" {
-  as_worker
-  branch_repo
-  push_feat
-  ssh_origin 'sleep 30'
-  SECONDS=0
-  guard 'git push'
-  [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"could not read origin in 5 s"* ]]
-  [ "$SECONDS" -lt 9 ]
-}
-
-@test "guard asks for a PR body edit in a branch repo" {
-  as_worker
-  branch_repo
-  guard 'gh pr edit 12 --body-file /tmp/b.md'
-  [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"PR body"* ]]
-}
-
-@test "guard does not decide a push in an ask or allow repo, or outside a repo" {
-  as_worker
-  branch_repo
-  printf '{"permissions":{"allow":["Bash(git push*)"]}}\n' >"$REPO/.claude/settings.local.json"
+  push_repo
   guard 'git push origin master'
   [ "$status" -eq 0 ]
   [ -z "$output" ]
   guard 'gh pr edit 1 --body x'
+  [ -z "$output" ]
+  guard 'forge-pr edit -b x 1'
   [ -z "$output" ]
   guard 'git push' "$BATS_TEST_TMPDIR"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }
 
-# allow_repo: the push policy allow in REPO: the branch rules do not decide.
+# allow_repo: the push policy allow in REPO.
 allow_repo() { printf '{"permissions":{"allow":["Bash(git push*)"]}}\n' >"$REPO/.claude/settings.local.json"; }
 
-@test "guard refuses a push when no reviewer started in the session" {
-  as_worker
-  review_repo
-  allow_repo
-  guard 'git push -u origin feat'
-  [ "$status" -eq 0 ]
-  [ "$(decision)" = deny ]
-  [[ "$(reason)" == *"no reviewer agent started in this session"* ]]
-  [[ "$(reason)" == *"subagent_type reviewer"* ]]
-  agent_call 1800000100 general-purpose
-  guard 'git push -u origin feat'
-  [ "$(decision)" = deny ]
+# T0: a time after the commits of push_repo (1750000000).
+T0=1800000000
+
+# reviewer_call EPOCH ID: add to TRANSCRIPT a reviewer Agent call at the time EPOCH, and
+# its result with the agent ID ID, as Claude Code writes them.
+reviewer_call() {
+  agent_call "$1" reviewer "tu-$2"
+  jq -cn --arg id "$2" \
+    '{type: "user", message: {content: [{type: "tool_result", tool_use_id: ("tu-" + $id), content: "launched"}]},
+      toolUseResult: {agentId: $id, status: "async_launched"}}' >>"$TRANSCRIPT"
 }
 
-@test "guard allows a push when a reviewer started in the session, before or after the commits" {
-  as_worker
-  review_repo
-  allow_repo
-  agent_call 1700000000 reviewer
-  guard 'git push -u origin feat'
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-  git -C "$REPO" commit -q --allow-empty -m four
-  guard 'git push'
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
+# send_call EPOCH TO: add to TRANSCRIPT a SendMessage call to the agent TO at the time EPOCH.
+send_call() {
+  jq -cn --argjson e "$1" --arg to "$2" \
+    '{type: "assistant", timestamp: ($e | todate | sub("Z$"; ".123Z")),
+      message: {content: [{type: "tool_use", id: "tu-send", name: "SendMessage",
+        input: {to: $to, message: "Review the new commits"}}]}}' >>"$TRANSCRIPT"
 }
 
-@test "guard allows a commit and its push in one call after a reviewer started" {
-  as_worker
-  review_repo
-  allow_repo
-  git -C "$REPO" push -q -u origin feat 2>/dev/null
-  agent_call 1700000000 reviewer
-  guard 'git commit --allow-empty -m x && git push'
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
+# change_at EPOCH: commit a change of a file in REPO at the time EPOCH.
+change_at() {
+  printf '%s\n' "$1" >>"$REPO/file"
+  git -C "$REPO" add file
+  GIT_COMMITTER_DATE="@$1 +0000" git -C "$REPO" commit -q -m "change $1"
 }
 
-@test "guard refuses a push with no review before the branch policy question" {
+@test "guard does not decide a push in a repo with only the old branch mark" {
   as_worker
-  review_repo
+  push_repo
+  printf '{"env":{"BOARD_PUSH_POLICY":"branch"}}\n' >"$REPO/.claude/settings.local.json"
   guard 'git push -u origin HEAD'
   [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  guard 'gh pr edit 1 --body x'
+  [ -z "$output" ]
+}
+
+@test "guard refuses a push when no reviewer ran in the session" {
+  as_worker
+  review_repo
+  allow_repo
+  guard 'git push -u origin feat'
+  [ "$status" -eq 0 ]
   [ "$(decision)" = deny ]
-  agent_call 1700000000 reviewer
-  guard 'git push -u origin HEAD'
+  [[ "$(reason)" == *"no reviewer agent ran in this session"* ]]
+  [[ "$(reason)" != *"Also"* ]]
+  agent_call $((T0 + 100)) general-purpose
+  guard 'git push -u origin feat'
+  [ "$(decision)" = deny ]
+}
+
+# ask_repo: the push policy ask in REPO: the permission rule asks the user for each push.
+ask_repo() { printf '{"permissions":{"ask":["Bash(git push*)"]}}\n' >"$REPO/.claude/settings.local.json"; }
+
+@test "guard tells the worker how to get the review when it refuses a push" {
+  as_worker
+  review_repo
+  allow_repo
+  reviewer_call $((T0 + 100)) r1
+  change_at $((T0 + 200))
+  guard 'git push -u origin feat'
+  [ "$(decision)" = deny ]
+  [[ "$(reason)" == *"Send the commit range that no review saw to the same reviewer with SendMessage"* ]]
+  [[ "$(reason)" == *"run the push again in a call of its own"* ]]
+  [[ "$(reason)" == *"give the user the push command to run"* ]]
+  [[ "$(reason)" != *"Yes pushes"* ]]
+}
+
+@test "guard asks with the review reason in a repo with the ask policy" {
+  as_worker
+  review_repo
+  ask_repo
+  guard 'git push -u origin feat'
   [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"first push of the branch feat"* ]]
-  [[ "$(reason)" != *"reviewer"* ]]
+  [[ "$(reason)" == *"no reviewer agent ran in this session. Yes pushes with no agent review."* ]]
+  reviewer_call $((T0 + 100)) r1
+  change_at $((T0 + 200))
+  guard 'git push -u origin feat'
+  [ "$(decision)" = ask ]
+  [[ "$(reason)" == *"changed after the last review"* ]]
+  send_call $((T0 + 300)) r1
+  guard 'git push -u origin feat'
+  [ -z "$output" ]
+}
+
+@test "guard leaves a push with no review to the deny rule of the deny policy" {
+  as_worker
+  review_repo
+  printf '{"permissions":{"deny":["Bash(git push*)"]}}\n' >"$REPO/.claude/settings.local.json"
+  guard 'git push -u origin feat'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "guard refuses a push when the only reviewer call is in the copy of a fork" {
+  as_worker
+  review_repo
+  allow_repo
+  agent_call "$T0" reviewer
+  mkdir -p "$XDG_STATE_HOME/board-orchestrator-hc/forks"
+  printf '1\n' >"$XDG_STATE_HOME/board-orchestrator-hc/forks/transcript.lines"
+  guard 'git push -u origin feat'
+  [ "$(decision)" = deny ]
+  agent_call $((T0 + 100)) reviewer
+  guard 'git push -u origin feat'
+  [ -z "$output" ]
+}
+
+@test "guard allows a push when a reviewer ran after the last commit" {
+  as_worker
+  review_repo
+  allow_repo
+  change_at "$T0"
+  reviewer_call $((T0 + 100)) r1
+  guard 'git push -u origin feat'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "guard refuses a push when a commit changed the branch after the last review" {
+  as_worker
+  review_repo
+  allow_repo
+  change_at "$T0"
+  reviewer_call $((T0 + 100)) r1
+  change_at $((T0 + 200))
+  guard 'git push -u origin feat'
+  [ "$status" -eq 0 ]
+  [ "$(decision)" = deny ]
+  [[ "$(reason)" == *"changed after the last review"* ]]
+}
+
+@test "guard allows a push when the commit ran together with the reviewer call" {
+  as_worker
+  review_repo
+  allow_repo
+  reviewer_call $((T0 + 100)) r1
+  change_at $((T0 + 110))
+  guard 'git push -u origin feat'
+  [ -z "$output" ]
+}
+
+@test "guard allows a push after a squash or a rebase that keeps the changes of the branch" {
+  as_worker
+  review_repo
+  allow_repo
+  change_at "$T0"
+  change_at $((T0 + 10))
+  reviewer_call $((T0 + 100)) r1
+  GIT_COMMITTER_DATE="@$((T0 + 200)) +0000" git -C "$REPO" reset -q --soft master
+  GIT_COMMITTER_DATE="@$((T0 + 200)) +0000" git -C "$REPO" commit -q -m squashed
+  guard 'git push -u origin feat'
+  [ -z "$output" ]
+  export GIT_COMMITTER_DATE="@$((T0 + 300)) +0000"
+  git -C "$REPO" checkout -q master
+  printf 'x\n' >"$REPO/other"
+  git -C "$REPO" add other
+  git -C "$REPO" commit -q -m other
+  git -C "$REPO" push -q origin master 2>/dev/null
+  git -C "$REPO" checkout -q feat
+  GIT_COMMITTER_DATE="@$((T0 + 400)) +0000" git -C "$REPO" rebase -q master
+  guard 'git push -u origin feat'
+  [ -z "$output" ]
+}
+
+@test "guard counts a SendMessage to the reviewer as a review" {
+  as_worker
+  review_repo
+  allow_repo
+  change_at "$T0"
+  reviewer_call $((T0 + 100)) r1
+  change_at $((T0 + 200))
+  send_call $((T0 + 300)) other
+  guard 'git push -u origin feat'
+  [ "$(decision)" = deny ]
+  send_call $((T0 + 400)) r1
+  guard 'git push -u origin feat'
+  [ -z "$output" ]
+}
+
+@test "guard counts a SendMessage to the name of the reviewer as a review" {
+  as_worker
+  review_repo
+  allow_repo
+  change_at "$T0"
+  jq -cn --argjson e $((T0 + 100)) \
+    '{type: "assistant", timestamp: ($e | todate),
+      message: {content: [{type: "tool_use", id: "tu-n", name: "Agent",
+        input: {subagent_type: "reviewer", name: "rev", description: "Review", prompt: "x"}}]}}' >>"$TRANSCRIPT"
+  change_at $((T0 + 200))
+  guard 'git push -u origin feat'
+  [ "$(decision)" = deny ]
+  send_call $((T0 + 300)) rev
+  guard 'git push -u origin feat'
+  [ -z "$output" ]
+}
+
+@test "guard refuses a push when HEAD has no reflog entry from the time of the review" {
+  as_worker
+  review_repo
+  allow_repo
+  reviewer_call 1700000000 r1
+  guard 'git push -u origin feat'
+  [ "$(decision)" = deny ]
+  [[ "$(reason)" == *"changed after the last review"* ]]
 }
 
 @test "guard allows a branch delete with no reviewer" {
@@ -346,20 +304,138 @@ allow_repo() { printf '{"permissions":{"allow":["Bash(git push*)"]}}\n' >"$REPO/
   done
 }
 
-@test "guard refuses a push with no review when the cwd is outside the repo" {
+@test "guard checks the review of the repo of git -C when the cwd is outside the repo" {
   as_worker
   review_repo
   allow_repo
   guard "git -C $REPO commit --allow-empty -m \"a b\" && git -C $REPO push" "$BATS_TEST_TMPDIR"
   [ "$status" -eq 0 ]
   [ "$(decision)" = deny ]
+  reviewer_call "$T0" r1
+  guard "git -C $REPO push" "$BATS_TEST_TMPDIR"
+  [ -z "$output" ]
+  change_at $((T0 + 200))
+  guard "git -C $REPO push" "$BATS_TEST_TMPDIR"
+  [ "$(decision)" = deny ]
+  [[ "$(reason)" == *"changed after the last review"* ]]
+}
+
+@test "guard reads the policy of the folder of the push, and of the cwd when it cannot read that folder" {
+  as_worker
+  review_repo
+  ask_repo
+  for c in "git status && cd $REPO && git push" "git -C $REPO push"; do
+    guard "$c" "$BATS_TEST_TMPDIR"
+    [ "$status" -eq 0 ]
+    [ "$(decision)" = ask ] || { echo "not ask: $c"; return 1; }
+  done
+  reviewer_call "$T0" r1
+  guard 'git -C "$R" push' "$REPO"
+  [ "$(decision)" = ask ]
+  [[ "$(reason)" == *"cannot find the repo of the push"* ]]
+}
+
+@test "guard refuses a push when it cannot find the repo of the push" {
+  as_worker
+  review_repo
+  allow_repo
+  reviewer_call "$T0" r1
+  for c in 'git push' 'git -C "$R" push' 'cd "$R" && git push'; do
+    guard "$c" "$BATS_TEST_TMPDIR"
+    [ "$status" -eq 0 ]
+    [ "$(decision)" = deny ]
+    [[ "$(reason)" == *"cannot find the repo of the push"* ]]
+  done
+  guard 'git --git-dir=x push' "$REPO"
+  [ "$(decision)" = deny ]
+  [[ "$(reason)" == *"cannot find the repo of the push"* ]]
+}
+
+@test "guard reads the repo of a -C with a tilde or quotes, and of a later cd" {
+  as_worker
+  review_repo
+  allow_repo
+  change_at "$T0"
+  reviewer_call $((T0 + 100)) r1
+  guard "git -C ~/../repo push" "$BATS_TEST_TMPDIR"
+  [ -z "$output" ]
+  change_at $((T0 + 200))
+  for c in "git -C ~/../repo push" "git -C \"$REPO\" push" "git status && cd $REPO && git push" "cd '$REPO' && git push"; do
+    guard "$c" "$BATS_TEST_TMPDIR"
+    [ "$(decision)" = deny ]
+    [[ "$(reason)" == *"changed after the last review"* ]]
+  done
+}
+
+@test "guard refuses a push when only the whitespace or the mode of a file changed after the review" {
+  as_worker
+  review_repo
+  allow_repo
+  printf 'a b\n' >"$REPO/file"
+  git -C "$REPO" add file
+  GIT_COMMITTER_DATE="@$T0 +0000" git -C "$REPO" commit -q -m file
+  reviewer_call $((T0 + 100)) r1
+  printf 'a  b\n' >"$REPO/file"
+  GIT_COMMITTER_DATE="@$((T0 + 200)) +0000" git -C "$REPO" commit -q -am space
+  guard 'git push -u origin feat'
+  [ "$(decision)" = deny ]
+  reviewer_call $((T0 + 300)) r2
+  chmod +x "$REPO/file"
+  GIT_COMMITTER_DATE="@$((T0 + 400)) +0000" git -C "$REPO" commit -q -am mode
+  guard 'git push -u origin feat'
+  [ "$(decision)" = deny ]
+}
+
+@test "guard reads the reflog of the pushed branch, not of HEAD" {
+  as_worker
+  review_repo
+  allow_repo
+  change_at "$T0"
+  reviewer_call $((T0 + 100)) r1
+  GIT_COMMITTER_DATE="@$((T0 + 150)) +0000" git -C "$REPO" checkout -q -b feat2
+  change_at $((T0 + 200))
+  GIT_COMMITTER_DATE="@$((T0 + 250)) +0000" git -C "$REPO" checkout -q feat
+  guard 'git push -u origin feat2'
+  [ "$(decision)" = deny ]
+  [[ "$(reason)" == *"changed after the last review"* ]]
+  guard 'git push -u origin feat'
+  [ -z "$output" ]
+}
+
+@test "guard skips a transcript line with a timestamp that it cannot read" {
+  as_worker
+  review_repo
+  allow_repo
+  reviewer_call $((T0 + 100)) r1
+  jq -cn '{type: "assistant", timestamp: "2027-01-15T09:00:00+01:00",
+    message: {content: [{type: "tool_use", id: "tu-o", name: "Agent",
+      input: {subagent_type: "reviewer", description: "Review", prompt: "x"}}]}}' >>"$TRANSCRIPT"
+  guard 'git push -u origin feat'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "guard refuses a commit and its push in one call after a reviewer ran" {
+  as_worker
+  review_repo
+  allow_repo
+  git -C "$REPO" push -q -u origin feat 2>/dev/null
+  agent_call "$T0" reviewer
+  for c in 'git commit --allow-empty -m x && git push' 'git -C . merge -q x; git push'; do
+    guard "$c"
+    [ "$status" -eq 0 ]
+    [ "$(decision)" = deny ]
+    [[ "$(reason)" == *"makes a commit before the push"* ]]
+  done
+  guard 'git push && git commit --allow-empty -m x'
+  [ -z "$output" ]
 }
 
 @test "guard reads a reviewer call past a cut-off line of the transcript" {
   as_worker
   review_repo
   allow_repo
-  agent_call 1700000000 reviewer
+  agent_call "$T0" reviewer
   printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Agent","input":{"subagent_type":"reviewer"' >>"$TRANSCRIPT"
   guard 'git push -u origin feat'
   [ "$status" -eq 0 ]
@@ -399,209 +475,26 @@ as_rex_orchestrator() { export REX_BLOCK=b1 BOARD="${1:-garden}" BOARD_ROLE=orch
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }
-@test "guard allows a later push to the branch after the user allowed its first push (Rex)" {
-  as_worker
-  branch_repo
-  push_feat
-  for c in 'git push' 'git push origin feat' 'git push -u origin HEAD' 'git push --force-with-lease' \
-    'git push origin HEAD:feat' 'git push -q origin refs/heads/feat' 'git push origin feat:' "cd $REPO && git push"; do
-    guard "$c"
-    [ "$status" -eq 0 ]
-    [ "$(decision)" = allow ] || { echo "not allowed: $c: $output"; return 1; }
-  done
-  guard "git -C $REPO push" "$BATS_TEST_TMPDIR"
-  [ "$(decision)" = allow ]
-  guard 'git push' "$REPO/.claude"
-  [ "$(decision)" = allow ]
-}
-
-@test "guard asks again when the user refused the first push (Rex)" {
-  as_worker
-  branch_repo
-  guard 'git push -u origin HEAD'
-  [ "$(decision)" = ask ]
-  guard 'git push -u origin HEAD'
-  [ "$(decision)" = ask ]
-}
-
-@test "guard asks for the first push to a branch that origin already has (Rex)" {
-  as_worker
-  branch_repo
-  git -C "$REPO" push -q origin feat 2>/dev/null
-  guard 'git push origin feat'
-  [ "$(decision)" = ask ]
-}
-
-@test "guard keeps the approval of a branch to one session (Rex)" {
-  as_worker
-  branch_repo
-  push_feat
-  guard 'git push' "$REPO" s2
-  [ "$(decision)" = ask ]
-}
-
-@test "guard asks for each push to the default branch, also a bare push on it (Rex)" {
-  as_worker
-  branch_repo
-  push_feat
-  for c in 'git push origin master' 'git push origin HEAD:master' 'git push origin feat:refs/heads/master' \
-    'git push origin HEAD:main' 'git push origin feat master'; do
-    guard "$c"
-    [ "$(decision)" = ask ] || { echo "not asked: $c: $output"; return 1; }
-    [[ "$(reason)" == *"default branch"* ]]
-  done
-  git -C "$REPO" checkout -q master
-  git -C "$REPO" commit -q --allow-empty -m four
-  guard 'git push'
-  [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"default branch master"* ]]
-  guard 'git push'
-  [ "$(decision)" = ask ]
-}
-
-@test "guard asks for a bare push to a default branch upstream (Rex)" {
-  as_worker
-  branch_repo
-  git -C "$REPO" checkout -q -b other --track origin/master
-  guard 'git push'
-  [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"default branch"* ]]
-}
-
-@test "guard asks for a push that it cannot read (Rex)" {
-  as_worker
-  branch_repo
-  push_feat
-  for c in 'git push && echo ok' 'git commit -m x; git push' 'git push 2>&1 | tail -3' 'git push -f' \
-    'git push --force' 'git push origin +feat' 'git push --all' 'git push --tags' 'git push other feat' \
-    'git push origin :feat' 'git push --delete origin feat' 'git push origin "feat"' 'git -c push.default=matching push' \
-    'GIT_TRACE=1 git push' 'git push origin v1:refs/tags/v1' 'git push --mirror' 'git push origin $(git branch --show-current)'; do
-    guard "$c"
-    [ "$(decision)" = ask ] || { echo "not asked: $c: $output"; return 1; }
-  done
-}
-
-@test "guard asks for a cd folder name with a command in it (Rex)" {
-  as_worker
-  branch_repo
-  push_feat
-  mkdir "$REPO/\$(touch\${IFS}pwned)"
-  guard "cd \$(touch\${IFS}pwned) && git push origin feat"
-  [ "$(decision)" = ask ]
-}
-
-@test "guard asks for a short name or a source that reaches another ref (Rex)" {
-  as_worker
-  branch_repo
-  push_feat
-  git -C "$REPO" tag v1
-  git -C "$REPO" update-ref refs/remotes/origin/heads/master HEAD
-  for c in 'git push origin HEAD:heads/master' 'git push origin heads/master' 'git push origin v1:feat' \
-    'git push origin HEAD:tags/v1' 'git push origin HEAD:remotes/x' 'git push origin v1'; do
-    guard "$c"
-    [ "$(decision)" = ask ] || { echo "not asked: $c: $output"; return 1; }
-  done
-  git -C "$REPO" checkout -q master
-  guard 'git push origin @'
-  [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"default branch master"* ]]
-}
-
-@test "guard reads origin, not the local origin refs, for the approval (Rex)" {
-  as_worker
-  branch_repo
-  guard 'git push -u origin HEAD'
-  [ "$(decision)" = ask ]
-  git -C "$REPO" update-ref refs/remotes/origin/feat HEAD
-  guard 'git push -u origin HEAD'
-  [ "$(decision)" = ask ]
-}
-
-@test "guard asks for a push with a push setting that changes the target (Rex)" {
-  as_worker
-  branch_repo
-  push_feat
-  local key
-  for key in push.default=matching remote.origin.mirror=true remote.origin.pushurl=/x \
-    url./y.pushInsteadOf=/z remote.origin.push=refs/heads/feat:refs/heads/master \
-    push.recurseSubmodules=on-demand submodule.recurse=true; do
-    git -C "$REPO" config "${key%%=*}" "${key#*=}"
-    guard 'git push'
-    [ "$(decision)" = ask ] || { echo "not asked: $key: $output"; return 1; }
-    git -C "$REPO" config --unset "${key%%=*}"
-  done
-  guard 'git push'
-  [ "$(decision)" = allow ]
-}
-
-@test "guard asks for a push to the default branch of origin when the local origin/HEAD is gone (Rex)" {
-  as_worker
-  branch_repo
-  git -C "$REPO" push -q origin master:trunk 2>/dev/null
-  git -C "$ORIGIN" symbolic-ref HEAD refs/heads/trunk
-  git -C "$REPO" remote set-head origin -d
-  guard 'git push origin HEAD:trunk'
-  [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"default branch trunk"* ]]
-}
-
 @test "guard reads the policy of a card folder in a sub-folder of the repo (Rex)" {
   as_worker
-  branch_repo
+  review_repo
   mkdir -p "$REPO/app/.claude"
-  mv "$REPO/.claude/settings.local.json" "$REPO/app/.claude/"
-  guard 'git push origin HEAD:master' "$REPO/app"
+  rm "$REPO/.claude/settings.local.json"
+  printf '{"permissions":{"ask":["Bash(git push*)"]}}\n' >"$REPO/app/.claude/settings.local.json"
+  guard 'git push -u origin feat' "$REPO/app"
   [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"default branch"* ]]
+  [[ "$(reason)" == *"no reviewer agent ran"* ]]
 }
 
-# ssh_origin SCRIPT: origin as an ssh URL, with core.sshCommand set to SCRIPT, a fake ssh
-# that runs the git command on this host.
-ssh_origin() {
-  printf '#!/bin/sh\n%s\nfor a; do last=$a; done\nexec sh -c "$last"\n' "$1" >"$BATS_TEST_TMPDIR/fake-ssh"
-  chmod +x "$BATS_TEST_TMPDIR/fake-ssh"
-  unset GIT_SSH_COMMAND
-  git -C "$REPO" config core.sshCommand "$BATS_TEST_TMPDIR/fake-ssh"
-  git -C "$REPO" remote set-url origin "ssh://fake$ORIGIN"
-}
-
-@test "guard reads origin with the core.sshCommand of the repo (Rex)" {
+@test "guard does not decide a push, a PR edit or a forge-pr call with no review check, or outside a repo (Rex)" {
   as_worker
-  branch_repo
-  ssh_origin ':'
-  push_feat
-  guard 'git push'
-  [ "$(decision)" = allow ]
-}
-
-@test "guard asks when origin does not answer in 5 s (Rex)" {
-  as_worker
-  branch_repo
-  push_feat
-  ssh_origin 'sleep 30'
-  SECONDS=0
-  guard 'git push'
-  [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"could not read origin in 5 s"* ]]
-  [ "$SECONDS" -lt 9 ]
-}
-
-@test "guard asks for a PR body edit in a branch repo (Rex)" {
-  as_worker
-  branch_repo
-  guard 'gh pr edit 12 --body-file /tmp/b.md'
-  [ "$(decision)" = ask ]
-  [[ "$(reason)" == *"PR body"* ]]
-}
-
-@test "guard does not decide a push in an ask or allow repo, or outside a repo (Rex)" {
-  as_worker
-  branch_repo
-  printf '{"permissions":{"allow":["Bash(git push*)"]}}\n' >"$REPO/.claude/settings.local.json"
+  push_repo
   guard 'git push origin master'
   [ "$status" -eq 0 ]
   [ -z "$output" ]
   guard 'gh pr edit 1 --body x'
+  [ -z "$output" ]
+  guard 'forge-pr edit -b x 1'
   [ -z "$output" ]
   guard 'git push' "$BATS_TEST_TMPDIR"
   [ "$status" -eq 0 ]
@@ -609,7 +502,7 @@ ssh_origin() {
 }
 
 @test "guard does not decide a push outside a worker (Rex)" {
-  branch_repo
+  push_repo
   as_rex_orchestrator
   guard 'git push origin master'
   [ "$status" -eq 0 ]
@@ -623,6 +516,15 @@ ssh_origin() {
   ctx=$(jq -r .hookSpecificOutput.additionalContext <<<"$output")
   [[ "$ctx" == *"~/.claude/skills/board-orchestrator/SKILL.md"* ]]
   [[ "$ctx" == *"orchestrator of the board garden"* ]]
+}
+
+@test "compact gives the orchestrator the quiet line of the skill (Rex)" {
+  as_rex_orchestrator
+  compact
+  ctx=$(jq -r .hookSpecificOutput.additionalContext <<<"$output")
+  line=$(tr '\n' ' ' <"$SKILL_DIR/SKILL.md" | tr -s ' ' | grep -o -m1 'the quiet line alone: `[^`]*`' | sed 's/.*`\(.*\)`/\1/')
+  [ -n "$line" ]
+  [[ "$ctx" == *"write only the quiet line \"$line\""* ]]
 }
 
 @test "compact gives the whole board name as the arguments (Rex)" {

@@ -5,16 +5,13 @@
 #   board.sh running       JSON [board] of the boards whose orchestrator runs
 #   board.sh open BOARD    show the orchestrator of BOARD, start it when it does not run
 #   board.sh stop BOARD    close the session of the orchestrator of BOARD
-#   board.sh restart BOARD ADDR
-#                          start the orchestrator of BOARD again in the shell of its
-#                          terminal ADDR, with no focus. claude-resume.sh runs it when a
-#                          restart or a reboot put a new shell there. Exit 3 when ADDR is
-#                          not the recorded orchestrator of BOARD.
 #
 # A board is a file Boards/*.md in the vault with the line "kanban-plugin: board". The
 # orchestrator is a claude in the session "BOARD orchestrator", and a record file of
-# term.sh keeps the labels board=BOARD and board.role=orchestrator. Its workers are its children (dispatch.sh start), so they end with it. Each start
-# is a new claude session: rule 1 of the skill offers to resume the stopped workers.
+# term.sh keeps the labels board=BOARD and board.role=orchestrator. Its workers are its children (dispatch.sh start), so they end with it. After a Rex
+# server restart, Rex resumes the orchestrator in the same session (board-wake.sh tells it
+# what the restart cut). An open of a shell starts a new claude session: rule 1 of the
+# skill offers to resume the stopped workers.
 set -euo pipefail
 here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 # shellcheck source=lib.sh source-path=SCRIPTDIR
@@ -28,13 +25,17 @@ fail() {
 }
 
 # claude_command BOARD ADDR: the command line that the orchestrator shell ADDR runs. A Renux
-# block has no labels in its env, so the line sets BOARD and BOARD_ROLE.
+# block has no labels in its env, so the line sets BOARD and BOARD_ROLE. The --settings env
+# sets them too: a claude that Rex resumes gets the env of a new terminal, not the prefix.
 claude_command() {
-  local args prefix=""
+  local args prefix="" settings
   printf -v args '%q' "/board-orchestrator $1"
   printf -v prefix 'BOARD=%q BOARD_ROLE=orchestrator ' "$1"
-  printf '%sclaude --effort high --autocompact %s -n %s-orchestrator -- %s\n' \
-    "$prefix" "$ORCHESTRATOR_AUTOCOMPACT" "$(board_slug "$1")" "$args"
+  # One shell word in single quotes: easier to read in the pane than the %q form.
+  settings=$(jq -cn --arg b "$1" '{env: {BOARD: $b, BOARD_ROLE: "orchestrator"}}')
+  settings="'${settings//\'/\'\\\'\'}'"
+  printf '%sclaude --effort high --autocompact %s -n %s-orchestrator --settings %s -- %s\n' \
+    "$prefix" "$ORCHESTRATOR_AUTOCOMPACT" "$(board_slug "$1")" "$settings" "$args"
 }
 
 # space_text WHAT: the error text for a session. WHAT is open, none or close.
@@ -95,26 +96,26 @@ start_in() {
   term_send "$addr" "$(claude_command "$board" "$addr")" || fail "rex did not start claude in $addr"
 }
 
-# watch_board ADDR: in Renux, make sure that the board watcher listens to the session of ADDR.
-# Rex does not tell an orchestrator about its workers. A failed start does not stop the board.
-watch_board() {
-  rex_watch "$(rex_session_of "$1")" || true
-}
-
 open_board() {
-  local board=$1 addr json vault
+  local board=$1 addr json vault gate tmp
+  # The gate of the inbox read workers: the switchboard service asks for a worker only
+  # for a note that is newer than this time. Write it once, by a temp file and a rename.
+  gate="$(state_dir)/inbox-read/since"
+  if [ "$(board_slug "$board")" = perso ] && [ ! -e "$gate" ]; then
+    tmp="$(dirname "$gate")/.since.tmp"
+    mkdir -p "$(dirname "$gate")" && date +%s >"$tmp" && mv -f -- "$tmp" "$gate" ||
+      printf 'board: could not write %s.\n' "$gate" >&2
+  fi
   addr=$(orchestrator_of "$board") || addr=""
   if [ -n "$addr" ]; then
     json=$(term_get "$addr") || json="{}"
     if [ "$(jq -r '.foreground.name // empty' <<<"$json")" = claude ]; then
       term_focus_agent "$addr" || fail "Renux did not show $addr"
-      watch_board "$addr"
       return 0
     fi
     # After a reboot the terminal is a shell in the same place, with no agent status:
     # show its pane, then start claude in it.
     term_focus_pane "$addr" || fail "Renux did not show $addr"
-    watch_board "$addr"
     start_in "$addr" "$board" "$json"
     return 0
   fi
@@ -124,22 +125,7 @@ open_board() {
   [ -n "$addr" ] || fail "$(space_text none)"
   term_label "$addr" "board=$board" board.role=orchestrator || fail "rex did not label $addr"
   printf '%s\t%s\n' "$addr" "$board" >"$(record_file "$board")"
-  watch_board "$addr"
   term_send "$addr" "$(claude_command "$board" "$addr")" || fail "rex did not start claude in $addr"
-}
-
-# restart_board BOARD ADDR: start claude in the shell ADDR of the orchestrator of BOARD.
-restart_board() {
-  local board=$1 addr=$2 json
-  # Only the recorded orchestrator: a stale terminal of the board must not start a second one.
-  if [ "$(orchestrator_of "$board" 2>/dev/null)" != "$addr" ]; then
-    printf 'board.sh: %s is not the orchestrator of the board %s\n' "$addr" "$board" >&2
-    exit 3
-  fi
-  json=$(term_get "$addr") || fail "rex did not show $addr"
-  watch_board "$addr"
-  [ "$(jq -r '.foreground.name // empty' <<<"$json")" != claude ] || return 0
-  start_in "$addr" "$board" "$json"
 }
 
 stop_board() {
@@ -178,11 +164,6 @@ case "${1:-}" in
       ! orchestrator_of "$board" >/dev/null || printf '%s\n' "$board"
     done | jq -Rn '[inputs]'
     ;;
-  restart)
-    board="${2:-}" addr="${3:-}"
-    [ -n "$board" ] && [ -n "$addr" ] || { printf 'usage: board.sh restart BOARD ADDRESS\n' >&2; exit 2; }
-    with_lock "$board" restart_board "$board" "$addr"
-    ;;
   open | stop)
     board="${2:-}"
     [ -n "$board" ] || { printf 'usage: board.sh %s BOARD\n' "$1" >&2; exit 2; }
@@ -196,7 +177,7 @@ case "${1:-}" in
     fi
     ;;
   *)
-    printf 'usage: board.sh boards|running|open BOARD|stop BOARD|restart BOARD ADDRESS\n' >&2
+    printf 'usage: board.sh boards|running|open BOARD|stop BOARD\n' >&2
     exit 2
     ;;
 esac

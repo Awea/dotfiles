@@ -11,6 +11,12 @@ base_setup() {
   export TMPDIR="$BATS_TEST_TMPDIR"
   export HOME="$BATS_TEST_TMPDIR/home"
   export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
+  # The outbox of the board garden of the tests.
+  OUTBOX="$XDG_STATE_HOME/board-orchestrator-hc/rex/outbox-garden.jsonl"
+  # switchboard_socket reads SWITCHBOARD_SOCKET, then XDG_RUNTIME_DIR: keep the tests off
+  # the socket of the live switchboard service.
+  export XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR/run"
+  unset SWITCHBOARD_SOCKET
   export FAKE_DIR="$BATS_TEST_TMPDIR/fake"
   export FAKE_LOG="$BATS_TEST_TMPDIR/calls.log"
   mkdir -p "$HOME" "$FAKE_DIR"
@@ -107,25 +113,6 @@ rex_worker() {
   rex_record_file "$1" "$(jq -cn --arg b "$2" --arg s "$3" --arg w "window:w-${1: -4}" \
     '{board:$b, role:"worker", session:$s, typed:"task", rex_session:"session:fake-1", window:$w, name:"worker"}')"
   record_worker "$1" "$2" "$3"
-}
-
-# queue_watcher SESSION [OUTBOX]: a live board watcher of SESSION. With OUTBOX it is a
-# watcher that delivers the queue, without it an old watcher. Its pid goes to the pid
-# file of the session and to watchers.pids, for kill_watchers.
-queue_watcher() {
-  local dir="$XDG_STATE_HOME/board-orchestrator-hc/rex" out=""
-  mkdir -p "$dir"
-  [ -z "${2:-}" ] || out=" outbox=$2"
-  bash -c 'exec -a "rex do -s $0 /x/board-watch.lua dispatch=/x/dispatch.sh session=$0$1" sleep 30' \
-    "$1" "$out" &
-  printf '%s\n' "$!" >"$dir/watch-$1.pid"
-  printf '%s\n' "$!" >>"$BATS_TEST_TMPDIR/watchers.pids"
-}
-
-# kill_watchers: stop the processes of queue_watcher.
-kill_watchers() {
-  [ -f "$BATS_TEST_TMPDIR/watchers.pids" ] || return 0
-  xargs kill <"$BATS_TEST_TMPDIR/watchers.pids" 2>/dev/null || true
 }
 
 # screen LINE...: the VT screen of a Claude Code block, in capture.txt. The LINEs make the

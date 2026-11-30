@@ -95,36 +95,13 @@ rex_term() {
   [ -n "$(calls '^rex new home orchestrator')" ]
 }
 
-@test "restart types nothing when claude runs in the orchestrator terminal (Rex)" {
-  rex_mode
-  rex_term home claude
-  board restart home "$RX"
-  [ "$status" -eq 0 ]
-  [ -z "$(calls '^rex send ')" ]
-}
-
-@test "restart types nothing when the command went into the same shell a moment ago (Rex)" {
-  rex_mode
-  rex_term home shell "929020 $(date +%s)"
-  board restart home "$RX"
-  [ "$status" -eq 0 ]
-  [ -z "$(calls '^rex send ')" ]
-}
-
-@test "restart exits 3 for a terminal that is not the orchestrator of the board (Rex)" {
-  rex_mode
-  rex_term home shell
+@test "restart is no command: Rex resumes the orchestrator" {
   board restart home block:00000000-0000-0000-0000-000000000007
-  [ "$status" -eq 3 ]
-  board restart lab "$RX"
-  [ "$status" -eq 3 ]
-  rm "$STATE/orchestrator-home"
-  board restart home "$RX"
-  [ "$status" -eq 3 ]
-  [ -z "$(calls '^rex send ')" ]
+  [ "$status" -eq 2 ]
+  [[ "$output" == "usage: board.sh boards|running|open BOARD|stop BOARD" ]]
 }
 
-@test "open only shows the shell when restart typed the command there a moment ago (Rex)" {
+@test "open only shows the shell when open typed the command there a moment ago (Rex)" {
   rex_mode
   rex_term home shell "929020 $(date +%s)"
   board open home

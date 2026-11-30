@@ -257,8 +257,7 @@ board_vault() {
   [[ "$prompt" == *"The other repos of your board: $OTHER (push policy ask, worktree $WTS/api/fix-login)."* ]]
   [[ "$prompt" == *"run git -C $OTHER worktree add -b fix-login $WTS/api/fix-login origin/HEAD, or use that worktree when it exists."* ]]
   [[ "$prompt" == *"Follow the push policy of that repo, not the policy of your card. Give the PR"* ]]
-  [[ "$prompt" == *"Each push policy: allow, push and open a PR; ask, ask the user before each push and each PR; branch, run each push as one git push command"* ]]
-  [[ "$prompt" == *"a push to the default branch, a PR and a PR body edit always ask; deny, missing or invalid, do not push"* ]]
+  [[ "$prompt" == *"Each push policy: allow, push and open a PR; ask, push, open, close or edit a PR only when the user asks, and never write a comment or a review on the forge; deny, missing or invalid, do not push"* ]]
   [ "$(grep -o "$OTHER " <<<"$prompt" | wc -l)" -eq 2 ]
   [[ "$prompt" != *"$BATS_TEST_TMPDIR/notes"* ]]
   [[ "$prompt" != *"$BATS_TEST_TMPDIR/gone"* ]]
@@ -300,6 +299,49 @@ board_vault() {
   board_vault
   printf '{"permissions":{"allow":["Bash(make test)"]}}\n' >"$REPO/.claude/settings.readonly.json"
   start auto
+  [ "$status" -eq 0 ]
+  rex_args window-new
+  [[ "${RUN_ARGS[-1]}" != *"other repos of your board"* ]]
+}
+
+@test "start refuses a repo whose projects all have another home board, and starts nothing" {
+  board_vault
+  printf -- '---\nrepo: %s\nboard: "[[Boards/work]]"\n---\n' "$REPO" >"$OBSIDIAN_VAULT_PATH/Projects/card.md"
+  printf -- '---\nrepo: %s\nboard: work\n---\n' "$REPO" >"$OBSIDIAN_VAULT_PATH/Projects/card-part.md"
+  for mode in task read; do
+    start "$mode"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"dispatch: $REPO is the repo of Projects/card, Projects/card-part, a project of the board work only. Send the card to work with boards.md, and start no worker for it here."* ]]
+  done
+  [ -z "$(calls '^rex window new')" ]
+  [ ! -d "$WT" ]
+}
+
+@test "start refuses a linked worktree of a repo of another board too" {
+  board_vault
+  printf -- '---\nrepo: %s\nboard: work\n---\n' "$REPO" >"$OBSIDIAN_VAULT_PATH/Projects/card.md"
+  git -C "$REPO" worktree add -q -b mine "$BATS_TEST_TMPDIR/mine" origin/main
+  repo_with_push_policy "$BATS_TEST_TMPDIR/mine"
+  start task "$BATS_TEST_TMPDIR/mine"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"a project of the board work only"* ]]
+}
+
+@test "start runs the worker when a project of the repo has this board or no home board" {
+  board_vault
+  printf -- '---\nrepo: %s\nboard: work\n---\n' "$REPO" >"$OBSIDIAN_VAULT_PATH/Projects/card.md"
+  printf -- '---\nrepo: %s\nboard: garden\n---\n' "$REPO" >"$OBSIDIAN_VAULT_PATH/Projects/mine.md"
+  start
+  [ "$status" -eq 0 ]
+  printf -- '---\nrepo: %s\n---\n' "$REPO" >"$OBSIDIAN_VAULT_PATH/Projects/mine.md"
+  start task "$REPO" "Fix more"
+  [ "$status" -eq 0 ]
+}
+
+@test "start task gives no other repo whose project has another home board" {
+  board_vault
+  printf -- '---\nrepo: "%s"\nboard: [[Boards/work]]\n---\n' "$OTHER" >"$OBSIDIAN_VAULT_PATH/Projects/api.md"
+  start
   [ "$status" -eq 0 ]
   rex_args window-new
   [[ "${RUN_ARGS[-1]}" != *"other repos of your board"* ]]
@@ -453,4 +495,135 @@ setup_index() {
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = next ]
   [ "$(tail -n 1 "$BATS_TEST_TMPDIR/s.log")" = "worktree-setup: exit 2" ]
+}
+
+# A follow-up from the session of an old worker: start --from.
+
+OLD=9a1b2c3d-1111-4222-8333-444455556666
+
+# old_session [nolabel]: the transcript of OLD, with the question of the old worker and the
+# yes of the user, and a workers line for OLD with the slug old-card (none with nolabel).
+old_session() {
+  local t="$HOME/.claude/projects/-old/$OLD.jsonl"
+  mkdir -p "$(dirname "$t")"
+  jq -cn --arg t "Start a worker in $REPO for Fix login?" '{type: "assistant", isSidechain: false,
+    message: {role: "assistant", content: [{type: "text", text: $t}]}}' >"$t"
+  jq -cn '{type: "user", isSidechain: false, message: {role: "user", content: "yes"},
+    origin: {kind: "human"}, promptSource: "typed"}' >>"$t"
+  [ "${1:-}" = nolabel ] && return 0
+  mkdir -p "$XDG_STATE_HOME/board-orchestrator-hc"
+  printf 'block:old\ttask\tgarden\t%s\t%s\t%s\told-card\n' "$XDG_STATE_HOME/board-orchestrator-hc/old-card-1.md" \
+    "$OLD" "$REPO" >>"$XDG_STATE_HOME/board-orchestrator-hc/workers"
+}
+
+start_from() {
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" start "${1:-task}" "$REPO" "Fix login" \
+    "$BATS_TEST_TMPDIR/p.md" --from "${2:-$OLD}"
+}
+
+# fork_index: the index in RUN_ARGS of the fork-compact.sh command, else -1.
+fork_index() {
+  local i
+  for i in "${!RUN_ARGS[@]}"; do
+    [ "${RUN_ARGS[$i]}" != "$SKILL_DIR/fork-compact.sh" ] || { echo "$i"; return 0; }
+  done
+  echo -1
+}
+
+@test "start --from puts fork-compact.sh after the worktree setup and before claude" {
+  with_setup_target
+  old_session
+  start_from
+  [ "$status" -eq 0 ]
+  report=$(sed -n 2p <<<"$output")
+  rex_args window-new
+  s=$(setup_index) f=$(fork_index)
+  [ "$s" -ge 0 ]
+  [ "$f" -eq $((s + 4)) ]
+  [ "${RUN_ARGS[$((f + 1))]}" = "$OLD" ]
+  [ "${RUN_ARGS[$((f + 2))]}" = "$(arg_after --session-id)" ]
+  [ "${RUN_ARGS[$((f + 3))]}" = "${report%.md}-fork-compact.log" ]
+  [ "${RUN_ARGS[$((f + 4))]}" = "Fix login" ]
+  [ "${RUN_ARGS[$((f + 5))]}" = -- ]
+  [ "${RUN_ARGS[$((f + 6))]}" = claude ]
+}
+
+@test "start --from without a setup still forks" {
+  old_session
+  start
+  [ "$status" -eq 0 ]
+  start_from
+  [ "$status" -eq 0 ]
+  rex_args window-new 2
+  [ "$(setup_index)" = -1 ]
+  f=$(fork_index)
+  [ "$f" -ge 0 ]
+  [ "${RUN_ARGS[$((f + 6))]}" = claude ]
+}
+
+@test "start --from tells the worker about the fork" {
+  old_session
+  start_from
+  [ "$status" -eq 0 ]
+  report=$(sed -n 2p <<<"$output")
+  rex_args window-new
+  [[ "${RUN_ARGS[-1]}" == *"Your terminal tried to start you from a compacted copy of the session of the worker of old-card, with the focus \"Fix login\". Its log is in ${report%.md}-fork-compact.log."* ]]
+  [[ "${RUN_ARGS[-1]}" == *"Do not continue the old card."* ]]
+}
+
+@test "start --from names the session when the old worker has no record" {
+  old_session nolabel
+  start_from
+  [ "$status" -eq 0 ]
+  rex_args window-new
+  [[ "${RUN_ARGS[-1]}" == *"the session of the worker of $OLD, with the focus"* ]]
+}
+
+@test "start --from with no transcript starts fresh" {
+  start_from
+  [ "$status" -eq 0 ]
+  [ "$stderr" = "dispatch: no transcript of the session $OLD: the worker starts fresh." ]
+  rex_args window-new
+  [ "$(fork_index)" = -1 ]
+  [[ "${RUN_ARGS[-1]}" != *"compacted copy"* ]]
+}
+
+@test "start --from with auto mode is a usage error" {
+  old_session
+  mkdir -p "$REPO/.claude"
+  printf '{"permissions":{"allow":["Bash(make test)"]}}\n' >"$REPO/.claude/settings.readonly.json"
+  start_from auto
+  [ "$status" -eq 2 ]
+}
+
+@test "start --from with a bad session ID is a usage error" {
+  start_from task '../x'
+  [ "$status" -eq 2 ]
+  [ ! -e "$FAKE_DIR/rex/rex-window-new-1.args" ]
+}
+
+@test "a yes that the fork copied gives no second approved line, and a new yes does" {
+  old_session
+  start_from
+  [ "$status" -eq 0 ]
+  report=$(sed -n 2p <<<"$output")
+  rex_args window-new
+  new=$(arg_after --session-id)
+  mkdir -p "$HOME/.claude/projects/-wt"
+  cp "$HOME/.claude/projects/-old/$OLD.jsonl" "$HOME/.claude/projects/-wt/$new.jsonl"
+  # fork-compact.sh keeps the line count of the copy.
+  mkdir -p "$XDG_STATE_HOME/board-orchestrator-hc/forks"
+  wc -l <"$HOME/.claude/projects/-wt/$new.jsonl" | tr -d ' ' >"$XDG_STATE_HOME/board-orchestrator-hc/forks/$new.lines"
+  printf '%s\n' 'RESULT: DONE' '## Result' 'Done.' '' '## Vault changes' \
+    '1. New task: Fix login, project repo, 🟢.' >"$report"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$report"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"approved: "* ]]
+  # A yes after the fork, typed in the new worker, counts.
+  jq -cn --arg t "Start a worker in $REPO for Fix login?" '{type: "assistant", isSidechain: false,
+    message: {role: "assistant", content: [{type: "text", text: $t}]}}' >>"$HOME/.claude/projects/-wt/$new.jsonl"
+  jq -cn '{type: "user", isSidechain: false, message: {role: "user", content: "yes"},
+    origin: {kind: "human"}, promptSource: "typed"}' >>"$HOME/.claude/projects/-wt/$new.jsonl"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$report"
+  [[ "$output" == *"approved: policy=ask repo=$REPO from=$new title=Fix login"* ]]
 }

@@ -180,13 +180,13 @@ run_vault() {
   [ "$status" -eq 2 ]
 }
 
-@test "dispatch policy-set allow writes the 11 push rules" {
+@test "dispatch policy-set allow writes the 13 push rules" {
   forge_remote "$BATS_TEST_TMPDIR"
   run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" allow
   [ "$status" -eq 0 ]
   [ "$output" = allow ]
   run jq -r '.permissions.allow[]' "$BATS_TEST_TMPDIR/.claude/settings.local.json"
-  [ "${#lines[@]}" -eq 11 ]
+  [ "${#lines[@]}" -eq 13 ]
   [ "${lines[0]}" = 'Bash(git push*)' ]
   grep -qF 'Bash(gh pr ready*)' "$BATS_TEST_TMPDIR/.claude/settings.local.json"
   [ "$(jq '.permissions.allow | index("Bash(gh pr close*)") != null' "$BATS_TEST_TMPDIR/.claude/settings.local.json")" = true ]
@@ -195,8 +195,10 @@ run_vault() {
 
 @test "dispatch policy-set allow and ask deny the 4 merge rules once and keep other deny entries" {
   forge_remote "$BATS_TEST_TMPDIR"
-  local f="$BATS_TEST_TMPDIR/.claude/settings.local.json" kind
+  local f="$BATS_TEST_TMPDIR/.claude/settings.local.json" kind extra
   for kind in allow ask; do
+    extra=""
+    [ "$kind" = allow ] || extra=',"Bash(gh pr comment*)","Bash(gh issue comment*)","Bash(gh pr review*)","Bash(tea comment*)","Bash(tea pr approve*)","Bash(tea pr reject*)","Bash(tea pr review*)","Bash(tea pulls approve*)","Bash(tea pulls reject*)","Bash(tea pulls review*)"' 
     rm -rf "$BATS_TEST_TMPDIR/.claude"
     mkdir -p "$BATS_TEST_TMPDIR/.claude"
     printf '{"permissions":{"deny":["Bash(rm -rf*)"]}}\n' >"$f"
@@ -208,7 +210,7 @@ run_vault() {
     [ "$output" = "$kind" ]
     run bash "$SKILL_DIR/dispatch.sh" policy "$BATS_TEST_TMPDIR"
     [ "$output" = "$kind" ]
-    [ "$(jq -c '.permissions.deny' "$f")" = '["Bash(rm -rf*)","Bash(gh pr merge*)","Bash(tea pr merge*)","Bash(tea pulls merge*)","mcp__forgejo__merge_pull_request"]' ]
+    [ "$(jq -c '.permissions.deny' "$f")" = '["Bash(rm -rf*)","Bash(gh pr merge*)","Bash(tea pr merge*)","Bash(tea pulls merge*)","mcp__forgejo__merge_pull_request"'"$extra"']' ]
   done
 }
 
@@ -220,7 +222,7 @@ run_vault() {
   run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" allow
   [ "$status" -eq 0 ]
   [ "$(jq -r '.permissions.allow[0]' "$f")" = Read ]
-  [ "$(jq '.permissions.allow | length' "$f")" -eq 12 ]
+  [ "$(jq '.permissions.allow | length' "$f")" -eq 14 ]
   [ "$(jq -c '.permissions.ask' "$f")" = '["Bash(make*)"]' ]
   [ "$(jq -r '.permissions.allow[], .permissions.ask[]' "$f" | grep -cE 'merge|release|api -X|review')" -eq 0 ]
 }
@@ -235,16 +237,18 @@ run_vault() {
   [ "$status" -eq 0 ]
   [ "$(jq -r .env.A "$BATS_TEST_TMPDIR/.claude/settings.local.json")" = 1 ]
   [ "$(jq -r '.permissions.allow[0]' "$BATS_TEST_TMPDIR/.claude/settings.local.json")" = Read ]
-  [ "$(jq '.permissions.allow | length' "$BATS_TEST_TMPDIR/.claude/settings.local.json")" -eq 12 ]
+  [ "$(jq '.permissions.allow | length' "$BATS_TEST_TMPDIR/.claude/settings.local.json")" -eq 14 ]
 }
 
-@test "dispatch policy-set ask writes under ask" {
+@test "dispatch policy-set ask writes under ask, and denies the comments and the reviews" {
   forge_remote "$BATS_TEST_TMPDIR"
+  local f="$BATS_TEST_TMPDIR/.claude/settings.local.json"
   run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" ask
   [ "$status" -eq 0 ]
   [ "$output" = ask ]
-  [ "$(jq '.permissions.ask | length' "$BATS_TEST_TMPDIR/.claude/settings.local.json")" -eq 11 ]
-  [ "$(jq '.permissions.allow // [] | length' "$BATS_TEST_TMPDIR/.claude/settings.local.json")" -eq 0 ]
+  [ "$(jq -c '.permissions.ask' "$f")" = '["Bash(git push*)","Bash(git -C * push*)","Bash(git -c * push*)","Bash(gh pr create*)","Bash(gh pr edit*)","Bash(gh pr ready*)","Bash(gh pr close*)","Bash(gh issue create*)","Bash(gh issue edit*)","Bash(forge-pr*)","Bash(~/.bin/forge-pr*)"]' ]
+  [ "$(jq -c '.permissions.deny' "$f")" = '["Bash(gh pr merge*)","Bash(tea pr merge*)","Bash(tea pulls merge*)","mcp__forgejo__merge_pull_request","Bash(gh pr comment*)","Bash(gh issue comment*)","Bash(gh pr review*)","Bash(tea comment*)","Bash(tea pr approve*)","Bash(tea pr reject*)","Bash(tea pr review*)","Bash(tea pulls approve*)","Bash(tea pulls reject*)","Bash(tea pulls review*)"]' ]
+  [ "$(jq '.permissions.allow // [] | length' "$f")" -eq 0 ]
 }
 
 @test "dispatch policy-set allow after ask moves the push rules to allow, and ask after allow moves them back" {
@@ -258,13 +262,15 @@ run_vault() {
   [ "$status" -eq 0 ]
   [ "$output" = allow ]
   [ "$(jq -c '.permissions.ask' "$f")" = '["Bash(make*)"]' ]
-  [ "$(jq '.permissions.allow | length' "$f")" -eq 12 ]
+  [ "$(jq '.permissions.allow | length' "$f")" -eq 14 ]
+  [ "$(jq -c '[.permissions.allow[] | select(test("comment"))]' "$f")" = '["Bash(gh pr comment*)","Bash(gh issue comment*)"]' ]
+  [ "$(jq -c '.permissions.deny' "$f")" = '["Bash(rm -rf*)","Bash(gh pr merge*)","Bash(tea pr merge*)","Bash(tea pulls merge*)","mcp__forgejo__merge_pull_request"]' ]
   run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" ask
   [ "$status" -eq 0 ]
   [ "$output" = ask ]
   [ "$(jq -c '.permissions.allow' "$f")" = '["Read"]' ]
   [ "$(jq '.permissions.ask | length' "$f")" -eq 12 ]
-  [ "$(jq -c '.permissions.deny' "$f")" = '["Bash(rm -rf*)","Bash(gh pr merge*)","Bash(tea pr merge*)","Bash(tea pulls merge*)","mcp__forgejo__merge_pull_request"]' ]
+  [ "$(jq -c '.permissions.deny' "$f")" = '["Bash(rm -rf*)","Bash(gh pr merge*)","Bash(tea pr merge*)","Bash(tea pulls merge*)","mcp__forgejo__merge_pull_request","Bash(gh pr comment*)","Bash(gh issue comment*)","Bash(gh pr review*)","Bash(tea comment*)","Bash(tea pr approve*)","Bash(tea pr reject*)","Bash(tea pr review*)","Bash(tea pulls approve*)","Bash(tea pulls reject*)","Bash(tea pulls review*)"]' ]
 }
 
 @test "dispatch policy-set allow on a Forgejo remote writes the Forgejo rules and removes only the gh rules of policy-set" {
@@ -275,7 +281,7 @@ run_vault() {
   run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" allow
   [ "$status" -eq 0 ]
   [ "$output" = allow ]
-  [ "$(jq -c '.permissions.allow' "$f")" = '["Read","Bash(gh api repos/x/*)","Bash(git push*)","Bash(git -C * push*)","Bash(git -c * push*)","mcp__forgejo__create_pull_request","mcp__forgejo__update_pull_request","mcp__forgejo__create_issue","mcp__forgejo__update_issue","mcp__forgejo__create_issue_comment","mcp__forgejo__edit_issue_comment","mcp__forgejo__issue_state_change"]' ]
+  [ "$(jq -c '.permissions.allow' "$f")" = '["Read","Bash(gh api repos/x/*)","Bash(git push*)","Bash(git -C * push*)","Bash(git -c * push*)","mcp__forgejo__create_pull_request","mcp__forgejo__update_pull_request","mcp__forgejo__create_issue","mcp__forgejo__update_issue","mcp__forgejo__create_issue_comment","mcp__forgejo__edit_issue_comment","mcp__forgejo__issue_state_change","Bash(forge-pr*)","Bash(~/.bin/forge-pr*)"]' ]
   [ "$(jq -c '.permissions.ask' "$f")" = '[]' ]
   [ "$(jq -c '.permissions.deny' "$f")" = '["Bash(gh repo delete*)","Bash(tea pr merge*)","Bash(tea pulls merge*)","mcp__forgejo__merge_pull_request"]' ]
   [ "$(grep -cE 'gh pr|gh issue' "$f")" -eq 0 ]
@@ -288,7 +294,7 @@ run_vault() {
   run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" allow
   [ "$status" -eq 0 ]
   [ "$output" = allow ]
-  [ "$(jq '.permissions.allow | length' "$f")" -eq 11 ]
+  [ "$(jq '.permissions.allow | length' "$f")" -eq 13 ]
   [ "$(jq -r '.permissions.allow[0]' "$f")" = 'Bash(gh api repos/x/*)' ]
   [ "$(jq '.permissions.allow | index("mcp__forgejo__issue_state_change") != null' "$f")" = true ]
   [ "$(jq -c '.permissions.deny' "$f")" = '["Bash(gh repo delete*)","Bash(tea pr merge*)","Bash(tea pulls merge*)","mcp__forgejo__merge_pull_request"]' ]
@@ -307,6 +313,21 @@ run_vault() {
   done
 }
 
+@test "dispatch policy-set adds the forge-pr rules on GitHub and on Forgejo" {
+  local url f="$BATS_TEST_TMPDIR/.claude/settings.local.json"
+  for url in git@github.com:o/r.git ssh://forgejo@git.example.org:2222/o/r.git; do
+    rm -rf "$BATS_TEST_TMPDIR/.claude" "$BATS_TEST_TMPDIR/.git"
+    forge_remote "$BATS_TEST_TMPDIR" "$url"
+    run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" allow
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '[.permissions.allow[] | select(test("forge-pr"))]' "$f")" = '["Bash(forge-pr*)","Bash(~/.bin/forge-pr*)"]' ]
+    run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" ask
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '[.permissions.ask[] | select(test("forge-pr"))]' "$f")" = '["Bash(forge-pr*)","Bash(~/.bin/forge-pr*)"]' ]
+    [ "$(jq -c '[.permissions.allow[]? | select(test("forge-pr"))]' "$f")" = '[]' ]
+  done
+}
+
 @test "dispatch policy-set ask on a Forgejo remote writes under ask and adds no duplicate" {
   local f="$BATS_TEST_TMPDIR/.claude/settings.local.json"
   forge_remote "$BATS_TEST_TMPDIR" ssh://forgejo@git.example.org:2222/o/r.git
@@ -319,63 +340,20 @@ run_vault() {
   [ "$(jq '.permissions.ask | length' "$f")" -eq 10 ]
   [ "$(jq '.permissions.ask | index("mcp__forgejo__create_pull_request") != null' "$f")" = true ]
   [ "$(jq '.permissions.allow // [] | length' "$f")" -eq 0 ]
-  [ "$(jq '.permissions.deny | length' "$f")" -eq 3 ]
-}
-
-@test "dispatch policy is branch with the branch mark and no push rule" {
-  mkdir -p "$BATS_TEST_TMPDIR/.claude"
-  printf '{"env":{"BOARD_PUSH_POLICY":"branch"}}\n' >"$BATS_TEST_TMPDIR/.claude/settings.local.json"
-  run bash "$SKILL_DIR/dispatch.sh" policy "$BATS_TEST_TMPDIR"
-  [ "$status" -eq 0 ]
-  [ "$output" = branch ]
-}
-
-@test "dispatch policy gives a push rule priority over the branch mark" {
-  mkdir -p "$BATS_TEST_TMPDIR/.claude"
-  printf '{"env":{"BOARD_PUSH_POLICY":"branch"}}\n' >"$BATS_TEST_TMPDIR/.claude/settings.local.json"
-  printf '{"permissions":{"ask":["Bash(git push*)"]}}\n' >"$BATS_TEST_TMPDIR/.claude/settings.json"
-  run bash "$SKILL_DIR/dispatch.sh" policy "$BATS_TEST_TMPDIR"
-  [ "$output" = ask ]
-}
-
-@test "dispatch policy-set branch writes the forge rules under ask, no git push rule, and the mark" {
-  forge_remote "$BATS_TEST_TMPDIR"
-  local f="$BATS_TEST_TMPDIR/.claude/settings.local.json"
-  mkdir -p "$BATS_TEST_TMPDIR/.claude"
-  printf '{"env":{"FOO":"1"},"permissions":{"allow":["Read"],"deny":["Bash(rm -rf*)"]}}\n' >"$f"
+  [ "$(jq -c '.permissions.deny' "$f")" = '["Bash(tea pr merge*)","Bash(tea pulls merge*)","mcp__forgejo__merge_pull_request","mcp__forgejo__create_issue_comment","mcp__forgejo__edit_issue_comment","mcp__forgejo__delete_issue_comment","mcp__forgejo__create_comment_attachment","mcp__forgejo__create_pull_review","mcp__forgejo__submit_pull_review","mcp__forgejo__dismiss_pull_review","mcp__forgejo__delete_pull_review","Bash(tea comment*)","Bash(tea pr approve*)","Bash(tea pr reject*)","Bash(tea pr review*)","Bash(tea pulls approve*)","Bash(tea pulls reject*)","Bash(tea pulls review*)"]' ]
   run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" allow
   [ "$output" = allow ]
-  run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" branch
-  [ "$status" -eq 0 ]
-  [ "$output" = branch ]
-  [ "$(jq -c '.permissions.allow' "$f")" = '["Read"]' ]
-  [ "$(jq -c '.permissions.ask' "$f")" = '["Bash(gh pr create*)","Bash(gh pr comment*)","Bash(gh pr edit*)","Bash(gh pr ready*)","Bash(gh pr close*)","Bash(gh issue create*)","Bash(gh issue comment*)","Bash(gh issue edit*)"]' ]
-  [ "$(jq -c '.permissions.deny' "$f")" = '["Bash(rm -rf*)","Bash(gh pr merge*)","Bash(tea pr merge*)","Bash(tea pulls merge*)","mcp__forgejo__merge_pull_request"]' ]
-  [ "$(jq -c '.env' "$f")" = '{"FOO":"1","BOARD_PUSH_POLICY":"branch"}' ]
-  run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" ask
-  [ "$output" = ask ]
-  [ "$(jq -c '.env' "$f")" = '{"FOO":"1"}' ]
-  [ "$(jq '.permissions.ask | length' "$f")" -eq 11 ]
-}
-
-@test "dispatch policy-set branch on a Forgejo remote asks for the Forgejo tools and removes the empty env" {
-  local f="$BATS_TEST_TMPDIR/.claude/settings.local.json"
-  forge_remote "$BATS_TEST_TMPDIR" ssh://forgejo@git.example.org:2222/o/r.git
-  run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" branch
-  [ "$status" -eq 0 ]
-  [ "$output" = branch ]
-  [ "$(jq '.permissions.ask | length' "$f")" -eq 7 ]
-  [ "$(jq '.permissions.ask | index("mcp__forgejo__update_pull_request") != null' "$f")" = true ]
-  [ "$(grep -c 'git push\|git -C' "$f")" -eq 0 ]
-  run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" allow
-  [ "$output" = allow ]
-  [ "$(jq 'has("env")' "$f")" = false ]
+  [ "$(jq -c '.permissions.deny' "$f")" = '["Bash(tea pr merge*)","Bash(tea pulls merge*)","mcp__forgejo__merge_pull_request"]' ]
+  [ "$(jq '.permissions.allow | index("mcp__forgejo__create_issue_comment") != null' "$f")" = true ]
 }
 
 @test "dispatch policy-set refuses a bad mode and invalid JSON" {
-  run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" deny
-  [ "$status" -eq 2 ]
-  [ ! -e "$BATS_TEST_TMPDIR/.claude/settings.local.json" ]
+  local kind
+  for kind in deny branch; do
+    run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" "$kind"
+    [ "$status" -eq 2 ]
+    [ ! -e "$BATS_TEST_TMPDIR/.claude/settings.local.json" ]
+  done
   mkdir -p "$BATS_TEST_TMPDIR/.claude"
   printf '{bad\n' >"$BATS_TEST_TMPDIR/.claude/settings.local.json"
   run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" allow
@@ -399,7 +377,7 @@ run_vault() {
   run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" allow
   [ "$status" -eq 0 ]
   [ "$output" = allow ]
-  [ "$(jq '.permissions.allow | length' "$BATS_TEST_TMPDIR/.claude/settings.local.json")" -eq 11 ]
+  [ "$(jq '.permissions.allow | length' "$BATS_TEST_TMPDIR/.claude/settings.local.json")" -eq 13 ]
 }
 
 @test "dispatch policy and policy-set refuse a file with two JSON documents" {
@@ -421,6 +399,20 @@ run_vault() {
   [ "$output" = deny ]
 }
 
+@test "dispatch policy is not deny with a deny of a deploy remote only" {
+  mkdir -p "$BATS_TEST_TMPDIR/.claude"
+  printf '{"permissions":{"deny":["Bash(git push mainnet*)","Bash(git push * mainnet*)"]}}\n' >"$BATS_TEST_TMPDIR/.claude/settings.json"
+  run bash "$SKILL_DIR/dispatch.sh" policy "$BATS_TEST_TMPDIR"
+  [ "$status" -eq 0 ]
+  [ "$output" = missing ]
+  printf '{"permissions":{"ask":["Bash(git push*)"]}}\n' >"$BATS_TEST_TMPDIR/.claude/settings.local.json"
+  run bash "$SKILL_DIR/dispatch.sh" policy "$BATS_TEST_TMPDIR"
+  [ "$output" = ask ]
+  printf '{"permissions":{"deny":["Bash(git push:*)"]}}\n' >"$BATS_TEST_TMPDIR/.claude/settings.local.json"
+  run bash "$SKILL_DIR/dispatch.sh" policy "$BATS_TEST_TMPDIR"
+  [ "$output" = deny ]
+}
+
 @test "dispatch policy-set keeps the file mode, and uses 644 for a new file" {
   run bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR" allow
   [ "$status" -eq 0 ]
@@ -430,6 +422,27 @@ run_vault() {
   [ "$status" -eq 0 ]
   [ "$(file_mode "$BATS_TEST_TMPDIR/.claude/settings.local.json")" = 600 ]
   [ "$(find "$BATS_TEST_TMPDIR/.claude" -name 'settings.local.json.*' | wc -l)" -eq 0 ]
+}
+
+@test "dispatch policy-set writes through a linked settings file and keeps the link" {
+  local main="$BATS_TEST_TMPDIR/main" wt="$BATS_TEST_TMPDIR/wt"
+  mkdir -p "$main/.claude" "$wt/.claude"
+  printf '{"permissions":{"ask":["Bash(git push*)"]}}\n' >"$main/.claude/settings.local.json"
+  chmod 600 "$main/.claude/settings.local.json"
+  ln -s "$main/.claude/settings.local.json" "$wt/.claude/settings.local.json"
+  run bash "$SKILL_DIR/dispatch.sh" policy-set "$wt" ask
+  [ "$status" -eq 0 ]
+  [ -L "$wt/.claude/settings.local.json" ]
+  [ "$(jq '.permissions.deny | index("mcp__forgejo__create_issue_comment") != null' "$main/.claude/settings.local.json")" = true ]
+  [ "$(file_mode "$main/.claude/settings.local.json")" = 600 ]
+}
+
+@test "dispatch policy-set exits 2 on a broken link of the settings file" {
+  mkdir -p "$BATS_TEST_TMPDIR/wt/.claude"
+  ln -s "$BATS_TEST_TMPDIR/gone/.claude/settings.local.json" "$BATS_TEST_TMPDIR/wt/.claude/settings.local.json"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" policy-set "$BATS_TEST_TMPDIR/wt" ask
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"is a broken link"* ]]
 }
 
 @test "dispatch policy-set keeps the file mode on macOS" {

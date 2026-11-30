@@ -131,11 +131,46 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   start
   wn_args
   [[ "${RUN_ARGS[-1]}" == *"end your turn with this question alone on its last line: Start a worker in <repo> for <title>?"* ]]
-  [[ "${RUN_ARGS[-1]}" == *"add allow or branch to the yes"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"tell the user to add allow to the yes, else the policy is ask."* ]]
+  [[ "${RUN_ARGS[-1]}" == *"allow in the words of the user gives the allow push policy, else ask."* ]]
+  [[ "${RUN_ARGS[-1]}" != *"branch to the yes"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"Never offer the start in other words"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"with a period: Start a worker in <repo> for <title>. Then write the report"* ]]
   auto_policy
   start auto
   wn_args 2
   [[ "${RUN_ARGS[-1]}" != *"Start a worker in <repo>"* ]]
+}
+
+@test "start footer gives a task worker the send question and the other boards, and an auto worker not (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  export OBSIDIAN_VAULT_PATH="$BATS_TEST_TMPDIR/vault"
+  mkdir -p "$OBSIDIAN_VAULT_PATH/Boards"
+  for b in garden acme 'work notes'; do
+    printf -- '---\nkanban-plugin: board\n---\n' >"$OBSIDIAN_VAULT_PATH/Boards/$b.md"
+  done
+  printf '# Not a board\n' >"$OBSIDIAN_VAULT_PATH/Boards/plain.md"
+  start
+  wn_args
+  [[ "${RUN_ARGS[-1]}" == *"end your turn with this question alone on its last line: Send <title> to the board <board> with start? Never offer the send in other words"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"The other boards: acme, work notes."* ]]
+  [[ "${RUN_ARGS[-1]}" == *"with a period: Send <title> to the board <board> with start. (or with save.)"* ]]
+  auto_policy
+  start auto
+  wn_args 2
+  [[ "${RUN_ARGS[-1]}" != *"Send <title> to the board"* ]]
+}
+
+@test "start footer gives no send question when there is no other board (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  export OBSIDIAN_VAULT_PATH="$BATS_TEST_TMPDIR/vault"
+  mkdir -p "$OBSIDIAN_VAULT_PATH/Boards"
+  printf -- '---\nkanban-plugin: board\n---\n' >"$OBSIDIAN_VAULT_PATH/Boards/garden.md"
+  start
+  wn_args
+  [[ "${RUN_ARGS[-1]}" != *"Send <title> to the board"* ]]
 }
 
 @test "start footer lets a task worker start agents for an independent review (Rex)" {
@@ -169,6 +204,29 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   prompt=${RUN_ARGS[-1]}
   [[ "$prompt" == *"most trusted first: 1. The words of the user"*"2. The live issue and PR"*"3. The code and git, after git fetch"*"4. The vault task note"*"5. The card"* ]]
   [[ "$prompt" == *"ask the user and do not choose"*"the code wins on the state and the issue wins on the goal"* ]]
+}
+
+@test "start footer tells a task worker to retarget a stacked PR when its base PR merges (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  wn_args
+  prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"A stacked PR has the branch of another open PR as its base."*"tell the user to merge the base PR first"* ]]
+  [[ "$prompt" == *"Before each push and each report, run ~/.bin/forge-find -i <base PR number>."* ]]
+  [[ "$prompt" == *"or when the user tells you that it merged, change your PR at once"*"git rebase --onto origin/<default branch> origin/<base branch> <your branch>"* ]]
+  [[ "$prompt" == *"git push --force-with-lease"*"forge-pr edit -B <default branch> <your PR number>"*"closed and not merged, ask the user"* ]]
+}
+
+@test "start footer gives an automatic worker no stacked PR rule (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  auto_policy
+  start auto
+  [ "$status" -eq 0 ]
+  wn_args
+  [[ "${RUN_ARGS[-1]}" != *"stacked PR"* ]]
 }
 
 @test "start footer gives an automatic worker no order of the sources of truth (Rex)" {
@@ -240,13 +298,15 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ -z "$(ls -A "$XDG_STATE_HOME/board-orchestrator-hc/prompts" 2>/dev/null)" ]
 }
 
-@test "start prints the block and the report (Rex)" {
+@test "start prints the block, the report and the short ID (Rex)" {
   rex_start_setup
   rex_orchestrator "$RO" garden
   start
   [ "$status" -eq 0 ]
-  [[ "$(sed -n 1p <<<"$output")" == block:* ]]
+  addr=$(sed -n 1p <<<"$output")
+  [[ "$addr" == block:* ]]
   [[ "$(sed -n 2p <<<"$output")" == "$XDG_STATE_HOME/board-orchestrator-hc/fix-login-"*.md ]]
+  [ "$(sed -n 3p <<<"$output")" = "${addr: -8}" ]
 }
 
 @test "start task runs with a deny push policy (Rex)" {
@@ -257,6 +317,20 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ "$status" -eq 0 ]
 }
 
+@test "start task writes the comment deny of the ask policy to a repo that has the old ask rules (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  local f="$REPO/.claude/settings.local.json"
+  printf '{"permissions":{"allow":["Read"],"ask":["Bash(git push*)","Bash(gh pr comment*)","Bash(gh issue comment*)"]}}\n' >"$f"
+  start
+  [ "$status" -eq 0 ]
+  # REPO has no origin on github.com: policy-set writes the Forgejo rules.
+  [ "$(jq '.permissions.ask | index("Bash(gh pr comment*)")' "$f")" = null ]
+  [ "$(jq '.permissions.deny | index("mcp__forgejo__create_issue_comment") != null' "$f")" = true ]
+  [ "$(jq '.permissions.ask | index("Bash(git push*)") != null' "$f")" = true ]
+  [ "$(jq -c '.permissions.allow' "$f")" = '["Read"]' ]
+}
+
 @test "start task tells the worker the push policy of its repo (Rex)" {
   rex_start_setup
   rex_orchestrator "$RO" garden
@@ -264,11 +338,12 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   wn_args
   [[ "${RUN_ARGS[-1]}" == *"The push policy of your card repo is allow. Each push policy: allow,"* ]]
   [[ "${RUN_ARGS[-1]}" == *"give the branch in the report. A push rule in the CLAUDE.md of the repo comes first."* ]]
-  printf '{"env":{"BOARD_PUSH_POLICY":"branch"}}\n' >"$REPO/.claude/settings.local.json"
+  [[ "${RUN_ARGS[-1]}" == *"ask, push, open, close or edit a PR only when the user asks, and never write a comment or a review on the forge;"* ]]
+  [[ "${RUN_ARGS[-1]}" != *"branch, run each push"* ]]
+  printf '{"permissions":{"ask":["Bash(git push*)"]}}\n' >"$REPO/.claude/settings.local.json"
   start
   wn_args 2
-  [[ "${RUN_ARGS[-1]}" == *"The push policy of your card repo is branch."* ]]
-  [[ "${RUN_ARGS[-1]}" == *"Claude asks the user for the first push of a branch, and later pushes to that branch have no question"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"The push policy of your card repo is ask."* ]]
 }
 
 @test "start auto tells the worker no push policy (Rex)" {

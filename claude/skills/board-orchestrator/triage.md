@@ -31,9 +31,10 @@ T1. **Offer.** After a `due` line of `triage-check` (rule 1a), ask with the ques
     Done: the user has the question.
 T2. **Start.** On a yes to T1, or when the user asks for a triage of this board, run
     `bash ~/.claude/skills/board-orchestrator/dispatch.sh triage BOARD`. Line 1 of the
-    output is the worker address, line 2 the report path. Tell the user "The triage
-    worker started: <address>." On a nonzero exit, tell the user the stderr text. Log it
-    (rule 7.10) with the title "Triage of BOARD" and the result "started".
+    output is the worker address, line 2 the report path, line 3 the short ID. Tell the
+    user "The triage worker started: <address>." On a nonzero exit, tell the user the
+    stderr text. Log it (rule 7.10) with the title "Triage of BOARD" and the result
+    "started".
     Done: the worker runs, or the user has the reason why it did not start.
 T3. **Record a report.** A message `report triage-<board> <path>`:
     1. Run `bash ~/.claude/skills/board-orchestrator/dispatch.sh report <path>`. Edit no
