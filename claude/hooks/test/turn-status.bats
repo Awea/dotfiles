@@ -11,7 +11,11 @@ setup() {
   export REX_BLOCK=block:01a2-fake REX_TURN_TTY="$BATS_TEST_TMPDIR/tty"
   : >"$REX_TURN_TTY"
   MARK="$XDG_STATE_HOME/claude-turn/01a2-fake"
+  SUMMARY="$XDG_STATE_HOME/claude-turn/01a2-fake.summary"
 }
+
+# keep_summary: the sentence that rex-summary keeps for this pane ("Patches", in base64).
+keep_summary() { mkdir -p "$(dirname "$SUMMARY")" && printf 'UGF0Y2hlcw==\n' >"$SUMMARY"; }
 
 # hook EVENT JSON: run the hook for EVENT (end or start) with JSON on stdin.
 hook() { run bash -c 'printf %s "$2" | "$1" "$3"' _ "$SCRIPT" "$2" "$1"; }
@@ -208,4 +212,91 @@ reviewer_end() {
   hook end '{"hook_event_name":"Stop","last_assistant_message":"The server runs on port 4000.","background_tasks":[{"id":"b1","type":"shell","status":"running","description":"mix phx.server"}]}'
   [ "$status" -eq 0 ]
   grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "the end of a turn also marks the summary record done" {
+  keep_summary
+  hook end '{"hook_event_name":"Stop"}'
+  [ "$status" -eq 0 ]
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;id=turn:state=done:app=claude-code\033\\\033]7501;id=summary:state=done:msg=UGF0Y2hlcw==\033\\' ]
+}
+
+@test "the start of a turn marks the summary record working again" {
+  keep_summary
+  hook end '{"hook_event_name":"Stop"}'
+  : >"$REX_TURN_TTY"
+  hook start '{"hook_event_name":"UserPromptSubmit","prompt":"go"}'
+  [ "$status" -eq 0 ]
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=turn\033\\\033]7501;id=summary:state=working:msg=UGF0Y2hlcw==\033\\' ]
+}
+
+@test "an end that waits for its own background job leaves the summary record alone" {
+  keep_summary
+  hook end "$WAIT_JOB"
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+@test "an end that waits for its own job after a done turn marks the summary record working" {
+  keep_summary
+  hook end '{"hook_event_name":"Stop"}'
+  : >"$REX_TURN_TTY"
+  hook end "$WAIT_JOB"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=turn\033\\\033]7501;id=summary:state=working:msg=UGF0Y2hlcw==\033\\' ]
+}
+
+@test "a start with no mark writes no summary record" {
+  keep_summary
+  hook start '{"hook_event_name":"PreToolUse","tool_name":"Bash"}'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+@test "an empty summary file writes no summary record" {
+  mkdir -p "$(dirname "$SUMMARY")" && : >"$SUMMARY"
+  hook end '{"hook_event_name":"Stop"}'
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;id=turn:state=done:app=claude-code\033\\' ]
+}
+
+@test "a summary file that is not base64 writes no summary record" {
+  mkdir -p "$(dirname "$SUMMARY")" && printf 'x\033]0;evil\n' >"$SUMMARY"
+  hook end '{"hook_event_name":"Stop"}'
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;id=turn:state=done:app=claude-code\033\\' ]
+}
+
+@test "a session end forgets the summary" {
+  keep_summary
+  hook start '{"hook_event_name":"SessionEnd","reason":"prompt_input_exit"}'
+  [ "$status" -eq 0 ]
+  [ ! -e "$SUMMARY" ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+@test "a new session in the pane forgets the summary of the old one" {
+  keep_summary
+  hook end '{"hook_event_name":"Stop"}'
+  : >"$REX_TURN_TTY"
+  hook start '{"hook_event_name":"SessionStart","source":"startup"}'
+  [ "$status" -eq 0 ]
+  [ ! -e "$SUMMARY" ]
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=turn\033\\' ]
+  : >"$REX_TURN_TTY"
+  hook end '{"hook_event_name":"Stop"}'
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;id=turn:state=done:app=claude-code\033\\' ]
+}
+
+@test "a /clear forgets the summary" {
+  keep_summary
+  hook start '{"hook_event_name":"SessionStart","source":"clear"}'
+  [ ! -e "$SUMMARY" ]
+}
+
+@test "a resume keeps the summary of its session" {
+  keep_summary
+  hook end '{"hook_event_name":"Stop"}'
+  : >"$REX_TURN_TTY"
+  hook start '{"hook_event_name":"SessionStart","source":"resume"}'
+  [ -f "$SUMMARY" ]
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=turn\033\\\033]7501;id=summary:state=working:msg=UGF0Y2hlcw==\033\\' ]
 }

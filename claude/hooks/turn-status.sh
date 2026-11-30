@@ -13,6 +13,13 @@
 # "done" when the record "turn" exists and the root record says "working".
 # See https://www.superlogical.com/rex/docs/build/program-status.
 #
+# When rex-summary ran in this pane, "end" also sends its record "summary" again as done,
+# and "start" (with a turn record up) as working, with the msg that rex-summary kept. The
+# Activity view of the Rex Mac app shows the msg of a working record, and the state of the
+# entry follows the record: so it shows the sentence while the agent works, and done when
+# it waits. A SessionEnd, and a SessionStart of a new session or a /clear, remove the kept
+# msg: a new claude in the same pane must not show the sentence of the old one.
+#
 # "end" keeps a mark with the terminal path, so that "start" does nothing (no ps, no write)
 # when no turn record is up: PreToolUse runs for each tool call. A tool call of a subagent
 # (agent_id in the input) does not clear the record: a background subagent works while the
@@ -52,6 +59,18 @@ set -u
 
 [ -n "${REX_BLOCK:-}" ] || exit 0
 mark="${XDG_STATE_HOME:-$HOME/.local/state}/claude-turn/${REX_BLOCK#block:}"
+# The msg that rex-summary keeps for this pane (base64, one line).
+summary="$mark.summary"
+
+# summary_report STATE: the report that sends the summary record of rex-summary again with
+# STATE, so that the Activity view of the Rex Mac app follows the turn. Nothing when
+# rex-summary never ran in this pane, or when the kept msg is not base64.
+summary_report() {
+  local msg
+  msg=$(head -n 1 "$summary" 2>/dev/null) || return 0
+  case "$msg" in "" | *[!A-Za-z0-9+/=]*) return 0 ;; esac
+  printf '\033]7501;id=summary:state=%s:msg=%s\033\\' "$1" "$msg"
+}
 
 # find_tty: the terminal of the nearest parent process that has one.
 find_tty() {
@@ -79,7 +98,19 @@ clear_turn() {
   tty=${REX_TURN_TTY:-$(cat "$mark" 2>/dev/null)}
   rm -f "$mark"
   [ -n "$tty" ] || return 0
-  printf '\033]7501;state=clear:id=turn\033\\' >>"$tty" 2>/dev/null
+  printf '\033]7501;state=clear:id=turn\033\\%s' "$(summary_report working)" >>"$tty" 2>/dev/null
+}
+
+# forget_old_summary JSON: remove the kept sentence at a SessionEnd, and at a SessionStart
+# of a new session (startup) or a /clear (clear). The match on the text first keeps jq off
+# the PreToolUse path.
+forget_old_summary() {
+  case "$1" in *SessionEnd* | *SessionStart*) ;; *) return 0 ;; esac
+  command -v jq >/dev/null 2>&1 || return 0
+  jq -e '.hook_event_name == "SessionEnd"
+    or (.hook_event_name == "SessionStart" and (.source == "startup" or .source == "clear"))' \
+    <<<"$1" >/dev/null 2>&1 && rm -f "$summary"
+  return 0
 }
 
 # waits_for_own_work JSON: a Stop (not a StopFailure) while a background subagent or
@@ -112,11 +143,17 @@ case "${1:-}" in
     # The mark first: with no mark, no "start" would clear the record.
     { mkdir -p "$(dirname "$mark")" && printf '%s\n' "$tty" >"$mark"; } 2>/dev/null || exit 0
     # One write, so the report does not mix with the output of the agent.
-    printf '\033]7501;id=turn:state=done:app=claude-code\033\\' >>"$tty" 2>/dev/null
+    printf '\033]7501;id=turn:state=done:app=claude-code\033\\%s' "$(summary_report "done")" >>"$tty" 2>/dev/null
     ;;
   start)
+    # The block ID stays when a new claude starts in the pane: forget the sentence of the
+    # old session, so that no turn sends it again. A resume keeps it: same session.
+    if [ -f "$summary" ]; then
+      input=$(cat)
+      forget_old_summary "$input"
+    fi
     [ -f "$mark" ] || exit 0
-    input=$(cat)
+    [ -n "${input+set}" ] || input=$(cat)
     case "$input" in
       *'"agent_id"'*)
         command -v jq >/dev/null 2>&1 || exit 0
