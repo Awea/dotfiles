@@ -69,6 +69,7 @@ sends() {
   queued
   [ "${RUN_ARGS[3]}" = work:orchestrator ]
   [ "${RUN_ARGS[4]}" = '<rex>sweep: stopped the dev servers of card-a (no worker): postgres (pid 101, 40 MB).</rex>' ]
+  one_tag "${RUN_ARGS[4]}"
 }
 
 @test "sweep tells the orchestrator of its session when no workers line has the card" {
@@ -161,4 +162,39 @@ sends() {
   [ "$status" -eq 0 ]
   [ ! -e "$T/teardown-ran" ]
   [ "$(sends)" -eq 0 ]
+}
+
+# fake_compose_sweep: a ~/.bin/compose-sweep that prints one removed stack.
+fake_compose_sweep() {
+  printf '#!/bin/sh\necho "compose-sweep: removed the stack a of /x"\n' >"$HOME/.bin/compose-sweep"
+  chmod +x "$HOME/.bin/compose-sweep"
+}
+
+@test "sweep runs compose-sweep and keeps its lines in a log" {
+  fake_compose_sweep
+  : >"$T/orphans"
+  sweep session:fake-1
+  [ "$status" -eq 0 ]
+  [ "$(cat "$STATE/sweep/compose.log")" = "compose-sweep: removed the stack a of /x" ]
+  [ "$(sends)" -eq 0 ]
+}
+
+@test "sweep runs compose-sweep after the teardowns and the RAM check" {
+  printf '#!/bin/sh\necho compose >>"%s"\n' "$T/order" >"$HOME/.bin/compose-sweep"
+  chmod +x "$HOME/.bin/compose-sweep"
+  mv "$HOME/.bin/mem-top" "$T/mem-top"
+  printf '#!/bin/sh\necho "mem-top $1" >>"%s"\nexec "%s" "$@"\n' "$T/order" "$T/mem-top" >"$HOME/.bin/mem-top"
+  chmod +x "$HOME/.bin/mem-top"
+  sweep session:fake-1
+  [ "$status" -eq 0 ]
+  [ "$(tail -n 1 "$T/order")" = compose ]
+  grep -qx 'mem-top --check' "$T/order"
+}
+
+@test "sweep runs compose-sweep with no mem-top" {
+  fake_compose_sweep
+  rm "$HOME/.bin/mem-top"
+  sweep session:fake-1
+  [ "$status" -eq 0 ]
+  [ "$(cat "$STATE/sweep/compose.log")" = "compose-sweep: removed the stack a of /x" ]
 }

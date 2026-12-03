@@ -31,6 +31,13 @@ line_of() { grep -n -E -m 1 -- "$1" "$FAKE_LOG" | cut -d: -f1; }
   [ "$(jq -c '[.[] | [.key, .board]]' <<<"$output")" = '[["1","home"],["2","lab"],["3","my board"]]' ]
 }
 
+@test "boards skips a Syncthing conflict copy of a board" {
+  printf -- '---\nkanban-plugin: board\n---\n' >"$OBSIDIAN_VAULT_PATH/Boards/home.sync-conflict-20261204-101010-ABCDEFG.md"
+  board boards
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.[] | .board]' <<<"$output")" = '["home","lab","my board"]' ]
+}
+
 @test "open refuses a board that does not exist" {
   board open nope
   [ "$status" -eq 1 ]
@@ -93,21 +100,6 @@ rex_term() {
   board open home
   [ "$status" -eq 0 ]
   [ -n "$(calls '^rex new home orchestrator')" ]
-}
-
-# no_inbox: the file that tells that this computer does not read the phone inbox.
-no_inbox() { mkdir -p "$HOME/.config/board-orchestrator" && : >"$HOME/.config/board-orchestrator/no-inbox"; }
-
-@test "open of perso on a computer with no-inbox writes no gate and removes an old gate (Rex)" {
-  rex_mode
-  no_inbox
-  printf -- '---\nkanban-plugin: board\n---\n' >"$OBSIDIAN_VAULT_PATH/Boards/perso.md"
-  mkdir -p "$STATE/inbox-read"
-  printf '1000\n' >"$STATE/inbox-read/since"
-  board open perso
-  [ "$status" -eq 0 ]
-  [ ! -e "$STATE/inbox-read/since" ]
-  [ -n "$(calls '^rex new perso orchestrator')" ]
 }
 
 @test "restart is no command: Rex resumes the orchestrator" {

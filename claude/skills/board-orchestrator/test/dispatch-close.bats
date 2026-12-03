@@ -106,7 +106,7 @@ resume_clear() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" resume-clea
   [ "$status" -eq 0 ]
   [ ! -e "$WT" ]
   [ "$(git -C "$REPO" rev-parse fix-login)" = "$sha" ]
-  [[ "$stderr" == *"kept the branch fix-login of $REPO"* ]]
+  [[ "$stderr" != *"kept the branch"* ]]
 }
 
 @test "close deletes a renamed branch that the local default branch has" {
@@ -208,7 +208,7 @@ other_repo_close() {
   [ ! -e "$1" ]
   [ "$(sort "$BATS_TEST_TMPDIR/teardown-ran")" = "$(printf '%s with git\n%s with git' "$1" "$WT" | sort)" ]
   git -C "$OTHER" show-ref -q --verify refs/heads/fix-login
-  [[ "$stderr" == *"kept the branch fix-login of $OTHER"* ]]
+  [[ "$stderr" != *"kept the branch"* ]]
 }
 
 @test "close removes the worktree of the card in another repo of the board" {
@@ -322,7 +322,7 @@ rebase_merge() {
   [ "$status" -eq 0 ]
   [ ! -e "$WT" ]
   [ "$(git -C "$REPO" rev-parse fix-login)" = "$sha" ]
-  [[ "$stderr" == *"kept the branch fix-login of $REPO"* ]]
+  [[ "$stderr" != *"kept the branch"* ]]
 }
 
 @test "close keeps a branch with a merge commit, after a rebase merge of its other commits" {
@@ -345,7 +345,7 @@ rebase_merge() {
   [ "$status" -eq 0 ]
   [ ! -e "$WT" ]
   [ "$(git -C "$REPO" rev-parse fix-login)" = "$sha" ]
-  [[ "$stderr" == *"kept the branch fix-login of $REPO"* ]]
+  [[ "$stderr" != *"kept the branch"* ]]
 }
 
 @test "close keeps a branch when the default branch has its change with other spaces" {
@@ -364,7 +364,7 @@ rebase_merge() {
   [ "$status" -eq 0 ]
   [ ! -e "$WT" ]
   [ "$(git -C "$REPO" rev-parse fix-login)" = "$sha" ]
-  [[ "$stderr" == *"kept the branch fix-login of $REPO"* ]]
+  [[ "$stderr" != *"kept the branch"* ]]
 }
 
 @test "close keeps a branch with an empty commit when the default branch has another one" {
@@ -377,7 +377,7 @@ rebase_merge() {
   [ "$status" -eq 0 ]
   [ ! -e "$WT" ]
   [ "$(git -C "$REPO" rev-parse fix-login)" = "$sha" ]
-  [[ "$stderr" == *"kept the branch fix-login of $REPO"* ]]
+  [[ "$stderr" != *"kept the branch"* ]]
 }
 
 @test "close keeps a worktree with a detached HEAD that the default branch does not have" {
@@ -422,6 +422,22 @@ rebase_merge() {
   ! git -C "$REPO" show-ref -q --verify refs/heads/fix-login
 }
 
+@test "resume-clear runs compose-sweep in the background, with its lines in a log" {
+  mkdir -p "$HOME/.bin"
+  printf '#!/bin/sh\necho "compose-sweep: removed the stack a of /x"\n' >"$HOME/.bin/compose-sweep"
+  chmod +x "$HOME/.bin/compose-sweep"
+  start_worker
+  gone "$W"
+  resume_clear
+  [ "$status" -eq 0 ]
+  log="$XDG_STATE_HOME/board-orchestrator-hc/sweep/compose.log"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ ! -s "$log" ] || break
+    sleep 0.2
+  done
+  [ "$(cat "$log")" = "compose-sweep: removed the stack a of /x" ]
+}
+
 @test "resume-clear removes the worktree of a done worker that a rebase merge put on main" {
   start_worker
   rebase_merge
@@ -442,7 +458,7 @@ rebase_merge() {
   [ ! -e "$WT" ]
   [ "$(cat "$BATS_TEST_TMPDIR/teardown-ran")" = "$WT with git" ]
   git -C "$REPO" show-ref -q --verify refs/heads/fix-login
-  [[ "$stderr" == *"kept the branch fix-login of $REPO"* ]]
+  [[ "$stderr" != *"kept the branch"* ]]
 }
 
 @test "resume-clear keeps the worktree of a done worker with changes that are not committed" {

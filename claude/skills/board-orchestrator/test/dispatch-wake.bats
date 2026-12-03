@@ -123,6 +123,7 @@ ends() {
   text=$(outbox | jq -r .text)
   [[ "$text" == "<rex>The Rex restart cut your turn: continue it."* ]]
   [[ "$text" != *"did not resume"* ]]
+  one_tag "$text"
 }
 
 @test "wake sends no notice when the orchestrator ended its turn and each worker runs" {

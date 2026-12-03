@@ -4,6 +4,9 @@
 bats_require_minimum_version 1.5.0
 load helper
 
+# The say line of a WAITS FOR USER report.
+WAITS_LINE='say: one line "<card title> — waits for you — <worker address>", with no summary of the report.'
+
 # Give the folder $1 a push policy in .claude/settings.local.json.
 allow_push() {
   mkdir -p "$1/.claude"
@@ -569,7 +572,7 @@ run_vault() {
   done_line='say: one line "<card title> — done — <PR or commit link>", with no summary of the report.'
   printf '%s\n' 'RESULT: WAITS FOR USER' '## Result' 'Push?' >"$r"
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$r"
-  [ "${lines[-1]}" = 'say: nothing.' ]
+  [ "${lines[-1]}" = "$WAITS_LINE" ]
   # The worker writes its report again after more work: the first done gives the line.
   printf '%s\n' 'RESULT: DONE' '## Result' 'PR 7.' >"$r"
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$r"
@@ -588,6 +591,98 @@ run_vault() {
   printf '%s\n' 'STATUS: STOP' 'Fees are high.' >"$BATS_TEST_TMPDIR/stop.md"
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$BATS_TEST_TMPDIR/stop.md"
   [ "${lines[-1]}" = 'say: nothing.' ]
+}
+
+@test "a waits for user report gives a waits line once for each text of the report" {
+  r="$BATS_TEST_TMPDIR/report.md"
+  printf '%s\n' 'RESULT: WAITS FOR USER' '## Result' 'Push?' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$r"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "$WAITS_LINE" ]
+  # The same report again: the user already got the line.
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$r"
+  [ "${lines[-1]}" = 'say: nothing.' ]
+  # The worker waits again for another thing.
+  printf '%s\n' 'RESULT: WAITS FOR USER' '## Result' 'Merge PR 7?' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$r"
+  [ "${lines[-1]}" = "$WAITS_LINE" ]
+}
+
+@test "a waits for agent report says nothing, also for a new text" {
+  r="$BATS_TEST_TMPDIR/report.md"
+  printf '%s\n' 'RESULT: WAITS FOR AGENT' '## Result' 'waits for ci: https://github.com/o/r/pull/7' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$r"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = 'say: nothing.' ]
+  printf '%s\n' 'RESULT: WAITS FOR AGENT' '## Result' 'waits for ci: https://github.com/o/r/pull/8' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$r"
+  [ "${lines[-1]}" = 'say: nothing.' ]
+}
+
+@test "a waits for user report gives no second waits line for a change that the summary does not show" {
+  r="$BATS_TEST_TMPDIR/report.md"
+  printf '%s\n' 'RESULT: WAITS FOR USER' '## Result' 'Push?' '## Notes' 'One.' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$r"
+  [ "${lines[-1]}" = "$WAITS_LINE" ]
+  printf '%s\n' 'RESULT: WAITS FOR USER' '## Result' 'Push?' '## Notes' 'Two.' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$r"
+  [ "${lines[-1]}" = 'say: nothing.' ]
+}
+
+@test "report --since-last gives the full summary at the first read, then only the changed lines" {
+  r="$BATS_TEST_TMPDIR/report.md"
+  printf '%s\n' 'RESULT: DONE' '## Result' 'Pushed.' 'Commit abc.' '## Vault changes' '- New task: a' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report --since-last "$r"
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = 'RESULT: DONE' ]
+  [[ "$output" == *$'## Result\nPushed.\nCommit abc.\n## Vault changes\n- New task: a'* ]]
+  [ "${lines[-2]}" = "full report: $r (6 lines)" ]
+  # The worker writes its report again after more work.
+  printf '%s\n' 'RESULT: DONE' '## Result' 'Pushed and merged.' 'Commit abc.' '## Vault changes' '- New task: a' '## Notes' 'n' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report --since-last "$r"
+  [ "$status" -eq 0 ]
+  [ "$output" = "RESULT: DONE
+changed since the last read (- old line, + new line):
+-Pushed.
++Pushed and merged.
+full report: $r (8 lines)
+say: nothing." ]
+  # The same summary again.
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report --since-last "$r"
+  [ "$status" -eq 0 ]
+  [ "${lines[1]}" = 'no change since the last read.' ]
+  # A read with no flag gives the full summary.
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$r"
+  [[ "$output" == *$'## Result\nPushed and merged.\nCommit abc.'* ]]
+  # Another orchestrator session has none of the old texts.
+  CLAUDE_CODE_SESSION_ID=sess-other run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report --since-last "$r"
+  [[ "$output" == *$'## Result\nPushed and merged.\nCommit abc.'* ]]
+}
+
+@test "report --since-last gives the full summary with a say line, so a done line has its link" {
+  r="$BATS_TEST_TMPDIR/report.md"
+  printf '%s\n' 'RESULT: WAITS FOR USER' '## Result' 'Push?' 'Commit abc.' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report --since-last "$r"
+  [ "${lines[-1]}" = "$WAITS_LINE" ]
+  printf '%s\n' 'RESULT: DONE' '## Result' 'Pushed.' 'Commit abc.' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report --since-last "$r"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'## Result\nPushed.\nCommit abc.'* ]]
+  [[ "$output" != *'changed since the last read'* ]]
+  [[ "${lines[-1]}" == 'say: one line "<card title> — done — '* ]]
+}
+
+@test "a waits for user report of a review or triage worker gives no waits line" {
+  dir="$XDG_STATE_HOME/board-orchestrator-hc"
+  mkdir -p "$dir"
+  for mode in review triage; do
+    r="$BATS_TEST_TMPDIR/$mode.md"
+    printf 'block:x-%s\t%s\tgarden\t%s\tsess\t/tmp\t%s-x\n' "$mode" "$mode" "$r" "$mode" >>"$dir/workers"
+    printf '%s\n' 'RESULT: WAITS FOR USER' '## Result' 'Sign and push?' >"$r"
+    run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$r"
+    [ "$status" -eq 0 ]
+    [ "${lines[-1]}" = 'say: nothing.' ]
+  done
 }
 
 @test "a report summary still gives the say line when it cannot write the marker" {
@@ -623,7 +718,7 @@ run_vault() {
 @test "a report summary with no report file fails" {
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$BATS_TEST_TMPDIR/none.md"
   [ "$status" -eq 2 ]
-  [[ "$stderr" == *"usage: dispatch.sh report PATH"* ]]
+  [[ "$stderr" == *"usage: dispatch.sh report [--since-last] PATH"* ]]
 }
 
 @test "the first run of a recurring card adds a Runs section at the end of the task note" {
@@ -914,4 +1009,12 @@ run_vault() {
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" inbox-clear _inbox/.syncthing.x.md.tmp
   [ "$status" -eq 2 ]
   [ -f "$OBSIDIAN_VAULT_PATH/_inbox/.syncthing.x.md.tmp" ]
+}
+
+@test "dispatch view-check tells an orchestrator with old skill text to read the skill again" {
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" view-check 0b0a2d00
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"view-check is gone"* ]]
+  [[ "$stderr" == *"Read SKILL.md and view.md again"* ]]
+  [ -z "$output" ]
 }

@@ -97,6 +97,16 @@ rex_lost() {
   [ "$(jq -r .waits <<<"$output")" = true ]
 }
 
+@test "workers says no wait for an idle worker that waits for an agent (Rex)" {
+  rsetup
+  rex_worker "$W" garden s1
+  rex_status "$W" idle
+  printf 'RESULT: WAITS FOR AGENT\n## Result\n' >"$STATE/fix-login-1.md"
+  dispatch workers garden
+  [ "$(jq -r .first_line <<<"$output")" = "RESULT: WAITS FOR AGENT" ]
+  [ "$(jq -r .waits <<<"$output")" = false ]
+}
+
 @test "workers skips a stale record (Rex)" {
   rsetup
   record_worker "$W" garden s1

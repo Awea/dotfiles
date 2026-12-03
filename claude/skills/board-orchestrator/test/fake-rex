@@ -2,33 +2,51 @@
 # A fake rex for the bats tests. It logs each call to $FAKE_LOG and keeps its state in
 # $FAKE_DIR/rex/: blocks.jsonl (one JSON line for each block: session_id, window_id,
 # window_label, block_id, and label when the block label is not the window label),
-# process-<block>.json and status-<block>.json (the defaults are
+# sessions.jsonl (one JSON line for each session that session.create made: it lives with no
+# block), process-<block>.json and status-<block>.json (the defaults are
 # the real answers in test/fixtures/rex), title-<block>.json, capture.txt, and view.json
 # (when it exists, the answer of session.view). The hook on-api runs at each api call, the
 # hook on-wait at each wait. FAKE_REX_FAIL=1 makes every call fail. FAKE_REX_SEND_FAIL=1 makes only send fail,
 # FAKE_REX_KEY_FAIL=1 only send-key. FAKE_REX_WINDOW_FAIL=1 makes only window new fail.
-# FAKE_REX_KILL_FAIL=1 makes only kill fail. FAKE_REX_KILL_HUP=1 sends SIGHUP to the caller
+# FAKE_REX_KILL_FAIL=1 makes only kill fail. FAKE_REX_CLOSE_FAIL=1 makes only block close fail. FAKE_REX_KILL_HUP=1 sends SIGHUP to the caller
 # of kill.
-d="$FAKE_DIR/rex"
-mkdir -p "$d"
+# hosts list --json prints $FAKE_DIR/hosts.json.
+# -S HOST: the call goes to a remote host. Its state is in $FAKE_DIR/host-HOST/ (the same files
+# as $FAKE_DIR/rex/). The file $FAKE_DIR/host-HOST.fail makes each call to it fail with exit 1
+# and its text on stderr. cp copies between a local path and $FAKE_DIR/host-HOST/root/<path>.
 fixtures="$(cd "$(dirname "$0")" && pwd)/fixtures/rex"
 
 # The global flags go first. The log keeps -C CLIENT for the do calls only.
-client=""
+client="" host=""
 while :; do
   case "${1:-}" in
     --autostart=* | --autostart) shift ;;
+    --timeout) shift 2 ;;
     -C) client=$2; shift 2 ;;
+    -S) host=$2; shift 2 ;;
     *) break ;;
   esac
 done
 cmd=${1:-}
-if [ "$cmd" = "do" ] && [ -n "$client" ]; then
+if [ "$cmd" = hosts ] && [ "${2:-}" = list ] && [ -z "$host" ]; then
+  printf 'rex %s\n' "$*" >>"$FAKE_LOG"
+  cat "$FAKE_DIR/hosts.json" 2>/dev/null || printf '[]\n'
+  exit 0
+fi
+d="$FAKE_DIR/rex"
+[ -z "$host" ] || d="$FAKE_DIR/host-$host"
+mkdir -p "$d"
+if [ -n "$host" ]; then
+  printf 'rex -S %s %s\n' "$host" "$*" >>"$FAKE_LOG"
+  if [ -f "$FAKE_DIR/host-$host.fail" ]; then cat "$FAKE_DIR/host-$host.fail" >&2; exit 1; fi
+elif [ "$cmd" = "do" ] && [ -n "$client" ]; then
   printf 'rex -C %s %s\n' "$client" "$*" >>"$FAKE_LOG"
 else
   printf 'rex %s\n' "$*" >>"$FAKE_LOG"
 fi
 [ "${FAKE_REX_FAIL:-}" != 1 ] || { printf 'rex: the server does not answer\n' >&2; exit 1; }
+# FAKE_REX_SLEEP=N waits N seconds before the answer: a slow Rex.
+[ -z "${FAKE_REX_SLEEP:-}" ] || sleep "$FAKE_REX_SLEEP"
 shift || true
 
 # next KIND: a counter, 1 for the first call.
@@ -56,12 +74,22 @@ in_session() {
       "$d/blocks.jsonl" >/dev/null
 }
 
-# in_session_any SESSION: exit 0 when the session has a live block.
+# in_session_any SESSION: exit 0 when the session has a live block, or session.create made it.
 in_session_any() {
-  jq -e -s --arg s "$1" 'any(.[]; .session_id == $s)' "$d/blocks.jsonl" >/dev/null
+  touch "$d/sessions.jsonl"
+  jq -e -s --arg s "$1" 'any(.[]; .session_id == $s)' "$d/blocks.jsonl" "$d/sessions.jsonl" >/dev/null
 }
 
 not_found() { printf 'rex: not found\n' >&2; exit 1; }
+
+# close_block SESSION BLOCK: remove the block. Renux removes a session whose last tab
+# closes: the log tells it with a line "fake: session emptied SESSION".
+close_block() {
+  grep -v -F "\"block_id\":\"$2\"" "$d/blocks.jsonl" >"$d/blocks.tmp" || true
+  mv "$d/blocks.tmp" "$d/blocks.jsonl"
+  jq -e -s --arg s "$1" 'any(.[]; .session_id == $s)' "$d/blocks.jsonl" >/dev/null ||
+    printf 'fake: session emptied %s\n' "$1" >>"$FAKE_LOG"
+}
 
 # parse ARGS...: sets session, label, cwd, json, window and the array rest (after --).
 parse() {
@@ -126,9 +154,18 @@ case "$cmd" in
     touch "$d/blocks.jsonl"
     case "$method" in
       session.list)
-        touch "$d/labels.jsonl"
+        touch "$d/labels.jsonl" "$d/sessions.jsonl"
         jq -s --slurpfile l "$d/labels.jsonl" '{sessions: (map(.session_id) | unique | map(. as $i
-          | {session_id: $i, label: ((($l | map(select(.session_id == $i)))[0].label) // $i)}))}' "$d/blocks.jsonl"
+          | {session_id: $i, label: ((($l | map(select(.session_id == $i)))[0].label) // $i)}))}' \
+          "$d/blocks.jsonl" "$d/sessions.jsonl"
+        ;;
+      session.create)
+        # A session with no window: the fake reads no initial_windows.
+        s="session:fake-$(next session)"
+        label=$(jq -r '.label // empty' <<<"$args")
+        jq -cn --arg s "$s" '{session_id:$s}' >>"$d/sessions.jsonl"
+        [ -z "$label" ] || jq -cn --arg s "$s" --arg l "$label" '{session_id:$s, label:$l}' >>"$d/labels.jsonl"
+        jq -cn --arg s "$s" '{session_id:$s}'
         ;;
       session.list_blocks)
         jq -s --arg s "$s" '{blocks: [.[] | select(.session_id == $s)
@@ -157,8 +194,7 @@ case "$cmd" in
         ;;
       block.close)
         in_session "$s" "$b" || not_found
-        grep -v -F "\"block_id\":\"$b\"" "$d/blocks.jsonl" >"$d/blocks.tmp" || true
-        mv "$d/blocks.tmp" "$d/blocks.jsonl"
+        close_block "$s" "$b"
         printf '{}\n'
         ;;
       *) printf '{}\n' ;;
@@ -167,11 +203,11 @@ case "$cmd" in
   block)
     [ "${1:-}" = close ] || exit 0
     shift
+    [ "${FAKE_REX_CLOSE_FAIL:-}" != 1 ] || { printf 'rex: close failed\n' >&2; exit 1; }
     parse "$@"
     b=${label:-}
     in_session "$session" "$b" || not_found
-    grep -v -F "\"block_id\":\"$b\"" "$d/blocks.jsonl" >"$d/blocks.tmp" || true
-    mv "$d/blocks.tmp" "$d/blocks.jsonl"
+    close_block "$session" "$b"
     ;;
   send)
     [ "${FAKE_REX_SEND_FAIL:-}" != 1 ] || { printf 'rex: send failed\n' >&2; exit 1; }
@@ -188,9 +224,11 @@ case "$cmd" in
   kill)
     [ "${FAKE_REX_KILL_FAIL:-}" != 1 ] || { printf 'rex: kill failed\n' >&2; exit 1; }
     touch "$d/blocks.jsonl"
-    jq -e -s --arg s "$1" 'any(.[]; .session_id == $s)' "$d/blocks.jsonl" >/dev/null || not_found
+    in_session_any "$1" || not_found
     jq -c --arg s "$1" 'select(.session_id != $s)' "$d/blocks.jsonl" >"$d/blocks.tmp"
     mv "$d/blocks.tmp" "$d/blocks.jsonl"
+    jq -c --arg s "$1" 'select(.session_id != $s)' "$d/sessions.jsonl" >"$d/sessions.tmp"
+    mv "$d/sessions.tmp" "$d/sessions.jsonl"
     # The kill of the session of the caller closes its pane: the caller gets SIGHUP.
     [ "${FAKE_REX_KILL_HUP:-}" != 1 ] || kill -HUP "$PPID"
     ;;
@@ -198,6 +236,16 @@ case "$cmd" in
     printf 'running\npid: 4242\nstarted: %s\n' "${FAKE_REX_STARTED:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
     ;;
   do) : ;;
+  cp)
+    # cp [-r] SRC DST: a path that starts with a colon is on the host. Like Rex: a
+    # destination that is an existing folder gets the source inside it (merged), else the
+    # source takes the destination name.
+    [ "${1:-}" != -r ] || shift
+    src=$1 dst=$2
+    case "$src" in :*) src="$d/root${src#:}" ;; esac
+    case "$dst" in :*) dst="$d/root${dst#:}"; dst=${dst%/}; mkdir -p "$(dirname "$dst")" ;; esac
+    cp -r "$src" "$dst"
+    ;;
   whoami)
     # Rex finds the session of the caller from REX_BLOCK.
     jq -c --arg b "${REX_BLOCK:-}" 'select(.block_id == $b) | {session_id}' "$d/blocks.jsonl" 2>/dev/null | head -n 1

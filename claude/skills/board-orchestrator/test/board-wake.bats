@@ -30,6 +30,10 @@ wake() { run bash "$SKILL_DIR/board-wake.sh"; }
 }
 
 @test "runs once for a server start, and again for a new start" {
+  # One fixed start for the two first wakes: with no FAKE_REX_STARTED, the fake rex gives
+  # the current second, and a new second between the two wakes looks like a new start.
+  export FAKE_REX_STARTED
+  FAKE_REX_STARTED=$(jq -rn 'now - 60 | todate')
   wake
   : >"$FAKE_LOG"
   wake

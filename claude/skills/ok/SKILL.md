@@ -28,7 +28,9 @@ remaining work: do not rebase, push or merge.
    has a follow-up task for that PR under `## Vault changes`.
 5. Read the first line of the report. When the report starts with
    `RESULT: WAITS FOR USER`, the user must act. It is left, also when step 3 and step 4
-   find nothing. In step 8, its line tells what the user must do, from the report.
+   find nothing. In step 8, its line tells what the user must do, from the report. When
+   the report starts with `RESULT: WAITS FOR AGENT`, the CI or another worker has not
+   answered yet. It is left too.
 6. Check this conversation. These are left:
    - a question to the user that has no answer
    - a background command, a job or a reviewer agent that still runs

@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# dispatch.sh inbox-read: a read worker for a phone note of the perso board, and the
-# Signal reply of its report (tell).
+# dispatch.sh inbox-read: a read worker for a phone note of the board of the note (the
+# front matter board:, else perso), and the Signal reply of its report (tell).
 
 bats_require_minimum_version 1.5.0
 load helper
@@ -23,12 +23,14 @@ ir() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" inbox-read "$@"; }
 # mark NAME SLUG [HASH [REPORT]]: the mark of the note NAME. REPORT is r.md by default.
 mark() { printf '%s\n%s\n%s\n' "$2" "${3:-}" "${4-$BATS_TEST_TMPDIR/r.md}" >"$STATE/inbox-read/$1"; }
 
-# inbox_worker BLOCK SLUG STATE: a live inbox worker with a mark and a workers line.
+# inbox_worker BLOCK SLUG STATE [BOARD]: a live inbox worker of BOARD (perso by default)
+# with a mark and a workers line.
 inbox_worker() {
   fake_block session:fake-1 "$1" "window:w-${1: -4}" "$2" claude
   rex_status "$1" "$3"
-  printf '%s\tread\tperso\t%s\tsess\t%s\t%s\n' "$1" "$STATE/$2-1.md" "$V" "$2" >>"$STATE/workers"
+  printf '%s\tread\t%s\t%s\tsess\t%s\t%s\n' "$1" "${4:-perso}" "$STATE/$2-1.md" "$V" "$2" >>"$STATE/workers"
   mark "note-$2" "$2"
+  [ -z "${4:-}" ] || printf '%s\n' "$4" >>"$STATE/inbox-read/note-$2"
 }
 
 W=block:00000000-0000-0000-0000-0000000000aa
@@ -40,6 +42,7 @@ tell_report() {
   shift 2
   grep -q "^$W" "$STATE/workers" 2>/dev/null ||
     printf '%s\tread\t%s\t%s\tsess\t%s\t%s\n' "$W" "${WB:-perso}" "${WR:-$BATS_TEST_TMPDIR/r.md}" "$V" "${WS:-answer-x}" >>"$STATE/workers"
+  fake_caller "$W"
   run --separate-stderr env REX_BLOCK="$W" REX_SESSION=session:fake-1 BOARD="${WB:-perso}" BOARD_ROLE=worker "$@" \
     bash "$SKILL_DIR/dispatch.sh" tell "report $s $p"
 }
@@ -53,7 +56,7 @@ tell_report() {
   rex_orchestrator "$RO" garden
   ir --check _inbox/2026-11-27-100000.md
   [ "$status" -eq 2 ]
-  [ "$stderr" = "dispatch: inbox-read runs only for the perso board." ]
+  [ "$stderr" = "dispatch: the note _inbox/2026-11-27-100000.md is for the board perso." ]
 }
 
 @test "inbox-read --check from perso with a good note exits 0" {
@@ -77,7 +80,7 @@ tell_report() {
   ir _inbox/2026-11-27-100000.md 'Answer: x'
   [ "$status" -eq 0 ]
   [ "$(sed -n 1p "$STATE/inbox-read/2026-11-27-100000")" = answer-x ]
-  [ "$(wc -l <"$STATE/inbox-read/2026-11-27-100000")" -eq 3 ]
+  [ "$(wc -l <"$STATE/inbox-read/2026-11-27-100000")" -eq 4 ]
   [[ "$(sed -n 1p <<<"$output")" == block:* ]]
   [ "$(sed -n 3p "$STATE/inbox-read/2026-11-27-100000")" = "$(sed -n 2p <<<"$output")" ]
   [ "$(sed -n 3p "$STATE/inbox-read/2026-11-27-100000")" = "$(cut -f4 "$STATE/workers")" ]
@@ -144,6 +147,14 @@ tell_report() {
   [ "$output" = _inbox/2026-11-27-110000.md ]
 }
 
+@test "inbox-read --next with no gate exits 1" {
+  printf 'b\n' >"$V/_inbox/2026-11-27-110000.md"
+  ir --next
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [ -z "$stderr" ]
+}
+
 @test "inbox-read --next with no note exits 1" {
   printf '%s\n' "$(($(date +%s) + 100))" >"$STATE/inbox-read/since"
   ir --next
@@ -191,6 +202,18 @@ tell_report() {
   [ "$(cat "$V/_inbox/replies/2026-11-27-100000.md")" = "Take the big tent." ]
 }
 
+@test "a tell with a changed Signal section and the same Result writes the reply file again" {
+  mark 2026-11-27-100000 answer-x
+  printf 'RESULT: DONE\n## Result\nAnswered.\n## Signal\nTake the light tent.\n' >"$BATS_TEST_TMPDIR/r.md"
+  tell_report answer-x "$BATS_TEST_TMPDIR/r.md"
+  printf 'RESULT: DONE\n## Result\nAnswered.\n## Signal\nTake the big tent.\n' >"$BATS_TEST_TMPDIR/r.md"
+  tell_report answer-x "$BATS_TEST_TMPDIR/r.md"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$V/_inbox/replies/2026-11-27-100000.md")" = "Take the big tent." ]
+  # The orchestrator does not read the Signal section: no second notice.
+  [ "$(wc -l <"$XDG_STATE_HOME/board-orchestrator-hc/rex/outbox-perso.jsonl")" -eq 1 ]
+}
+
 @test "a long Signal section gives a reply of 2000 characters of valid UTF-8" {
   mark 2026-11-27-100000 answer-x
   { printf '## Signal\n'; for _ in $(seq 2100); do printf 'é'; done; printf '\n'; } >"$BATS_TEST_TMPDIR/r.md"
@@ -208,17 +231,10 @@ tell_report() {
   [ ! -e "$V/_inbox/replies/2026-11-27-100000.md" ]
 }
 
-@test "board.sh open of perso writes the gate" {
+@test "board.sh open of perso leaves the gate to the switchboard service" {
   printf -- '---\nkanban-plugin: board\n---\n' >"$V/Boards/perso.md"
   unset REX_BLOCK
   run bash "$SKILL_DIR/board.sh" open perso
-  [[ "$(cat "$STATE/inbox-read/since")" =~ ^[0-9]+$ ]]
-}
-
-@test "board.sh open of garden writes no gate" {
-  printf -- '---\nkanban-plugin: board\n---\n' >"$V/Boards/garden.md"
-  unset REX_BLOCK
-  run bash "$SKILL_DIR/board.sh" open garden
   [ ! -e "$STATE/inbox-read/since" ]
 }
 
@@ -344,4 +360,163 @@ tell_report() {
     [ "$status" -eq 2 ]
     [[ "$stderr" == "usage: dispatch.sh inbox-read"* ]]
   done
+}
+
+# board_note NAME [BOARD]: a note with the front matter board: BOARD (shop by default),
+# and the board file Boards/shop.md.
+board_note() {
+  printf -- '---\nboard: %s\n---\ncheck the candidates\n' "${2:-shop}" >"$V/_inbox/$1.md"
+  printf -- '---\nkanban-plugin: board\n---\n' >"$V/Boards/shop.md"
+}
+
+@test "inbox-read --check from shop with a shop note exits 0" {
+  board_note 2026-12-01-100000
+  rex_orchestrator "$RO" shop
+  ir --check _inbox/2026-12-01-100000.md
+  [ "$status" -eq 0 ]
+}
+
+@test "inbox-read --check from shop with a note of no board exits 2" {
+  rex_orchestrator "$RO" shop
+  ir --check _inbox/2026-11-27-100000.md
+  [ "$status" -eq 2 ]
+  [ "$stderr" = "dispatch: the note _inbox/2026-11-27-100000.md is for the board perso." ]
+}
+
+@test "inbox-read --check from perso with a shop note exits 2" {
+  board_note 2026-12-01-100000
+  ir --check _inbox/2026-12-01-100000.md
+  [ "$status" -eq 2 ]
+  [ "$stderr" = "dispatch: the note _inbox/2026-12-01-100000.md is for the board shop." ]
+}
+
+@test "a note of a board with no board file is for perso" {
+  board_note 2026-12-01-100000 garden
+  rex_orchestrator "$RO" garden
+  ir --check _inbox/2026-12-01-100000.md
+  [ "$status" -eq 2 ]
+  [ "$stderr" = "dispatch: the note _inbox/2026-12-01-100000.md is for the board perso." ]
+}
+
+@test "a board line out of the front matter does not count" {
+  printf -- 'board: shop\n' >"$V/_inbox/2026-12-01-100000.md"
+  printf -- '---\nkanban-plugin: board\n---\n' >"$V/Boards/shop.md"
+  rex_orchestrator "$RO" shop
+  ir --check _inbox/2026-12-01-100000.md
+  [ "$status" -eq 2 ]
+  [ "$stderr" = "dispatch: the note _inbox/2026-12-01-100000.md is for the board perso." ]
+}
+
+@test "a note with CRLF line ends gives its board" {
+  printf -- '---\r\nboard: shop\r\n---\r\ncheck\r\n' >"$V/_inbox/2026-12-01-100000.md"
+  printf -- '---\nkanban-plugin: board\n---\n' >"$V/Boards/shop.md"
+  rex_orchestrator "$RO" shop
+  ir --check _inbox/2026-12-01-100000.md
+  [ "$status" -eq 0 ]
+}
+
+@test "a front matter with no closing line gives no board" {
+  printf -- '---\nboard: shop\ncheck\n' >"$V/_inbox/2026-12-01-100000.md"
+  printf -- '---\nkanban-plugin: board\n---\n' >"$V/Boards/shop.md"
+  rex_orchestrator "$RO" shop
+  ir --check _inbox/2026-12-01-100000.md
+  [ "$status" -eq 2 ]
+  [ "$stderr" = "dispatch: the note _inbox/2026-12-01-100000.md is for the board perso." ]
+}
+
+@test "a shop worker with the slug of an old mark of 3 lines writes no reply" {
+  mark 2026-11-27-100000 answer-x
+  printf '## Signal\nhi\n' >"$BATS_TEST_TMPDIR/r.md"
+  WB=shop tell_report answer-x "$BATS_TEST_TMPDIR/r.md"
+  [ "$status" -eq 0 ]
+  [ ! -e "$V/_inbox/replies/2026-11-27-100000.md" ]
+}
+
+@test "board-scan.sh inbox gives the board of a note, or null" {
+  board_note 2026-12-01-100000
+  run --separate-stderr bash "$SKILL_DIR/board-scan.sh" inbox
+  [ "$status" -eq 0 ]
+  [ "$(sed -n 1p <<<"$output" | jq -c '[.file, .board]')" = '["_inbox/2026-11-27-100000.md",null]' ]
+  [ "$(sed -n 2p <<<"$output" | jq -c '[.file, .board]')" = '["_inbox/2026-12-01-100000.md","shop"]' ]
+}
+
+@test "inbox-read FILE TITLE from shop writes the board on line 4 and starts a shop read worker" {
+  board_note 2026-12-01-100000
+  rex_orchestrator "$RO" shop
+  ir _inbox/2026-12-01-100000.md 'Answer: x'
+  [ "$status" -eq 0 ]
+  [ "$(sed -n 4p "$STATE/inbox-read/2026-12-01-100000")" = shop ]
+  [ "$(cut -f2,3 "$STATE/workers")" = $'read\tshop' ]
+  [ "$(sed -n 3p "$STATE/inbox-read/2026-12-01-100000")" = "$(cut -f4 "$STATE/workers")" ]
+}
+
+@test "inbox-read FILE TITLE from perso writes perso on line 4" {
+  ir _inbox/2026-11-27-100000.md 'Answer: x'
+  [ "$status" -eq 0 ]
+  [ "$(sed -n 4p "$STATE/inbox-read/2026-11-27-100000")" = perso ]
+}
+
+@test "inbox-read --next from shop gives only a shop note" {
+  printf '1000\n' >"$STATE/inbox-read/since"
+  board_note 2026-12-01-100000
+  rex_orchestrator "$RO" shop
+  ir --next
+  [ "$status" -eq 0 ]
+  [ "$output" = _inbox/2026-12-01-100000.md ]
+}
+
+@test "inbox-read --next from perso skips a shop note" {
+  printf '1000\n' >"$STATE/inbox-read/since"
+  board_note 2026-11-27-090000
+  ir --next
+  [ "$status" -eq 0 ]
+  [ "$output" = _inbox/2026-11-27-100000.md ]
+}
+
+@test "working perso inbox workers do not count for the cap of shop" {
+  inbox_worker block:00000000-0000-0000-0000-00000000000a answer-a working
+  inbox_worker block:00000000-0000-0000-0000-00000000000b answer-b working
+  inbox_worker block:00000000-0000-0000-0000-00000000000c answer-c working
+  board_note 2026-12-01-100000
+  rex_orchestrator "$RO" shop
+  ir --check _inbox/2026-12-01-100000.md
+  [ "$status" -eq 0 ]
+}
+
+@test "3 working shop inbox workers make --check of shop exit 3" {
+  inbox_worker block:00000000-0000-0000-0000-00000000000a answer-a working shop
+  inbox_worker block:00000000-0000-0000-0000-00000000000b answer-b working shop
+  inbox_worker block:00000000-0000-0000-0000-00000000000c answer-c working shop
+  board_note 2026-12-01-100000
+  rex_orchestrator "$RO" shop
+  ir --check _inbox/2026-12-01-100000.md
+  [ "$status" -eq 3 ]
+}
+
+@test "a perso worker with a slug on a mark of shop does not count for the cap of perso" {
+  inbox_worker block:00000000-0000-0000-0000-00000000000a answer-a working
+  inbox_worker block:00000000-0000-0000-0000-00000000000b answer-b working
+  inbox_worker block:00000000-0000-0000-0000-00000000000c answer-c working
+  printf 'shop\n' >>"$STATE/inbox-read/note-answer-c"
+  ir --check _inbox/2026-11-27-100000.md
+  [ "$status" -eq 0 ]
+}
+
+@test "tell report of a shop inbox worker writes the Signal reply" {
+  mark 2026-12-01-100000 answer-x
+  printf 'shop\n' >>"$STATE/inbox-read/2026-12-01-100000"
+  printf '## Signal\nhi\n' >"$BATS_TEST_TMPDIR/r.md"
+  WB=shop tell_report answer-x "$BATS_TEST_TMPDIR/r.md"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$V/_inbox/replies/2026-12-01-100000.md")" = hi ]
+  [ "$(sed -n 4p "$STATE/inbox-read/2026-12-01-100000")" = shop ]
+}
+
+@test "a perso worker with the slug of a shop mark writes no reply" {
+  mark 2026-12-01-100000 answer-x
+  printf 'shop\n' >>"$STATE/inbox-read/2026-12-01-100000"
+  printf '## Signal\nhi\n' >"$BATS_TEST_TMPDIR/r.md"
+  tell_report answer-x "$BATS_TEST_TMPDIR/r.md"
+  [ "$status" -eq 0 ]
+  [ ! -e "$V/_inbox/replies/2026-12-01-100000.md" ]
 }

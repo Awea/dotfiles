@@ -23,7 +23,8 @@ base_setup() {
   export FAKE_LOG="$BATS_TEST_TMPDIR/calls.log"
   mkdir -p "$HOME" "$FAKE_DIR"
   : >"$FAKE_LOG"
-  unset OBSIDIAN_VAULT_PATH REX_BLOCK REX_SESSION REX_CLIENT BOARD_TERM BOARD BOARD_ROLE BOARD_NAME BOARD_ORCHESTRATOR
+  unset OBSIDIAN_VAULT_PATH REX_BLOCK REX_SESSION REX_CLIENT BOARD_TERM BOARD BOARD_ROLE BOARD_NAME BOARD_ORCHESTRATOR \
+    BOARD_TRUSTED_HOSTS BOARD_VM BOARD_VM_TRUSTED BOARD_SLUG
 }
 
 setup() { base_setup; }
@@ -87,6 +88,26 @@ fake_block() {
   cp "$fix/process-${5:-claude}.json" "$FAKE_DIR/rex/process-$2.json"
 }
 
+# fake_caller BLOCK: Rex shows the test shell ($BASHPID), an ancestor of each run, as the
+# process of BLOCK.
+fake_caller() {
+  # Rex answers only for a block it knows: add the block when no test made it.
+  grep -qF "\"block_id\":\"$1\"" "$FAKE_DIR/rex/blocks.jsonl" 2>/dev/null ||
+    jq -cn --arg b "$1" '{session_id:"session:fake-1", window_id:"window:caller", window_label:"caller", block_id:$b}' \
+      >>"$FAKE_DIR/rex/blocks.jsonl"
+  local src="$FAKE_DIR/rex/process-$1.json"
+  [ -f "$src" ] || src="$SKILL_DIR/test/fixtures/rex/process-claude.json"
+  jq -c --argjson p "$BASHPID" '.child.pid = $p' "$src" >"$FAKE_DIR/rex/process-$1.json.new"
+  mv "$FAKE_DIR/rex/process-$1.json.new" "$FAKE_DIR/rex/process-$1.json"
+}
+
+# one_tag TEXT: exit 0 when TEXT is one rex tag (the one-tag regex of the board service)
+# with no control char other than newline and tab (the mailbox refuses it).
+one_tag() {
+  jq -en --arg t "$1" '$t | test("\\A<rex( from=\"[^\"<>]*\")?>[^<>]*</rex>\\z")
+    and (test("[\u0001-\u0008\u000b-\u001f\u007f-\u009f]") | not)' >/dev/null
+}
+
 # rex_status BLOCK working|blocked|idle [MSG]: the program status of a block.
 rex_status() {
   jq -cn --arg s "$2" --arg m "${3:-}" \
@@ -107,6 +128,7 @@ rex_orchestrator() {
   rex_record_file "$1" "$(jq -cn --arg b "$2" \
     '{board:$b, role:"orchestrator", rex_session:"session:fake-1", window:"window:fake-1"}')"
   export REX_BLOCK=$1 REX_SESSION=session:fake-1
+  fake_caller "$1"
 }
 
 # rex_worker BLOCK BOARD SESSION: a live worker block, with its record and workers line.

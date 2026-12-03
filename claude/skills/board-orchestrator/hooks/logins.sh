@@ -17,7 +17,7 @@ fi
 [ "$code" -eq 1 ] || exit 0
 text="The start check of the board logins found these failures:
 $lines
-In your first reply, tell the user each failure and its fix, one line each. Then do the work that does not need these logins. When the work needs one, ask the user to fix it and end your turn."
+The user sees them in the pane: do not tell them again. Tell a failure only when your work needs that login: then give its fix in one line, ask the user to fix it, and end your turn. Do the work that does not need these logins."
 if [ "$mode" = auto ]; then
   text="The start check of the board logins found these failures:
 $lines

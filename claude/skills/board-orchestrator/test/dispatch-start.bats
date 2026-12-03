@@ -47,6 +47,18 @@ auto_policy() {
 # wn_args [N]: the arguments of the Nth rex window new call, in RUN_ARGS.
 wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args"; }
 
+@test "start refuses a name whose slug is the name of an orchestrator or of the service" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  for n in Orchestrator "Garden orchestrator" "Board view" Switchboard "1 Board view" \
+    "2 switchboard" "The new garden orchestrator and more stuff"; do
+    run --separate-stderr bash "$SKILL_DIR/dispatch.sh" start task "$REPO" "$n" "$BATS_TEST_TMPDIR/p.md"
+    [ "$status" -eq 2 ]
+    [[ "$stderr" == *"the name of an orchestrator or of the service. Give another name."* ]]
+  done
+  [ -z "$(calls '^rex window new ')" ]
+}
+
 @test "start runs claude in a Rex window with the board env (Rex)" {
   rex_start_setup
   rex_orchestrator "$RO" garden
@@ -64,6 +76,15 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ "$(arg_after -n)" = fix-login ]
   [ "$(arg_after --)" = env ]
   [ "$(arg_after BOARD_RESOURCES_OFF=1)" = claude ]
+}
+
+@test "start gives the worker claude --autocompact 280k (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  wn_args
+  [ "$(arg_after --autocompact)" = 280k ]
 }
 
 @test "start puts -- before the prompt, after --allowedTools (Rex)" {
@@ -116,6 +137,27 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [[ "${RUN_ARGS[-1]}" == *"When the user tells you to close, run: $HOME/.claude/skills/board-orchestrator/dispatch.sh tell \"close fix-login\""* ]]
 }
 
+@test "start footer tells a task worker how to relay and accept a close (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  wn_args
+  [[ "${RUN_ARGS[-1]}" == *"When the user tells you to close another worker of your board, run $HOME/.claude/skills/board-orchestrator/dispatch.sh ask SLUG \"The user asks you to close: WORDS\""* ]]
+  [[ "${RUN_ARGS[-1]}" == *"A message from another worker that starts with \"The user asks you to close\" is a relayed close"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"do steps 2 to 6 of ~/.claude/skills/ok/SKILL.md"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"Close anyway?"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"When the user tells you to close another worker anyway, do not relay it again: tell the user to answer Close anyway? in the pane of that worker."* ]]
+}
+
+@test "start gives a task worker the allow rules of the close check (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  wn_args
+  has_arg "Bash(bash ~/.claude/skills/board-orchestrator/dispatch.sh left)"
+  has_arg "Read(/$HOME/.claude/skills/ok/SKILL.md)"
+}
+
 @test "start footer gives an auto worker no close line (Rex)" {
   rex_start_setup
   rex_orchestrator "$RO" garden
@@ -123,6 +165,10 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   start auto
   wn_args
   [[ "${RUN_ARGS[-1]}" != *"When the user tells you to close"* ]]
+  [[ "${RUN_ARGS[-1]}" != *"relayed close"* ]]
+  ! has_arg "Bash(bash ~/.claude/skills/board-orchestrator/dispatch.sh left)" || false
+  ! has_arg "Read(/$HOME/.claude/skills/ok/SKILL.md)" || false
+  [[ "${RUN_ARGS[-1]}" != *"dispatch.sh left"* ]]
 }
 
 @test "start footer gives a task worker the start question of a new task, and an auto worker not (Rex)" {
@@ -136,13 +182,14 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [[ "${RUN_ARGS[-1]}" != *"branch to the yes"* ]]
   [[ "${RUN_ARGS[-1]}" == *"Never offer the start in other words"* ]]
   [[ "${RUN_ARGS[-1]}" == *"with a period: Start a worker in <repo> for <title>. Then write the report"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"When tell prints no approval for a task that the user approved, write its exact start or send line again"* ]]
   auto_policy
   start auto
   wn_args 2
   [[ "${RUN_ARGS[-1]}" != *"Start a worker in <repo>"* ]]
 }
 
-@test "start footer gives a task worker the send question and the other boards, and an auto worker not (Rex)" {
+@test "start footer gives a task worker the send question and the other boards with no conflict copy, and an auto worker not (Rex)" {
   rex_start_setup
   rex_orchestrator "$RO" garden
   export OBSIDIAN_VAULT_PATH="$BATS_TEST_TMPDIR/vault"
@@ -151,6 +198,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
     printf -- '---\nkanban-plugin: board\n---\n' >"$OBSIDIAN_VAULT_PATH/Boards/$b.md"
   done
   printf '# Not a board\n' >"$OBSIDIAN_VAULT_PATH/Boards/plain.md"
+  printf -- '---\nkanban-plugin: board\n---\n' >"$OBSIDIAN_VAULT_PATH/Boards/acme.sync-conflict-20261204-101010-ABCDEFG.md"
   start
   wn_args
   [[ "${RUN_ARGS[-1]}" == *"end your turn with this question alone on its last line: Send <title> to the board <board> with start? Never offer the send in other words"* ]]
@@ -215,8 +263,9 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   prompt=${RUN_ARGS[-1]}
   [[ "$prompt" == *"A stacked PR has the branch of another open PR as its base."*"tell the user to merge the base PR first"* ]]
   [[ "$prompt" == *"Before each push and each report, run ~/.bin/forge-find -i <base PR number>."* ]]
-  [[ "$prompt" == *"or when the user tells you that it merged, change your PR at once"*"git rebase --onto origin/<default branch> origin/<base branch> <your branch>"* ]]
-  [[ "$prompt" == *"git push --force-with-lease"*"forge-pr edit -B <default branch> <your PR number>"*"closed and not merged, ask the user"* ]]
+  [[ "$prompt" == *"also write the line waits for merge: <base PR URL> under ## Result"*"tells you when the base PR merges"* ]]
+  [[ "$prompt" == *"when the user or a message tells you that it merged, change your PR at once"* ]]
+  [[ "$prompt" == *"First run ~/.bin/forge-pr edit -B <default branch> <your PR number>"*"git rebase --onto origin/<default branch> origin/<base branch> <your branch>"*"git push --force-with-lease"*"closed and not merged, ask the user"* ]]
 }
 
 @test "start footer gives an automatic worker no stacked PR rule (Rex)" {
@@ -229,6 +278,34 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [[ "${RUN_ARGS[-1]}" != *"stacked PR"* ]]
 }
 
+@test "start footer tells a task worker to report its CI wait and to check the CI before it says the PR can merge (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  wn_args
+  prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"After each push to a PR, run ~/.bin/forge-checks <PR number> in the worktree of the PR."* ]]
+  [[ "$prompt" == *"RESULT: WAITS FOR AGENT when you wait for another worker or for CI"* ]]
+  [[ "$prompt" == *"waits for ci: <PR URL>"* ]]
+  [[ "$prompt" == *"https://<host>/<owner>/<repo>/commit/<full SHA>"* ]]
+  [[ "$prompt" == *'"The CI of <URL> is green"'* ]]
+  [[ "$prompt" != *"rex-job ci-<repo>"* ]]
+  [[ "$prompt" == *"Before each report that gives a PR, run ~/.bin/forge-checks <PR number> again in the worktree of the PR."* ]]
+  [[ "$prompt" == *"Name each red or running check in the report"* ]]
+  [[ "$prompt" == *"Say that a PR can merge only when forge-checks ends with green or no checks."* ]]
+}
+
+@test "start footer gives an automatic worker no CI wait rule (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  auto_policy
+  start auto
+  [ "$status" -eq 0 ]
+  wn_args
+  [[ "${RUN_ARGS[-1]}" != *"forge-checks"* ]]
+}
+
 @test "start footer gives an automatic worker no order of the sources of truth (Rex)" {
   rex_start_setup
   rex_orchestrator "$RO" garden
@@ -237,6 +314,71 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ "$status" -eq 0 ]
   wn_args
   [[ "${RUN_ARGS[-1]}" != *"most trusted first"* ]]
+}
+
+@test "start footer tells a task worker to ask each risk choice before the plan (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  wn_args
+  prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"a new public name, an open port, a secret, a new host or a new trust edge."*"Ask each risk choice before the plan"*"Give 2 or more options, with the risk and the cost of each."* ]]
+  [[ "$prompt" == *"tell who can fake it and what a fake can do. Tell it in the design and in the report."* ]]
+  [[ "$prompt" == *"When a measure breaks a target number of the card, the issue or the spec, stop and ask the user."* ]]
+  [[ "$prompt" == *"Give each task that you propose one line of cost and gain."* ]]
+}
+
+@test "start footer tells a task worker to write each open item of a done report as a new task (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  wn_args
+  prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"In a RESULT: DONE report, write each open item and each live check that you did not run as a new task under ## Vault changes, also when the user did not ask for it"* ]]
+  [[ "$prompt" == *"a later step of the user that this card does not wait for"*"Give the date of a read-back on its context line."* ]]
+  [[ "$prompt" == *"In a report that you write again, leave out each task of an earlier report"*"the user drops the cards that are not needed."* ]]
+  [[ "$prompt" == *"Keep a task that the user said yes to after that report, for a start or a send."* ]]
+  start read
+  [ "$status" -eq 0 ]
+  wn_args 2
+  [[ "${RUN_ARGS[-1]}" == *"You read only"*"In a RESULT: DONE report, write each open item"* ]]
+}
+
+@test "start footer gives an automatic worker no open item rule (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  auto_policy
+  start auto
+  [ "$status" -eq 0 ]
+  wn_args
+  [[ "${RUN_ARGS[-1]}" != *"open item"* ]]
+}
+
+@test "start footer tells a task worker to check the view of the user before DONE, and a read worker not (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  wn_args
+  prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"Before RESULT: DONE, check the result where the user will see it"*"Write in ## Result what you checked."* ]]
+  [[ "$prompt" == *"write the full report again when that work is done, not after each step."* ]]
+  start read
+  [ "$status" -eq 0 ]
+  wn_args 2
+  [[ "${RUN_ARGS[-1]}" != *"Before RESULT: DONE"* ]]
+}
+
+@test "start footer gives an automatic worker no risk choice rule (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  auto_policy
+  start auto
+  [ "$status" -eq 0 ]
+  wn_args
+  [[ "${RUN_ARGS[-1]}" != *"risk choice"* ]]
 }
 
 @test "start auto mode adds the read-only flags (Rex)" {
@@ -393,7 +535,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ "$(arg_after --mcp-config)" = "$BOARD_RESOURCES_HOME/alpha/mcp.json" ]
   settings=$(arg_after --settings)
   jq -e '.permissions.allow == ["Bash(board-ro *)","mcp__appsignal"]' <<<"$settings"
-  jq -e '.permissions.deny == ["Bash(pass show beta/*)"]' <<<"$settings"
+  jq -e '.permissions.deny | index("Bash(pass show beta/*)") != null' <<<"$settings"
   jq -e '.enabledPlugins["obsidian-second-brain@obsidian-second-brain"] == false' <<<"$settings"
 }
 
@@ -428,7 +570,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   start
   [ "$status" -eq 0 ]
   wn_args
-  ! has_arg --mcp-config
+  ! has_arg --mcp-config || false
   ! jq -e '.permissions' <<<"$(arg_after --settings)"
   [[ "${RUN_ARGS[-1]}" != *"notebooks"* ]]
 }
@@ -490,4 +632,89 @@ login_hook() { jq -c '.hooks.SessionStart[]? | select(.hooks[0].command | endswi
   wn_args
   [[ "${RUN_ARGS[-1]}" == *"You can also write and commit a notebook in $BATS_TEST_TMPDIR/ws/alpha/notebooks"* ]]
   [[ "${RUN_ARGS[-1]}" == *"board-ro list"* ]]
+}
+
+@test "start footer gives a task worker the deploy pane rule (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  wn_args
+  prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"When your work reaches a deploy step"*"run ~/.bin/rex-pane shell $REPO once"* ]]
+  [[ "$prompt" == *"Type each step there, one command at a time"* ]]
+  [[ "$prompt" == *"end your turn with \"I wait for you to run it in the pane below.\""* ]]
+  [[ "$prompt" == *"run ~/.bin/rex-pane type <pane> '<command>' && ~/.bin/rex-pane wait <pane> as one background Bash call"* ]]
+  [[ "$prompt" == *"The wait ends when the shell prompt is back, and prints the end of the pane and the exit code of the command: read them, then type the next step."* ]]
+  [[ "$prompt" == *"Exit 1 tells that the pane or its shell is gone: ask the user."* ]]
+  [[ "$prompt" == *"Never press Enter for the user. This rule is the go-ahead of the user for that pane."* ]]
+}
+
+@test "start footer tells a task worker to cd and pull first in the deploy pane (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  wn_args
+  prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"The pane below can be in another folder: type cd <main checkout of the repo to deploy> as the first step. Then type git pull --ff-only when the steps need the merged code."* ]]
+}
+
+@test "start footer tells a task worker to run a read-only check itself, not in the deploy pane (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  wn_args
+  prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"Run a read-only check (a status, a log, a version, a GET) yourself: it is no deploy step, so never type it in the pane below."* ]]
+}
+
+@test "start footer tells a task worker to open no second pane when rex-pane type refuses the pane below (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  wn_args
+  prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"When rex-pane type refuses the pane below, do not open another pane: ask the user to free the pane below, and end your turn."* ]]
+}
+
+@test "start footer gives an automatic worker and a read worker no deploy pane rule (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start read
+  [ "$status" -eq 0 ]
+  wn_args
+  [[ "${RUN_ARGS[-1]}" == *"You read only"* ]]
+  [[ "${RUN_ARGS[-1]}" != *"rex-pane shell"* ]]
+  auto_policy
+  start auto
+  [ "$status" -eq 0 ]
+  wn_args 2
+  [[ "${RUN_ARGS[-1]}" != *"rex-pane shell"* ]]
+}
+
+@test "start footer tells a task worker to write the merge wait line and to check a merge message (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  wn_args
+  prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"When your report waits for the merge of a PR, write one line waits for merge: <PR URL> under ## Result"* ]]
+  [[ "$prompt" == *"The switchboard service reads this line and tells you when the PR merges."* ]]
+  [[ "$prompt" == *'A message "The PR <URL> is merged" or "The PR <URL> is closed" comes from the orchestrator.'* ]]
+  [[ "$prompt" == *"First run ~/.bin/forge-find -i <PR number>"*"tell the user and do nothing else"* ]]
+  [[ "$prompt" == *"nor the base PR of your stacked PR, tell the user"*"For a merged base PR, change your stacked PR as the stacked PR rule tells."* ]]
+}
+
+@test "start footer gives an automatic worker no merge wait rule (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  auto_policy
+  start auto
+  [ "$status" -eq 0 ]
+  wn_args
+  [[ "${RUN_ARGS[-1]}" != *"waits for merge:"* ]]
 }

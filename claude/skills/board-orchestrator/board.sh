@@ -6,8 +6,8 @@
 #   board.sh open BOARD    show the orchestrator of BOARD, start it when it does not run
 #   board.sh stop BOARD    close the session of the orchestrator of BOARD
 #
-# A board is a file Boards/*.md in the vault with the line "kanban-plugin: board". The
-# orchestrator is a claude in the session "BOARD orchestrator", and a record file of
+# A board is a file Boards/*.md in the vault with the line "kanban-plugin: board", and
+# not a Syncthing conflict copy (sync_conflict). The orchestrator is a claude in the session "BOARD orchestrator", and a record file of
 # term.sh keeps the labels board=BOARD and board.role=orchestrator. Its workers are its children (dispatch.sh start), so they end with it. After a Rex
 # server restart, Rex resumes the orchestrator in the same session (board-wake.sh tells it
 # what the restart cut). An open of a shell starts a new claude session: rule 1 of the
@@ -52,7 +52,7 @@ boards() {
   local vault file
   vault=$(vault_path) || fail "no vault: set OBSIDIAN_VAULT_PATH"
   for file in "$vault"/Boards/*.md; do
-    if [ -f "$file" ] && grep -qx 'kanban-plugin: board' "$file"; then
+    if [ -f "$file" ] && ! sync_conflict "$file" && grep -qx 'kanban-plugin: board' "$file"; then
       basename "$file" .md
     fi
   done
@@ -93,22 +93,13 @@ start_in() {
     return 0
   fi
   term_label "$addr" "board.typed=$pid $now" || fail "rex did not label $addr"
+  # The new claude reads the skill and CLAUDE.md: a later change gives it a notice.
+  skill_seen "$board" || true
   term_send "$addr" "$(claude_command "$board" "$addr")" || fail "rex did not start claude in $addr"
 }
 
 open_board() {
-  local board=$1 addr json vault gate tmp
-  # The gate of the inbox read workers: the switchboard service asks for a worker only
-  # for a note that is newer than this time. Write it once, by a temp file and a rename.
-  # A computer that does not read the inbox has no gate: its switchboard asks for nothing.
-  gate="$(state_dir)/inbox-read/since"
-  if ! inbox_host; then
-    rm -f -- "$gate"
-  elif [ "$(board_slug "$board")" = perso ] && [ ! -e "$gate" ]; then
-    tmp="$(dirname "$gate")/.since.tmp"
-    mkdir -p "$(dirname "$gate")" && date +%s >"$tmp" && mv -f -- "$tmp" "$gate" ||
-      printf 'board: could not write %s.\n' "$gate" >&2
-  fi
+  local board=$1 addr json vault
   addr=$(orchestrator_of "$board") || addr=""
   if [ -n "$addr" ]; then
     json=$(term_get "$addr") || json="{}"
@@ -128,6 +119,8 @@ open_board() {
   [ -n "$addr" ] || fail "$(space_text none)"
   term_label "$addr" "board=$board" board.role=orchestrator || fail "rex did not label $addr"
   printf '%s\t%s\n' "$addr" "$board" >"$(record_file "$board")"
+  # The new claude reads the skill and CLAUDE.md: a later change gives it a notice.
+  skill_seen "$board" || true
   term_send "$addr" "$(claude_command "$board" "$addr")" || fail "rex did not start claude in $addr"
 }
 

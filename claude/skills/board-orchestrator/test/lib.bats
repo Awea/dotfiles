@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
 load helper
+bats_require_minimum_version 1.5.0
 
 source_lib() { source "$SKILL_DIR/lib.sh"; }
 
@@ -133,7 +134,7 @@ rex_lib_block() {
   mkdir -p "$v/Projects"
   printf -- '---\nboard: [[Boards/perso]]\n---\n' >"$v/Projects/dotfiles.md"
   printf -- '---\nboard: acme\n---\n' >"$v/Projects/web app.md"
-  printf -- '---\ntype: project\n---\nboard: trade\n' >"$v/Projects/free.md"
+  printf -- '---\ntype: project\n---\nboard: orchard\n' >"$v/Projects/free.md"
   run project_homes "$v"
   [ "$status" -eq 0 ]
   [ "$(sort <<<"$output")" = $'Projects/dotfiles\tperso\nProjects/web app\tacme' ]
@@ -144,4 +145,132 @@ rex_lib_block() {
   run project_homes "$BATS_TEST_TMPDIR/none"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
+}
+
+# vm_setup [FRONTMATTER...]: a vault with the board "perso", a repo in ~/.workspace with a
+# GitHub origin, two VM hosts in the hosts list.
+vm_setup() {
+  rex_setup
+  export OBSIDIAN_VAULT_PATH="$BATS_TEST_TMPDIR/vault" HOME="$BATS_TEST_TMPDIR/home"
+  mkdir -p "$OBSIDIAN_VAULT_PATH/Boards" "$HOME/.workspace/dotfiles" "$HOME/.workspace/api"
+  { printf -- '---\nkanban-plugin: board\n'; printf '%s\n' "$@"; printf -- '---\n\n## 🔨 In Progress\n\n'
+    printf -- '- [ ] Fix (54c4ce02@sandbox-demo-01), now\n\n## ✅ Done\n\n- [x] Old 99999999@sandbox-done\n'
+  } >"$OBSIDIAN_VAULT_PATH/Boards/perso.md"
+  for r in dotfiles api; do
+    git -C "$HOME/.workspace/$r" init -q
+    git -C "$HOME/.workspace/$r" remote add origin "git@github.com:me/$r.git"
+  done
+  printf '[{"label":"sandbox-vmdev"},{"label":"sandbox-test1"},{"label":"other"},{"label":"sandbox-demo-01"},{"label":"sandbox-demo-02"}]\n' >"$FAKE_DIR/hosts.json"
+  record_worker block:aaaaaaaa-0000-0000-0000-0000054c4ce02 perso s1
+  record_worker block:aaaaaaaa-0000-0000-0000-000099999999 perso s2
+  record_worker block:aaaaaaaa-0000-0000-0000-000012345678 perso s3
+  source "$SKILL_DIR/lib.sh"
+}
+
+@test "card_host finds the token of a card, also in Done, not a longer word" {
+  vm_setup
+  run card_host block:aaaaaaaa-0000-0000-0000-0000054c4ce02
+  [ "$output" = sandbox-demo-01 ]
+  run card_host block:aaaaaaaa-0000-0000-0000-000099999999
+  [ "$output" = sandbox-done ]
+  run rex_host block:aaaaaaaa-0000-0000-0000-000099999999
+  [ "$output" = sandbox-done ]
+  sed -i 's/(54c4ce02@/(x54c4ce02@/' "$OBSIDIAN_VAULT_PATH/Boards/perso.md"
+  run card_host block:aaaaaaaa-0000-0000-0000-0000054c4ce02
+  [ -z "$output" ]
+}
+
+@test "card_host refuses the token of another address" {
+  vm_setup
+  run card_host block:aaaaaaaa-0000-0000-0000-000012345678
+  [ -z "$output" ]
+}
+
+@test "rex_host: a card token wins, a vault card with no token uses the record, no vault uses the record" {
+  vm_setup
+  rex_record_file block:aaaaaaaa-0000-0000-0000-0000054c4ce02 '{"host":"rec-host"}'
+  rex_record_file block:aaaaaaaa-0000-0000-0000-000012345678 '{"host":"rec-host"}'
+  run rex_host block:aaaaaaaa-0000-0000-0000-0000054c4ce02
+  [ "$output" = sandbox-demo-01 ]
+  run rex_host block:aaaaaaaa-0000-0000-0000-000012345678
+  [ "$output" = rec-host ]
+  rm -f "$XDG_STATE_HOME"/board-orchestrator-hc/rex/block:aaaaaaaa-0000-0000-0000-000012345678.json
+  run rex_host block:aaaaaaaa-0000-0000-0000-000012345678
+  [ -z "$output" ]
+  rex_record_file block:aaaaaaaa-0000-0000-0000-000012345678 '{"host":"rec-host"}'
+  unset OBSIDIAN_VAULT_PATH
+  export HOME="$BATS_TEST_TMPDIR/nohome"
+  vault_path() { return 1; }
+  run rex_host block:aaaaaaaa-0000-0000-0000-000012345678
+  [ "$output" = rec-host ]
+}
+
+@test "board_list reads a flow list" {
+  vm_setup 'vm-laptop-repos: [dotfiles, board]'
+  run board_list perso vm-laptop-repos
+  [ "$output" = $'dotfiles\nboard' ]
+}
+
+@test "vm_pick answers with the asked host when it answers, and asks no other host" {
+  vm_setup 'vm-workers: true'
+  run vm_pick perso "$HOME/.workspace/api" task "" sandbox-demo-02
+  [ "$status" -eq 0 ]
+  [ "$output" = sandbox-demo-02 ]
+  grep -q -- '-S sandbox-demo-02.*session.list' "$FAKE_LOG"
+  ! grep -q -- '-S sandbox-demo-01' "$FAKE_LOG"
+}
+
+@test "vm_pick tells why a host that is not a worker VM, or that Rex does not know, stays on the laptop" {
+  vm_setup 'vm-workers: true'
+  for h in sandbox-vmdev sandbox-test1 other; do
+    run --separate-stderr vm_pick perso "$HOME/.workspace/api" task "" "$h"
+    [ -z "$output" ]
+    [ "$stderr" = "dispatch: $h is not a sandbox VM for workers: the worker starts on the laptop." ]
+  done
+  run --separate-stderr vm_pick perso "$HOME/.workspace/api" task "" sandbox-nope
+  [ -z "$output" ]
+  [ "$stderr" = "dispatch: Rex has no host sandbox-nope: the worker starts on the laptop." ]
+  ! grep -q -- 'session.list' "$FAKE_LOG"
+}
+
+@test "vm_pick tells why a laptop repo, a non-GitHub origin, --from and no key stay on the laptop" {
+  vm_setup 'vm-workers: true' 'vm-laptop-repos: [dotfiles]'
+  run --separate-stderr vm_pick perso "$HOME/.workspace/dotfiles" task "" sandbox-demo-01
+  [ -z "$output" ]
+  [ "$stderr" = "dispatch: the board perso keeps dotfiles on the laptop (vm-laptop-repos): the worker starts on the laptop." ]
+  git -C "$HOME/.workspace/api" remote set-url origin git@gitlab.com:me/api.git
+  run --separate-stderr vm_pick perso "$HOME/.workspace/api" task "" sandbox-demo-01
+  [ -z "$output" ]
+  [ "$stderr" = "dispatch: the origin of $HOME/.workspace/api is not on github.com: the worker starts on the laptop." ]
+  git -C "$HOME/.workspace/api" remote set-url origin git@github.com:me/api.git
+  run --separate-stderr vm_pick perso "$HOME/.workspace/api" task block:x sandbox-demo-01
+  [ -z "$output" ]
+  [ "$stderr" = "dispatch: a start with --from runs on the laptop." ]
+  run --separate-stderr vm_pick perso "$HOME/.workspace/api" shell ""
+  [ -z "$output" ]
+  sed -i "/^vm-workers/d" "$OBSIDIAN_VAULT_PATH/Boards/perso.md"
+  run --separate-stderr vm_pick perso "$HOME/.workspace/api" task "" sandbox-demo-01
+  [ -z "$output" ]
+  [ "$stderr" = "dispatch: the board perso has no vm-workers: true: the worker starts on the laptop." ]
+}
+
+@test "vm_pick tells why a repo outside ~/.workspace or nested in it stays on the laptop" {
+  vm_setup 'vm-workers: true'
+  mkdir -p "$HOME/.workspace/org/deep" "$BATS_TEST_TMPDIR/elsewhere"
+  for d in "$HOME/.workspace/org/deep" "$BATS_TEST_TMPDIR/elsewhere"; do
+    git -C "$d" init -q
+    git -C "$d" remote add origin git@github.com:me/x.git
+    run --separate-stderr vm_pick perso "$d" task "" sandbox-demo-01
+    [ -z "$output" ]
+    [[ "$stderr" == "dispatch: "*" is not a repo at the top of ~/.workspace: the worker starts on the laptop." ]]
+  done
+}
+
+@test "vm_pick tells on stderr when the host does not answer" {
+  vm_setup 'vm-workers: true'
+  printf 'down\n' >"$FAKE_DIR/host-sandbox-demo-01.fail"
+  run --separate-stderr vm_pick perso "$HOME/.workspace/api" task "" sandbox-demo-01
+  [ -z "$output" ]
+  [[ "$stderr" == *"rex host sandbox-demo-01: down"* ]]
+  [[ "$stderr" == *"dispatch: the host sandbox-demo-01 does not answer: the worker starts on the laptop." ]]
 }

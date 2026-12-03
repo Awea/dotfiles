@@ -12,7 +12,7 @@ term_label() { rex_label "$@"; }
 term_send() { rex_send "$@"; }
 # term_tell NAME TEXT, term_post NAME TEXT and term_waiting NAME: the outbox of the board
 # of the name NAME (BOARD:orchestrator or BOARD:SLUG). See outbox_add.
-term_tell() { outbox_add "$1" "$(_rex_tag "$2")"; }
+term_tell() { local t; t=$(_rex_tag "$2") || return 1; outbox_add "$1" "$t"; }
 term_post() { outbox_add "$1" "$2"; }
 term_waiting() { outbox_waiting "$1"; }
 # term_prompt_state ADDR: empty, typed or none. See rex_prompt_state.
@@ -38,7 +38,63 @@ term_tell_rule() { rex_tell_rule; }
 # characters. A record in $(state_dir)/rex/<block ID>.json keeps the labels of the block:
 # {board, role, session, typed, rex_session, window, name}.
 # _rex_api METHOD JSON: call a method of the Rex control API.
-_rex_api() { "${REX[@]}" api call "$1" "$2" 2>/dev/null; }
+# HOST is the Rex host of a worker (empty: local). A failed call to a host gives one stderr line.
+_rex_api() {
+  local host=${3:-} out err
+  if [ -z "$host" ]; then "${REX[@]}" api call "$1" "$2" 2>/dev/null; return; fi
+  err=$(mktemp) || return 1
+  out=$("${REX[@]}" -S "$host" api call "$1" "$2" 2>"$err") || {
+    printf 'rex host %s: %s\n' "$host" "$(head -n 1 "$err")" >&2
+    rm -f "$err"
+    return 1
+  }
+  rm -f "$err"
+  printf '%s\n' "$out"
+}
+
+# _rex HOST ARGS...: run rex, on the host HOST when it is not empty. A failed call to a host
+# gives one stderr line with the host. A local call keeps its stderr, or drops it when
+# _REX_QUIET is set.
+_rex() {
+  local host=$1 err rc
+  shift
+  if [ -z "$host" ]; then
+    if [ -n "${_REX_QUIET:-}" ]; then "${REX[@]}" "$@" 2>/dev/null; else "${REX[@]}" "$@"; fi
+    return
+  fi
+  err=$(mktemp) || return 1
+  "${REX[@]}" -S "$host" "$@" 2>"$err" && rc=0 || rc=$?
+  [ "$rc" -eq 0 ] || printf 'rex host %s: %s\n' "$host" "$(head -n 1 "$err")" >&2
+  rm -f "$err"
+  return "$rc"
+}
+
+# rex_host ADDR: the Rex host of the worker. With a vault, the card is the source of truth
+# (ADR 0006 of switchboard): the token SHORT@HOST of the card (card_host). A card with no
+# token (the docs remove it before close and resume-clear) falls back to the field host of
+# the record. Nothing: local.
+rex_host() {
+  local full host
+  if vault_path >/dev/null 2>&1; then
+    host=$(card_host "$1")
+    if [ -n "$host" ]; then
+      printf '%s\n' "$host"
+      return 0
+    fi
+  fi
+  full=$(rex_full "$1") || return 0
+  jq -r '.host // empty' "$(_rex_rec_file "$full")" 2>/dev/null || true
+}
+
+# rex_cp_from HOST REMOTE_ABS LOCAL: copy a file of the host to LOCAL.
+rex_cp_from() { _rex "$1" cp ":$2" "$3"; }
+
+# rex_cp_to HOST LOCAL REMOTE_ABS [-r]: copy a file (or with -r a folder) to the host.
+rex_cp_to() {
+  local host=$1 local_path=$2 remote=$3
+  shift 3
+  _rex "$host" cp "$@" "$local_path" ":$remote"
+}
 
 # _rex_rec_file BLOCK: the path of the record of the full block ID BLOCK.
 _rex_rec_file() { printf '%s/rex/%s.json\n' "$(state_dir)" "$1"; }
@@ -81,17 +137,18 @@ rex_full() {
   printf '%s\n' "$full"
 }
 
-# _rex_live SESSION BLOCK: exit 0 when session.list_blocks has the block.
+# _rex_live SESSION BLOCK [HOST]: exit 0 when session.list_blocks has the block.
 _rex_live() {
-  _rex_api session.list_blocks "$(jq -cn --arg s "$1" '{session_id: $s}')" |
-    jq -e --arg b "$2" 'any(.blocks[]?; .block_id == $b)' >/dev/null 2>&1
+  local blocks
+  blocks=$(_rex_api session.list_blocks "$(jq -cn --arg s "$1" '{session_id: $s}')" "${3:-}") || return 1
+  jq -e --arg b "$2" 'any(.blocks[]?; .block_id == $b)' <<<"$blocks" >/dev/null 2>&1
 }
 
-# _rex_gone SESSION BLOCK: exit 0 only when Rex answers and SESSION does not list the full
+# _rex_gone SESSION BLOCK [HOST]: exit 0 only when Rex answers and SESSION does not list the full
 # block ID BLOCK. A failed call is not a gone block.
 _rex_gone() {
   local blocks
-  blocks=$(_rex_api session.list_blocks "$(jq -cn --arg s "$1" '{session_id: $s}')") || return 1
+  blocks=$(_rex_api session.list_blocks "$(jq -cn --arg s "$1" '{session_id: $s}')" "${3:-}") || return 1
   jq -e '.blocks | type == "array"' <<<"$blocks" >/dev/null 2>&1 || return 1
   ! jq -e --arg b "$2" 'any(.blocks[]; .block_id == $b)' <<<"$blocks" >/dev/null 2>&1
 }
@@ -115,7 +172,7 @@ rex_record() {
   full=$(rex_full "$1") || return 1
   [ -f "$(_rex_rec_file "$full")" ] || return 1
   session=$(rex_session_of "$full") || return 1
-  _rex_live "$session" "$full" || return 1
+  _rex_live "$session" "$full" "$(rex_host "$full")" || return 1
   cat "$(_rex_rec_file "$full")"
 }
 
@@ -141,10 +198,10 @@ rex_record_rm() {
   rm -f "$(_rex_rec_file "$full")"
 }
 
-# _rex_method SESSION BLOCK METHOD: the JSON of a terminal method of the block.
+# _rex_method SESSION BLOCK METHOD [HOST]: the JSON of a terminal method of the block.
 _rex_method() {
   _rex_api block.method "$(jq -cn --arg s "$1" --arg b "$2" --arg m "$3" \
-    '{session_id: $s, block_id: $b, method: $m}')"
+    '{session_id: $s, block_id: $b, method: $m}')" "${4:-}"
 }
 
 # REX_TOP_JQ: the jq function top, the first process of a pane in the answer of
@@ -158,12 +215,13 @@ REX_TOP_JQ='def top: if .child.path == "/usr/bin/login" then (.ancestors[1] // .
 
 # rex_get ADDR: the answers of Rex in the shape of the old get JSON. Exit 1 when the block is gone.
 rex_get() {
-  local full session proc st rec
+  local full session proc st rec host
   full=$(rex_full "$1") || return 1
   session=$(rex_session_of "$full") || return 1
-  _rex_live "$session" "$full" || return 1
-  proc=$(_rex_method "$session" "$full" process) || return 1
-  st=$(_rex_method "$session" "$full" program_status) || st='{}'
+  host=$(rex_host "$full")
+  _rex_live "$session" "$full" "$host" || return 1
+  proc=$(_rex_method "$session" "$full" process "$host") || return 1
+  st=$(_rex_method "$session" "$full" program_status "$host") || st='{}'
   rec=$(cat "$(_rex_rec_file "$full")" 2>/dev/null) || rec='{}'
   # Claude reports its version as the process name, so the name comes from the path.
   # The status: the root record of the agent (no id). Claude keeps it on working while a
@@ -221,27 +279,102 @@ _rex_target() {
 # Claude Code then keep it as one input until the Enter. Exit 1 when the text did not go,
 # exit 2 when the text went and the Enter did not.
 rex_send() {
-  local full session text=$2
+  local full session host text=$2
   _rex_target "$1" || return 1
+  host=$(rex_host "$full")
   case "$text" in
     *$'\n'* | *$'\r'*) text=$'\e[200~'"$text"$'\e[201~' ;;
   esac
-  "${REX[@]}" send -s "$session" -b "$full" -- "$text" >/dev/null || return 1
-  "${REX[@]}" send-key -s "$session" -b "$full" enter >/dev/null || return 2
+  _rex "$host" send -s "$session" -b "$full" -- "$text" >/dev/null || return 1
+  _rex "$host" send-key -s "$session" -b "$full" enter >/dev/null || return 2
 }
 
-# _rex_tag TEXT: TEXT tagged with the sender, as a message to an agent.
+# on_vm: true in a worker on a remote host: BOARD_VM is 1, and the state folder has no
+# workers file and no orchestrator record (a sandbox VM), or BOARD_VM_TRUSTED is 1 (a trusted
+# host, which can run boards too). A laptop worker that sets BOARD_VM is not on a VM, so it
+# keeps the laptop checks. With BOARD_VM_TRUSTED it keeps the Rex sender check, and writes
+# only the remote outbox (outbox_file), which no mailbox of its host reads.
+on_vm() {
+  [ "${BOARD_VM:-}" = 1 ] || return 1
+  [ "${BOARD_VM_TRUSTED:-}" = 1 ] ||
+    { [ ! -e "$(state_dir)/workers" ] && ! compgen -G "$(state_dir)/orchestrator-*" >/dev/null; }
+}
+
+# on_trusted: true in a worker on a trusted host.
+on_trusted() { [ "${BOARD_VM_TRUSTED:-}" = 1 ] && on_vm; }
+
+# rex_caller_block: REX_BLOCK, when Rex shows the caller in that block: the pid of the
+# process child of the block is this shell or one of its ancestors. Else exit 1, no output.
+# So a worker cannot send in the name of another block with a faked REX_BLOCK.
+rex_caller_block() {
+  local pid child n=0
+  [ -n "${REX_SESSION:-}" ] && [ -n "${REX_BLOCK:-}" ] || return 1
+  # A VM worker: the laptop rebuilds and checks each line that it copies from the VM
+  # (Switchboard.Mailbox.Pull), so the VM needs no check here. The laptop takes the lines
+  # of a trusted host as they are: the Rex of that host shows its worker.
+  if on_vm && ! on_trusted; then
+    printf '%s\n' "$REX_BLOCK"
+    return 0
+  fi
+  child=$(_rex_method "$REX_SESSION" "$REX_BLOCK" process 2>/dev/null | jq -r '.child.pid // empty' 2>/dev/null) || return 1
+  [[ "$child" =~ ^[0-9]+$ ]] || return 1
+  pid=$$
+  while [ "$n" -lt 64 ] && [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 0 ]; do
+    if [ "$pid" = "$child" ]; then
+      printf '%s\n' "$REX_BLOCK"
+      return 0
+    fi
+    pid=$(command -p ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ') || return 1
+    n=$((n + 1))
+  done
+  return 1
+}
+
+# clean_ctrl TEXT: TEXT with each control char (C0 other than newline and tab, DEL, C1)
+# replaced by a space. The mailbox of the switchboard refuses a line with one of them.
+clean_ctrl() {
+  local out
+  out=$(
+    printf '%s' "$1" | jq -Rrs 'gsub("[\u0001-\u0008\u000b-\u001f\u007f-\u009f]"; " ")'
+    printf x
+  ) || return 1
+  out=${out%x}
+  printf '%s' "${out%$'\n'}"
+}
+
+# _rex_tag TEXT: TEXT tagged with the sender, as a message to an agent. The name of the
+# sender comes from the state files, not from BOARD_NAME, which a worker can set: the slug
+# of its workers line, or BOARD-orchestrator for an orchestrator. On a VM, the laptop
+# rebuilds the tag (Switchboard.Mailbox.Pull), so BOARD_NAME stays. Exit 1 and no output
+# when Rex does not show the caller in REX_BLOCK, or when the block has no name.
 _rex_tag() {
-  local self short name board
-  self=$(term_self)
+  local self short name board text
+  self=$(rex_caller_block) || return 1
+  if on_vm; then
+    board=${BOARD:-$(rex_record "$self" | jq -r '.board // empty')}
+    name=${BOARD_NAME:-$(board_slug "$board")-orchestrator}
+  elif name=$(name_of "$self"); then
+    case "$name" in
+      *:orchestrator) name="${name%%:*}-orchestrator" ;;
+      *) name=${name#*:} ;;
+    esac
+  else
+    # An orchestrator before its orchestrator-BOARD record: the board of its block record.
+    board=$(rex_record "$self" | jq -r 'select(.role == "orchestrator") | .board // empty') || board=""
+    [ -n "$board" ] || return 1
+    name="$(board_slug "$board")-orchestrator"
+  fi
+  text=$(
+    clean_ctrl "$1"
+    printf x
+  )
+  text=${text%x}
   short=$(rex_short "$self")
-  board=${BOARD:-$(rex_record "$self" | jq -r '.board // empty')}
-  name=${BOARD_NAME:-$(board_slug "$board")-orchestrator}
-  printf '<rex from="%s %s">%s</rex>' "$short" "$name" "$1"
+  printf '<rex from="%s %s">%s</rex>' "$short" "$name" "$text"
 }
 
 # rex_message ADDR TEXT: a message to an agent, tagged with the sender.
-rex_message() { rex_send "$1" "$(_rex_tag "$2")"; }
+rex_message() { local t; t=$(_rex_tag "$2") || return 1; rex_send "$1" "$t"; }
 
 # A message to an agent waits in the outbox of the board of the agent. rex send types the
 # text at the cursor, and its Enter sends the text of the user with it. The mailbox of the
@@ -250,7 +383,13 @@ rex_message() { rex_send "$1" "$(_rex_tag "$2")"; }
 
 # outbox_file BOARD: the outbox file of BOARD. One JSON line for each message: {to: name,
 # text, at: epoch seconds}, and optional from and receipt names.
-outbox_file() { printf '%s/rex/outbox-%s.jsonl\n' "$(state_dir)" "$(board_slug "$1")"; }
+# The laptop pulls the remote outbox of a worker on a trusted host: the mailbox of the host
+# reads only outbox-BOARD.jsonl.
+outbox_file() {
+  local name=outbox
+  ! on_trusted || name='remote-outbox'
+  printf '%s/rex/%s-%s.jsonl\n' "$(state_dir)" "$name" "$(board_slug "$1")"
+}
 
 # name_of ADDR: the name of the block ADDR. BOARD:orchestrator when the record
 # orchestrator-BOARD names the block, else BOARD:NAME from the last workers line of the
@@ -273,8 +412,12 @@ name_of() {
   printf '%s:%s\n' "$(board_slug "$(cut -f3 <<<"$line")")" "$(cut -f7 <<<"$line")"
 }
 
-# self_name: the name of the block of the caller (REX_BLOCK), else nothing.
-self_name() { [ -z "${REX_BLOCK:-}" ] || name_of "$REX_BLOCK" || true; }
+# self_name: the name of the block of the caller (see rex_caller_block), else nothing.
+self_name() {
+  local self
+  self=$(rex_caller_block) || return 0
+  name_of "$self" || true
+}
 
 # switchboard_socket: the path of the socket of the switchboard service. The app had the
 # name "board" before: until "make install" of switchboard, the old service listens on
@@ -343,18 +486,39 @@ _rex_unlock() {
 # TO. The line has the name of the sender as from, when it has one, and RECEIPT when it is
 # given: the mailbox then sends a "delivered" line to RECEIPT. When the mailbox of the
 # switchboard service does not answer, stderr says that TEXT waits. Exit 1 when the lock
-# fails, or when TO is not a name BOARD:X.
+# fails, or when TO is not a name BOARD:X. An orchestrator that read an older skill or
+# CLAUDE.md (skill_notice) gets a notice line before TEXT. An empty TEXT queues only that
+# notice.
 outbox_add() {
-  local board=${1%%:*} file from
+  local board=${1%%:*} file from notice=""
   [[ $1 == ?*:?* ]] || return 1
   file=$(outbox_file "$board")
   from=$(self_name)
+  # A VM has no workers file, so the name comes from the env. The laptop switchboard
+  # checks the from field of each line it copies.
+  ! on_vm || from="$(board_slug "${BOARD:-}"):${BOARD_SLUG:-}"
   mkdir -p "${file%/*}"
   _rex_lock "$file" || return 1
-  jq -cn --arg t "$1" --arg x "$2" --arg f "$from" --arg r "${3:-}" --argjson at "$(date +%s)" \
-    '{to: $t, text: $x, at: $at} + (if $f != "" then {from: $f} else {} end)
-      + (if $r != "" then {receipt: $r} else {} end)' >>"$file"
+  # Under the lock of the outbox: one notice for each change, also for 2 senders at once.
+  if [[ $1 == *:orchestrator ]] && ! on_vm && notice=$(skill_notice "$board"); then
+    jq -cn --arg t "$1" --arg x "$notice" --argjson at "$(date +%s)" '{to: $t, text: $x, at: $at}' >>"$file" &&
+      skill_seen "$board" || true
+  fi
+  [ -z "$2" ] ||
+    jq -cn --arg t "$1" --arg x "$2" --arg f "$from" --arg r "${3:-}" --argjson at "$(date +%s)" \
+      '{to: $t, text: $x, at: $at} + (if $f != "" then {from: $f} else {} end)
+        + (if $r != "" then {receipt: $r} else {} end)' >>"$file"
   _rex_unlock "$file"
+  # A VM has no mailbox service: the laptop copies the outbox when the worker is idle.
+  if on_trusted; then
+    printf 'tell: the message waits on this host: the laptop takes it when you are idle.\n' >&2
+    return 0
+  fi
+  if on_vm; then
+    switchboard_mailbox "$(board_slug "$board")" ||
+      printf 'tell: the message waits on the VM: the laptop takes it when you are idle.\n' >&2
+    return 0
+  fi
   # A board with no orchestrator record does not run, so the service has no mailbox for
   # it. The line waits for the next start of that board: that is no fault.
   [ -f "$(record_file "$board")" ] || return 0
@@ -378,9 +542,10 @@ outbox_waiting() {
 # Claude Code shows a suggestion as dim text in the box: the check skips dim text, so it
 # reads the VT format, not the text format.
 rex_prompt_state() {
-  local full session
+  local full session host
   if ! _rex_target "$1"; then printf 'none\n'; return 0; fi
-  "${REX[@]}" capture -s "$session" -b "$full" --format vt 2>/dev/null | perl -e '
+  host=$(rex_host "$full")
+  _REX_QUIET=1 _rex "$host" capture -s "$session" -b "$full" --format vt | perl -e '
     my @all; my @text;
     while (defined(my $l = <STDIN>)) {
       $l =~ s/[\r\n]//g;
@@ -427,9 +592,10 @@ rex_prompt_state() {
 }
 
 rex_read() {
-  local full session
+  local full session host
   _rex_target "$1" || return 1
-  "${REX[@]}" capture -s "$session" -b "$full" 2>/dev/null
+  host=$(rex_host "$full")
+  _REX_QUIET=1 _rex "$host" capture -s "$session" -b "$full"
 }
 
 # rex_wait ADDR SECONDS: print exit when the block is gone, status when the agent does not
@@ -450,7 +616,7 @@ rex_park() { :; }
 rex_kill() {
   local full session
   _rex_target "$1" || return 1
-  _rex_api block.close "$(jq -cn --arg s "$session" --arg b "$full" '{session_id: $s, block_id: $b}')" >/dev/null
+  _rex_api block.close "$(jq -cn --arg s "$session" --arg b "$full" '{session_id: $s, block_id: $b}')" "$(rex_host "$full")" >/dev/null
 }
 
 rex_rm() { rex_record_rm "$1"; }
@@ -464,23 +630,38 @@ rex_ping() {
   }
 }
 
-# rex_run_worker CWD NAME BOARD SESSION -- CMD...: start a worker window. Print its block ID.
+# rex_run_worker CWD NAME BOARD SESSION [--host HOST --rex-session RSESSION] -- CMD...: start a
+# worker window. Print its block ID. With --host the window opens on that Rex host in the Rex
+# session RSESSION, with no orchestrator block in its env, and the record keeps host and
+# rex_session.
 rex_run_worker() {
-  local cwd=$1 name=$2 board=$3 session=$4 out window block
-  if [ "${5:-}" != "--" ]; then
+  local cwd=$1 name=$2 board=$3 session=$4 out window block host="" rsession=${REX_SESSION:-}
+  local -a orch=()
+  shift 4
+  while [ $# -gt 1 ]; do
+    case "$1" in
+      --host) host=$2 ;;
+      --rex-session) rsession=$2 ;;
+      *) break ;;
+    esac
+    shift 2
+  done
+  if [ "${1:-}" != "--" ]; then
     printf 'term: rex_run_worker needs -- before the command\n' >&2
     return 2
   fi
-  shift 5
-  out=$("${REX[@]}" window new -s "${REX_SESSION:-}" --cwd "$cwd" --focus=false --json "$name" -- \
+  shift
+  [ -n "$host" ] || orch=("BOARD_ORCHESTRATOR=${REX_BLOCK:-}")
+  out=$(_rex "$host" window new -s "$rsession" --cwd "$cwd" --focus=false --json "$name" -- \
     env "BOARD=$board" BOARD_ROLE=worker "BOARD_SESSION=$session" "BOARD_NAME=$name" \
-    "BOARD_ORCHESTRATOR=${REX_BLOCK:-}" "$@") || return 1
+    ${orch[@]+"${orch[@]}"} "$@") || return 1
   window=$(jq -r '.window_id // empty' <<<"$out")
   block=$(jq -r '.block_ids[0] // empty' <<<"$out")
   [ -n "$block" ] || return 1
-  rex_record_set "$block" "$(jq -cn --arg b "$board" --arg s "$session" --arg rs "${REX_SESSION:-}" \
-    --arg w "$window" --arg n "$name" \
-    '{board: $b, role: "worker", session: $s, rex_session: $rs, window: $w, name: $n}')"
+  rex_record_set "$block" "$(jq -cn --arg b "$board" --arg s "$session" --arg rs "$rsession" \
+    --arg w "$window" --arg n "$name" --arg h "$host" \
+    '{board: $b, role: "worker", session: $s, rex_session: $rs, window: $w, name: $n}
+      + (if $h != "" then {host: $h} else {} end)')"
   printf '%s\n' "$block"
 }
 
@@ -543,8 +724,10 @@ rex_tell_cmd() { printf '%s/.claude/skills/board-orchestrator/dispatch.sh tell "
 # rex_tell_rule: the allow rule for that command.
 rex_tell_rule() { printf 'Bash(%s/.claude/skills/board-orchestrator/dispatch.sh tell *)\n' "$HOME"; }
 
-# rex_ask_rules: the allow rules for dispatch.sh peers and dispatch.sh ask, one on each line.
+# rex_ask_rules: the allow rules for dispatch.sh peers, dispatch.sh ask and dispatch.sh
+# rules, one on each line.
 rex_ask_rules() {
   printf 'Bash(%s/.claude/skills/board-orchestrator/dispatch.sh peers)\n' "$HOME"
   printf 'Bash(%s/.claude/skills/board-orchestrator/dispatch.sh ask *)\n' "$HOME"
+  printf 'Bash(%s/.claude/skills/board-orchestrator/dispatch.sh rules)\n' "$HOME"
 }

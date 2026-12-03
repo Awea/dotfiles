@@ -1,6 +1,7 @@
 # scan.awk: the command scan of guard.sh. It reads a shell command on stdin and prints
-# the reason to block it, or nothing. POSIX awk only: it runs with the awk of macOS, gawk
-# and mawk. -v sess=SESSION: the Rex session of the worker. -v sessfree=1: the command
+# the reason to block it, and a line "check KIND BLOCK" for each rex send, split and close,
+# or nothing. POSIX awk only: it runs with the awk of macOS, gawk and mawk.
+# -v sess=SESSION: the Rex session of the worker. -v sessfree=1: the command
 # does not set REX_SESSION, so the text $REX_SESSION is the session of the worker.
 # -v zsh=1: zsh runs the command, so an unquoted $PWD is one word.
 #
@@ -25,8 +26,10 @@
 
 END { scan_text(cmd) }
 
+# blk(reason): print the reason, and the hint HINT when a check set it.
 function blk(reason) {
   print reason
+  if (HINT != "") print "hint " HINT
   exit
 }
 
@@ -303,22 +306,30 @@ function scan_body(   c) {
 # check_words(seg): check one simple command, with its words after quote removal. The
 # command word is the first one after the VAR=value words, the prefix words (do, time,
 # xargs...) and the options of a prefix. eval runs its words as a command.
-function check_words(seg,   n, j, k, w, p) {
+function check_words(seg,   n, j, k, w, p, xa) {
   n = seg["n"]
   # A shell anywhere in the command (timeout 10 bash -c, find -exec sh -c) runs the
   # text after its -c.
   for (k = 1; k <= n; k++) {
     p = base(seg[k])
-    if (p == "bash" || p == "sh" || p == "zsh" || p == "dash") shell_at(seg, k)
+    if (p == "bash" || p == "sh" || p == "zsh" || p == "dash") { shell_at(seg, k); shell_script(seg, k) }
   }
-  j = 1
+  # find -exec and -execdir start a command up to its ; or +.
+  for (k = 1; k <= n; k++) if (seg[k] == "-exec" || seg[k] == "-execdir") exec_sub(seg, k)
+  j = 1; xa = 0
   while (j <= n) {
     w = seg[j]
     if (w ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { j++; continue }
     p = base(w)
-    if (index(" do then else elif if while until ! { command exec ", " " p " ") > 0 && p !~ / /) {
+    if (index(" do then else elif if while until ! { command exec source . ", " " p " ") > 0 && p !~ / /) {
+      # source and . load a script into the shell: a script of the orchestrator (lib.sh,
+      # term.sh...) other than dispatch.sh gives its functions (outbox_add...) to the worker.
+      if ((p == "source" || p == ".") && orch_script(arg(seg, j + 1))) blk("load the scripts of the orchestrator")
+      # board-scan.sh loads lib.sh: a source of it gives the worker the functions too.
+      if ((p == "source" || p == ".") && base(arg(seg, j + 1)) == "board-scan.sh") blk("load the scripts of the orchestrator")
       j++
     } else if (index(" time env nohup xargs sudo nice timeout when-free ", " " p " ") > 0 && p !~ / /) {
+      if (p == "xargs") xa = 1
       j++
       while (j <= n && seg[j] ~ /^-./) {
         w = seg[j]
@@ -348,6 +359,71 @@ function check_words(seg,   n, j, k, w, p) {
     for (k = j + 1; k <= n; k++) w = w (k > j + 1 ? " " : "") seg[k]
     scan_text(w)
   } else if (p == "rex") rex_check(seg, j)
+  else if (p == "dispatch.sh") disp_check(seg, j, xa)
+  else if (p == "board-scan.sh") bscan_check(seg, j, xa)
+  else if (seg[j] ~ /board-orch/ && seg[j] ~ /[*?[{]/) {
+    # A glob or a brace in the name of a script of the orchestrator: the guard cannot tell
+    # which script runs.
+    w = arg(seg, j + 1)
+    blk(w != "" ? "run dispatch.sh " w : "load the scripts of the orchestrator")
+  }
+}
+
+# orch_script(w): 1 when the path w names a file of the skill folder other than dispatch.sh
+# and board-scan.sh.
+# A relative name (lib.sh), a glob or a $ word counts when the command text names the skill.
+function orch_script(w,   b) {
+  if (w ~ /board-orch/) return base(w) != "dispatch.sh" && base(w) != "board-scan.sh"
+  b = base(w)
+  if (index(cmd, "board-orch") == 0) return w ~ /skills\// && w ~ /[*?[{$]/ && b ~ /^(lib|term|triage)|[*?[{$]/
+  return b == "lib.sh" || b == "term.sh" || b == "triage.sh" || w ~ /[*?[{$]/
+}
+
+# exec_sub(seg, k): check the command that the find option at the word k runs.
+function exec_sub(seg, k,   cs, i, m) {
+  m = 0
+  for (i = k + 1; i <= seg["n"] && seg[i] != ";" && seg[i] != "+"; i++) cs[++m] = seg[i]
+  cs["n"] = m
+  if (m > 0) check_words(cs)
+}
+
+# disp_check(seg, j, xa): block a dispatch.sh call (the word j) that is not tell, ask, rules,
+# peers or left: a worker runs no orchestrator command. left (the /ok skill) reads the
+# state and git, and can fetch origin, as a worker can do itself. The help and no
+# argument (the usage) are free. After xargs, the arguments come from the input, so the
+# call is blocked.
+function disp_check(seg, j, xa,   a) {
+  a = arg(seg, j + 1)
+  if (a == "" && xa) a = "(arguments of xargs)"
+  if (a == "" || a == "tell" || a == "ask" || a == "peers" || a == "rules" || a == "left" || a == "-h" || a == "--help") return
+  blk("run dispatch.sh " a)
+}
+
+# bscan_check(seg, j, xa): block a board-scan.sh call (the word j) that is not a read of
+# the vault: start runs the reads of dispatch.sh, and resumable closes the terminal of a
+# lost worker. A variable or a glob can be start. No argument prints the usage. After
+# xargs, the arguments come from the input, so the call is blocked.
+function bscan_check(seg, j, xa,   a) {
+  a = arg(seg, j + 1)
+  if (a == "" && xa) a = "(arguments of xargs)"
+  if (a == "" || inlist(a, " cards card find prompt home inbox rules due -h --help ")) return
+  blk("run board-scan.sh " a)
+}
+
+# shell_script(seg, k): the shell k runs a script file: check it when it is dispatch.sh. An
+# option n (bash -n) only reads the file, so it runs nothing.
+function shell_script(seg, k,   i, w, nopt) {
+  for (i = k + 1; i <= seg["n"]; i++) {
+    w = seg[i]
+    if (w ~ /^--/) continue
+    if (w ~ /^-.*c/) return
+    if (w ~ /^[-+].*[oO]$/) { if (w ~ /^-[^-]*n/) nopt = 1; i++; continue }
+    if (w ~ /^[-+]/) { if (w ~ /^-[^-]*n/) nopt = 1; continue }
+    if (base(w) == "dispatch.sh" && !nopt) disp_check(seg, i, 0)
+    else if (base(w) == "board-scan.sh" && !nopt) bscan_check(seg, i, 0)
+    else if (orch_script(w) && !nopt) blk("load the scripts of the orchestrator")
+    return
+  }
 }
 
 # shell_at(seg, k): the word k is a shell. Scan the text after its -c. A shell with no -c
@@ -369,11 +445,14 @@ function shell_at(seg, k,   i, w) {
 function inlist(w, list) { return w != "" && w !~ / / && index(list, " " w " ") > 0 }
 
 # rex_check(seg, j): block a rex call (the word j) that changes the Renux window. A read
-# (ls, wait, capture, help, an ls or an inspect, a read of the API) and a call that only
-# prints the help stay free. rex block close stays free, so that the worker can close its
-# job tab: the guard cannot tell who started a block. rex split and rex send (also rex
-# block send) stay free: the user lets a worker split a pane and type into a tab. The
-# guard checks the command of a split.
+# (ls, wait, capture, help, an ls or an inspect, a read of the API, the list or the check
+# of hosts, home with no command) and a call that only prints the help stay free. rex cp
+# copies files and stays free: the path rules of guard.sh check its paths. rex send, rex block send, rex split and rex block close
+# print a line "check KIND BLOCK" for each block they act on, and stay free here: guard.sh
+# reads the line and asks Rex where the block is. KIND is type for a send, place for a split,
+# close for a close. BLOCK is the value of the -b or --block option, or the argument of
+# close, after quote removal, or - when there is none. The guard also checks the command
+# of a split.
 #
 # The guard reads the words as rex (cobra and pflag) does. First cobra finds the command
 # words (rex block ls): the words that are not options, up to --. For it, a long option
@@ -397,7 +476,7 @@ function rex_check(seg, j,   n, i, w, want, nc, cmd, at1, isc, help, na, args, s
     } else {
       cmd[++nc] = w; isc[i] = 1
       if (nc == 1) at1 = i
-      if (nc == 1 && inlist(w, " block session window client server config api ")) want = 2
+      if (nc == 1 && inlist(w, " block session window client server config api hosts home ")) want = 2
     }
   }
   # The help. Here a short option takes the next word when its last letter is not v or h:
@@ -415,7 +494,7 @@ function rex_check(seg, j,   n, i, w, want, nc, cmd, at1, isc, help, na, args, s
     }
   }
   if (help) return
-  # The arguments of the command, with the short options of rex api call: -s, -S and -C
+  # The arguments of the command, with the short options of rex api call: -s, -S, -C and -w
   # take the next word when they end their group (-vs x), not with a value in the word
   # (-srs1 or -s=rs1).
   na = 0
@@ -429,19 +508,27 @@ function rex_check(seg, j,   n, i, w, want, nc, cmd, at1, isc, help, na, args, s
     if (w ~ /^--./) {
       if (index(w, "=") == 0 && !inlist(w, " --autostart --verbose --help ")) i = next_arg(i, n, isc)
     } else if (w ~ /^-./) {
-      if (w ~ /^-[vh]*[sCS]$/) i = next_arg(i, n, isc)
+      if (w ~ /^-[vh]*[sCSw]$/) i = next_arg(i, n, isc)
     } else args[++na] = w
   }
   sub1 = cmd[1]; a3 = cmd[2]; a4 = args[1]
-  if (inlist(sub1, " capture help version keymap ls list wait whoami events actions ")) return
-  if (sub1 == "send") return
-  if (sub1 == "split") { split_cmd(seg, at1 + 1); return }
+  if (inlist(sub1, " capture help version keymap ls list wait whoami events actions cp ")) return
+  if (sub1 == "hosts" && (a3 == "" || inlist(a3, " list ls check "))) return
+  if (sub1 == "home" && a3 == "") return
+  if (sub1 == "send") { emit_blocks(seg, j, isc, "type"); return }
+  if (sub1 == "split") { emit_blocks(seg, j, isc, "place"); split_cmd(seg, at1 + 1); return }
   if (sub1 == "run") {
     # A job tab has no option before run: the scan of its options starts after run.
     if (at1 == j + 1 && job_tab(seg, j + 2)) return
   } else if (sub1 == "block") {
     # rex has no block info and no block get: they print the help of rex block.
-    if (inlist(a3, " close send ls list inspect info get types capture ")) return
+    if (a3 == "send") { emit_blocks(seg, j, isc, "type"); return }
+    if (a3 == "close") {
+      if (na == 0) print "check close -"
+      for (i = 1; i <= na; i++) print "check close " clean(args[i])
+      return
+    }
+    if (inlist(a3, " ls list inspect info get types capture ")) return
     sub1 = "block " a3
   } else if (sub1 == "session" || sub1 == "window" || sub1 == "client") {
     if (inlist(a3, " ls list inspect ")) return
@@ -465,6 +552,33 @@ function rex_check(seg, j,   n, i, w, want, nc, cmd, at1, isc, help, na, args, s
   blk("change the Renux window (rex" (sub1 != "" ? " " sub1 : "") ")")
 }
 
+# clean(t): the text t on one line, so that it is one line of the output.
+function clean(t) { gsub(/[\n\r]/, " ", t); return t }
+
+# emit_blocks(seg, j, isc, kind): print "check KIND BLOCK" for each -b or --block option of
+# the call (the words after j, up to --), or "check KIND -" when it has none. An option
+# with a value takes the next word, so that --label -b is not a block option.
+function emit_blocks(seg, j, isc, kind,   n, i, w, v, found, rest) {
+  n = seg["n"]; found = 0
+  for (i = j + 1; i <= n; i++) {
+    if (isc[i]) continue
+    w = seg[i]
+    if (w == "--") break
+    if (w ~ /^--block(=|$)/) {
+      if (w == "--block") { i = next_arg(i, n, isc); v = arg(seg, i) } else v = substr(w, 9)
+    } else if (w ~ /^-[vh]*b/) {
+      rest = w; sub(/^-[vh]*b/, "", rest)
+      if (rest == "") { i = next_arg(i, n, isc); v = arg(seg, i) } else { sub(/^=/, "", rest); v = rest }
+    } else {
+      if (value_opt(w) || w ~ /^-[vh]*[swcSC]$/) i = next_arg(i, n, isc)
+      continue
+    }
+    found = 1
+    print "check " kind " " (v == "" ? "-" : clean(v))
+  }
+  if (!found) print "check " kind " -"
+}
+
 # next_arg(i, n, isc): the index of the value of the option at i: the next word that is
 # not a command word. pflag reads the words with no command word.
 function next_arg(i, n, isc) {
@@ -477,23 +591,32 @@ function next_arg(i, n, isc) {
 # job tab (no --split, --block or --window). An option with a value takes the next word,
 # as the program does. Each value is a word that the shell does not change. The words
 # after -- are the command of the tab: the guard checks them too.
-function job_tab(seg, k,   n, i, r, take, focus, own, bad, ended) {
-  n = seg["n"]; own = 1; take = ""; focus = 0; bad = 0; ended = 0
+function job_tab(seg, k,   n, i, r, take, focus, own, bad, ended, other) {
+  n = seg["n"]; own = 1; take = ""; focus = 0; bad = 0; ended = 0; other = 0; HINT = ""
   for (i = k; i <= n; i++) {
     r = gtext(seg["s", i], seg["e", i])
     if (take == "session") { if (!own_session(r)) own = 0; take = ""; continue }
-    if (take == "value") { if (!value_ok(r)) bad = 1; take = ""; continue }
+    if (take == "value") { if (!value_ok(r)) bad = vhint(r); take = ""; continue }
     if (r == "--") { ended = i; break }
     if (r == "--focus=false") focus = 1
     else if (r == "--focus" || r ~ /^--focus=/) focus = 0
     else if (r == "-s" || r == "--session") take = "session"
     else if (r ~ /^--session=/) { if (!own_session(substr(r, 11))) own = 0 }
     else if (r == "-c" || r == "--cwd" || r == "--shell" || r == "--label") take = "value"
-    else if (r ~ /^--(cwd|shell|label)=/) { if (!value_ok(substr(r, index(r, "=") + 1))) bad = 1 }
-    else if (r != "--keep-open" && r != "--interactive" && r != "--json" && r != "--wait") bad = 1
+    else if (r ~ /^--(cwd|shell|label)=/) { if (!value_ok(substr(r, index(r, "=") + 1))) bad = vhint(r) }
+    else if (r != "--keep-open" && r != "--interactive" && r != "--json" && r != "--wait") other = 1
   }
+  # The hint of a value counts only when the value is the one fault.
+  if (!ended || !focus || !own || other) HINT = ""
+  bad = bad || other
   if (!ended || !focus || !own || bad) return 0
   cmd_from(seg, ended + 1)
+  return 1
+}
+
+# vhint(r): set the hint for the value r of a job tab that the guard cannot read. Give 1.
+function vhint(r) {
+  HINT = "A job tab takes each value as plain text, and " r " is not one: write the folder as text (in zsh, $PWD works)."
   return 1
 }
 

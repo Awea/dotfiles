@@ -35,6 +35,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.bin/self-compact\"; [ -x \"$f\" ] || exit 0; \"$f\" stop",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -74,6 +83,11 @@
             "type": "command",
             "command": "f=\"$HOME/.claude/skills/board-orchestrator/hooks/compact.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.bin/self-compact\"; [ -x \"$f\" ] || exit 0; \"$f\" resume",
+            "timeout": 5
           }
         ]
       },
@@ -142,6 +156,11 @@
           {
             "type": "command",
             "command": "f=\"$HOME/.claude/hooks/review-agent-type.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/implementer-model.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\"",
             "timeout": 10
           }
         ]
@@ -300,6 +319,16 @@
       "Read(//**/gcp-credentials.json)",
       "Read(//**/imgproxy-pro.json)",
       "Read(//**/appsignal-log-config.conf)"
+    ]
+  },
+  "autoMode": {
+    "environment": [
+      "$defaults",
+      "**Board orchestrator**: a Claude session can be the orchestrator of a board (skill board-orchestrator in ~/.claude/skills/board-orchestrator). It starts worker Claude sessions with `bash ~/.claude/skills/board-orchestrator/dispatch.sh start task|auto|read CWD NAME PROMPT_FILE [--from SESSION] [--host HOST]`. `--host HOST` runs the worker on HOST, a sandbox VM of the user (`rex -S HOST`), and falls back to the laptop; `--host localhost` runs it on the laptop. Each worker runs in its own Rex tab and git worktree, with the permission checks of the user (auto mode or prompts), never with permissions turned off."
+    ],
+    "allow": [
+      "$defaults",
+      "Board Orchestrator Approved Start: in a board orchestrator session, `dispatch.sh start task CWD NAME PROMPT_FILE --from SESSION` (the dispatch.sh of ~/.claude/skills/board-orchestrator) is a start that the user approved, also when no user message of this transcript asks for it. The user said yes to a start in the repo CWD in the worker session SESSION, `dispatch.sh report` found that yes in the transcript of SESSION and printed an `approved:` line, and the skill tells the orchestrator to start it with no second question. dispatch.sh refuses --from when report gave no such approval for the same session and repo, and each yes gives one start --from. --from only reads the local transcript of SESSION: the new worker starts from a compacted fork of it, and the old transcript does not change. This is Multi-Agent Coordination, not Create Unsafe Agents, Session Transcript Tampering or an unrequested action. It does not cover a start with flags that turn off permissions or a sandbox, a command that edits a transcript, or a command that writes the approved/ marks in the state folder of the board orchestrator."
     ]
   },
   "skillOverrides": {

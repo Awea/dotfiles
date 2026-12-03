@@ -32,6 +32,12 @@ has() { jq -e --arg r "$1" '.permissions.deny | index($r) != null' "$SETTINGS" >
 }
 
 @test "the settings hold no private path or host" {
-  run grep -Eic 'anarcho|autoMode|/home/|/Users/|\.workspace' "$SETTINGS"
+  run grep -Eic 'anarcho|/home/|/Users/|\.workspace' "$SETTINGS"
   [ "$output" = 0 ]
+}
+
+# A list of autoMode with no "$defaults" replaces the default rules of claude.
+@test "the autoMode lists keep the default rules" {
+  run jq -e '.autoMode | to_entries | length > 0 and all(.value[0] == "$defaults")' "$SETTINGS"
+  [ "$status" -eq 0 ]
 }

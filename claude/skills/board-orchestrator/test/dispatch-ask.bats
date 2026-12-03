@@ -19,6 +19,8 @@ setup() {
   } >"$dir/workers"
   export BOARD=garden BOARD_ROLE=worker REX_BLOCK=$ME REX_SESSION=session:fake-1
   live "$OTHER" Garden sess-other
+  fake_block session:fake-1 "$ME" window:w-me me claude
+  fake_caller "$ME"
 }
 
 # live BLOCK BOARD SESSION: the worker block BLOCK runs claude.
@@ -36,13 +38,13 @@ dispatch() { run bash "$SKILL_DIR/dispatch.sh" "$@"; }
   [ "$output" = $'other\tread\t/repo/other' ]
 }
 
-@test "ask writes the question to the worker and a copy to the orchestrator" {
+@test "ask writes the question to the worker and no copy to the orchestrator" {
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" ask other "Which port?"
   [ "$status" -eq 0 ]
   [ "$output" = "ask: queued for other." ]
   [ "$(jq -r 'select(.to == "garden:other") | .from' "$OUTBOX")" = garden:me ]
   [[ "$(jq -r 'select(.to == "garden:other") | .text' "$OUTBOX")" == "<rex from=\""*"\">Which port?</rex>" ]]
-  [ "$(jq -r 'select(.to == "garden:orchestrator") | .text' "$OUTBOX")" = "<rex>‹me› asked ‹other›: Which port?</rex>" ]
+  [ -z "$(jq -r 'select(.to == "garden:orchestrator") | .text' "$OUTBOX")" ]
 }
 
 @test "peers does not list an ended worker" {
@@ -112,6 +114,8 @@ dispatch() { run bash "$SKILL_DIR/dispatch.sh" "$@"; }
 
 @test "ask from a worker with no name exits 1 and writes nothing" {
   export REX_BLOCK=block:01a1ef1f-4f92-7b07-8a51-9be2d9ae0009
+  fake_block session:fake-1 "$REX_BLOCK" window:w-nine nine claude
+  fake_caller "$REX_BLOCK"
   dispatch ask other "Hi"
   [ "$status" -eq 1 ]
   [ "$output" = "dispatch: this worker has no name (no workers line). Send nothing." ]
@@ -145,4 +149,43 @@ dispatch() { run bash "$SKILL_DIR/dispatch.sh" "$@"; }
   list=${RUN_ARGS[-1]#*You can use only these tools}
   [[ "$list" == *"Bash($HOME/.claude/skills/board-orchestrator/dispatch.sh peers)"* ]]
   [[ "$list" == *"Bash($HOME/.claude/skills/board-orchestrator/dispatch.sh ask *)"* ]]
+}
+
+@test "ask refuses a faked REX_BLOCK of another worker" {
+  export REX_BLOCK=$OTHER
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" ask other "Hi"
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "dispatch: Rex does not show this process in the block REX_BLOCK. Send nothing." ]
+  [ ! -e "$OUTBOX" ]
+}
+
+@test "ask gives one rex tag on each line" {
+  local line
+  dispatch ask other $'Which "port"?\nNow'
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$OUTBOX")" -eq 1 ]
+  while IFS= read -r line; do
+    one_tag "$(jq -j .text <<<"$line")"
+  done < <(jq -c . "$OUTBOX")
+}
+
+@test "ask turns control chars into spaces in the question" {
+  dispatch ask other $'a\r\e[31mb\x7fc\xc2\x85d\ne\tf'
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$OUTBOX")" -eq 1 ]
+  local line
+  while IFS= read -r line; do
+    one_tag "$(jq -j .text <<<"$line")"
+  done < <(jq -c . "$OUTBOX")
+  [ "$(jq -j .text <<<"$(sed -n 1p "$OUTBOX")")" = "<rex from=\"${ME: -8} me\">a  [31mb c d"$'\n'"e"$'\t'"f</rex>" ]
+}
+
+@test "a laptop worker that sets BOARD_VM keeps its own name and the board check in ask" {
+  BOARD_VM=1 BOARD_SLUG=other dispatch ask other "hi"
+  [ "$status" -eq 0 ]
+  [ "$(head -1 "$OUTBOX" | jq -r .text)" = "<rex from=\"${ME: -8} me\">hi</rex>" ]
+  [ "$(head -1 "$OUTBOX" | jq -r .from)" = garden:me ]
+  BOARD_VM=1 BOARD_SLUG=other dispatch ask far "hi"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no worker far on the board garden"* ]]
 }

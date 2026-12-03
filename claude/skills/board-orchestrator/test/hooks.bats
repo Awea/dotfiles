@@ -522,9 +522,20 @@ as_rex_orchestrator() { export REX_BLOCK=b1 BOARD="${1:-garden}" BOARD_ROLE=orch
   as_rex_orchestrator
   compact
   ctx=$(jq -r .hookSpecificOutput.additionalContext <<<"$output")
-  line=$(tr '\n' ' ' <"$SKILL_DIR/SKILL.md" | tr -s ' ' | grep -o -m1 'the quiet line alone: `[^`]*`' | sed 's/.*`\(.*\)`/\1/')
-  [ -n "$line" ]
-  [[ "$ctx" == *"write only the quiet line \"$line\""* ]]
+  tr '\n' ' ' <"$SKILL_DIR/SKILL.md" | tr -s ' ' | grep -qF 'run `dispatch.sh quiet BOARD` and end your turn with its output alone'
+  [[ "$ctx" == *'write only the quiet text of the skill: the output of `dispatch.sh quiet BOARD`'* ]]
+}
+
+@test "compact removes the report read marks of the compacted orchestrator session (Rex)" {
+  as_rex_orchestrator
+  dir="$XDG_STATE_HOME/board-orchestrator-hc/read"
+  mkdir -p "$dir/sess-a" "$dir/sess-b"
+  : >"$dir/sess-a/r.md"
+  : >"$dir/sess-b/r.md"
+  run bash "$SKILL_DIR/hooks/compact.sh" <<<'{"source":"compact","session_id":"sess-a"}'
+  [ "$status" -eq 0 ]
+  [ ! -e "$dir/sess-a" ]
+  [ -e "$dir/sess-b/r.md" ]
 }
 
 @test "compact gives the whole board name as the arguments (Rex)" {
@@ -553,13 +564,16 @@ logins() {
   [ -z "$output" ]
 }
 
-@test "logins gives the failures to the user and the worker" {
+@test "logins gives the failures to the user, and the worker tells only the ones it needs" {
   logins 1 'mcp aiven: Needs authentication. Fix: x'
   [ "$status" -eq 0 ]
   jq -e '.systemMessage | contains("mcp aiven: Needs authentication. Fix: x")' <<<"$output"
   jq -e '.hookSpecificOutput.hookEventName == "SessionStart"' <<<"$output"
   jq -e '.hookSpecificOutput.additionalContext | contains("mcp aiven: Needs authentication. Fix: x")' <<<"$output"
-  jq -e '.hookSpecificOutput.additionalContext | contains("first reply")' <<<"$output"
+  ctx=$(jq -r .hookSpecificOutput.additionalContext <<<"$output")
+  # The worker tells a failure only when its work needs that login: the pane shows them all.
+  [[ "$ctx" == *"only when your work needs that login"* ]]
+  [[ "$ctx" != *"first reply"* ]]
 }
 
 @test "logins says nothing outside a board" {
@@ -581,4 +595,84 @@ logins() {
   [[ "$ctx" == *"mcp aiven: Needs authentication. Fix: x"* ]]
   [[ "$ctx" == *"STATUS: STOP"* ]]
   [[ "$ctx" != *"ask the user"* ]]
+}
+
+# lines_repo: review_repo with a file of 10 lines on master and origin, and a reviewed
+# change of its line 8 on feat.
+lines_repo() {
+  review_repo
+  allow_repo
+  git -C "$REPO" checkout -q master
+  printf '%s\n' a b c d e f g h i j >"$REPO/lines"
+  git -C "$REPO" add lines
+  git -C "$REPO" commit -q -m lines
+  git -C "$REPO" push -q origin master 2>/dev/null
+  git -C "$REPO" checkout -q feat
+  GIT_COMMITTER_DATE="@$T0 +0000" git -C "$REPO" rebase -q master
+  sed -i.bak 's/^h$/H/' "$REPO/lines"
+  git -C "$REPO" add lines
+  GIT_COMMITTER_DATE="@$T0 +0000" git -C "$REPO" commit -q -m 'change h'
+  reviewer_call $((T0 + 100)) r1
+  # A local master commit that origin does not have, out of the context of the hunk.
+  export GIT_COMMITTER_DATE="@$((T0 + 200)) +0000"
+  git -C "$REPO" checkout -q master
+  sed -i.bak 's/^a$/A/' "$REPO/lines"
+  git -C "$REPO" commit -q -am 'change a'
+  git -C "$REPO" checkout -q feat
+}
+
+@test "guard allows a push after a clean rebase onto a master with local commits" {
+  as_worker
+  lines_repo
+  GIT_COMMITTER_DATE="@$((T0 + 300)) +0000" git -C "$REPO" rebase -q master
+  guard 'git push -u origin feat'
+  [ -z "$output" ]
+}
+
+@test "guard refuses a push after a rebase that adds a change" {
+  as_worker
+  lines_repo
+  export GIT_COMMITTER_DATE="@$((T0 + 300)) +0000"
+  git -C "$REPO" rebase -q master
+  printf 'f\n' >>"$REPO/lines"
+  git -C "$REPO" commit -q -am 'add f'
+  guard 'git push -u origin feat'
+  [ "$(decision)" = deny ]
+  [[ "$(reason)" == *"changed after the last review"* ]]
+  git -C "$REPO" reset -q --hard HEAD~1
+  sed -i.bak 's/^H$/H /' "$REPO/lines"
+  git -C "$REPO" commit -q -a --amend -m 'change h'
+  guard 'git push -u origin feat'
+  [ "$(decision)" = deny ]
+}
+
+@test "guard refuses a push of master or of a branch that master holds after a new commit" {
+  as_worker
+  lines_repo
+  printf 'k\n' >>"$REPO/lines"
+  git -C "$REPO" commit -q -am 'add k'
+  git -C "$REPO" checkout -q master
+  git -C "$REPO" merge -q --ff-only feat 2>/dev/null || git -C "$REPO" reset -q --hard feat
+  git -C "$REPO" checkout -q feat
+  guard 'git push -u origin feat'
+  [ "$(decision)" = deny ]
+  git -C "$REPO" checkout -q master
+  guard 'git push origin master'
+  [ "$(decision)" = deny ]
+}
+
+@test "guard refuses a push after a rebase that adds a merge commit" {
+  as_worker
+  lines_repo
+  export GIT_COMMITTER_DATE="@$((T0 + 300)) +0000"
+  git -C "$REPO" rebase -q master
+  git -C "$REPO" checkout -q -b side master~1
+  printf 'x\n' >"$REPO/side"
+  git -C "$REPO" add side
+  git -C "$REPO" commit -q -m side
+  git -C "$REPO" checkout -q feat
+  git -C "$REPO" merge -q --no-ff -m merge side
+  git -C "$REPO" branch -q -D side
+  guard 'git push -u origin feat'
+  [ "$(decision)" = deny ]
 }

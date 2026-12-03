@@ -105,6 +105,7 @@ sent_id() { basename "$(queue_files)" .json; }
 @test "send refuses a caller that is not an orchestrator (Rex)" {
   rex_worker "$X" work task
   export REX_BLOCK=$X
+  fake_caller "$X"
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" send garden start "$CARD"
   [ "$status" -eq 2 ]
   [ -z "$(queue_files)" ]

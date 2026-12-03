@@ -154,6 +154,36 @@ vault_path() {
   printf '%s\n' "$path"
 }
 
+# note_board_name VAULT REL: the board that the phone note VAULT/REL names, or nothing.
+# The front matter of the note (a first line ---, up to the next line ---) names it on a
+# line "board: NAME", NAME of a-z, 0-9 and -. NAME counts only when the vault has
+# Boards/NAME.md. A front matter with no closing --- is no front matter. A CR at the end of
+# a line does not count: the switchboard service splits the lines on \r?\n. It routes the
+# note by the same strict rule, so this is not fm: fm also takes a value in quotes and a
+# block with no --- on line 1.
+note_board_name() {
+  local name
+  name=$(awk '
+    { sub(/\r$/, "") }
+    NR == 1 { if ($0 != "---") exit; next }
+    $0 == "---" { if (b != "") print b; exit }
+    b == "" && /^board:[ \t]*[a-z0-9-]+[ \t]*$/ { b = $0; sub(/^board:[ \t]*/, "", b); sub(/[ \t]*$/, "", b) }
+  ' "$1/$2" 2>/dev/null) || name=""
+  [ -z "$name" ] || [ ! -f "$1/Boards/$name.md" ] || printf '%s\n' "$name"
+}
+
+# note_board VAULT REL: the board of the phone note VAULT/REL: note_board_name, else perso.
+note_board() {
+  local name
+  name=$(note_board_name "$1" "$2")
+  printf '%s\n' "${name:-perso}"
+}
+
+# sync_conflict PATH: exit 0 when PATH is a Syncthing conflict copy
+# (NAME.sync-conflict-DATE-TIME-DEVICE.md). A copy of a board keeps its kanban line, so
+# each loop over Boards/*.md skips it.
+sync_conflict() { case ${1##*/} in *.sync-conflict-*) return 0 ;; *) return 1 ;; esac; }
+
 # Print the frontmatter value of key $1 in file $2: the text after "key:" in the block
 # between the first two --- lines, trimmed, without surrounding quotes. Print nothing
 # when the key is absent.
@@ -287,6 +317,250 @@ turn_cut() {
       else (text | startswith("[Request interrupted by user") or startswith("<local-command")
               or startswith("<command-name>")) | not
       end' >/dev/null 2>&1
+}
+
+# vault_board NAME: print the file of the board NAME of the vault, exit 1 when there is
+# none. Only the exact name of a board file: a folder that ignores case (macOS) finds
+# Boards/Garden.md for "garden", and the orchestrator label has the exact name.
+vault_board() {
+  local vault f found=""
+  vault=$(vault_path) || return 1
+  for f in "$vault"/Boards/*.md; do
+    [ "$(basename "$f" .md)" != "$1" ] || found=$f
+  done
+  [ -n "$found" ] && grep -qx 'kanban-plugin: board' "$found" || return 1
+  printf '%s\n' "$found"
+}
+
+# card_host ADDR: the Rex host of the token SHORT@HOST in the cards (the Done column too:
+# a worker is closed after its card moves to Done) of the board file of the worker ADDR (the board of its workers line).
+# SHORT is the last 8 characters of ADDR. The token starts at the line start, after a
+# space, ( or a backtick, and ends with an optional ) or backtick, an optional . , or ;,
+# then a space or the line end (the rule of Address.card_host of switchboard). Nothing
+# when there is none. Memo for each process.
+declare -gA _card_host_memo=()
+card_host() {
+  local addr=$1 board file short host
+  [[ -v _card_host_memo[$addr] ]] && { printf '%s' "${_card_host_memo[$addr]}"; return 0; }
+  host=""
+  board=$(awk -F '\t' -v a="$addr" '$1 == a { print $3; exit }' "$(state_dir)/workers" 2>/dev/null) || board=""
+  if [ -n "$board" ] && file=$(vault_board "$board"); then
+    short=${addr: -8}
+    host=$(awk -v tok="$short@" '
+      {
+        s = $0
+        while ((i = index(s, tok)) > 0) {
+          pre = (i == 1) ? " " : substr(s, i - 1, 1)
+          rest = substr(s, i + length(tok))
+          if ((pre == " " || pre == "(" || pre == "`") &&
+              match(rest, /^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?/)) {
+            # The label is greedy: try the shorter ones when the end does not fit.
+            lbl = substr(rest, 1, RLENGTH)
+            for (n = length(lbl); n > 0; n--) {
+              h = substr(lbl, 1, n)
+              if (h !~ /[A-Za-z0-9]$/) continue
+              t = substr(rest, n + 1)
+              sub(/^[)`]/, "", t); sub(/^[.,;]/, "", t)
+              if (t == "" || substr(t, 1, 1) == " ") { print h; exit }
+            }
+          }
+          s = substr(s, i + 1)
+        }
+      }' "$file")
+    host=${host%%$'\n'*}
+  fi
+  _card_host_memo[$addr]=$host
+  printf '%s' "$host"
+}
+
+# board_key BOARD KEY: the frontmatter value of KEY in the file of the board BOARD.
+board_key() {
+  local file
+  file=$(vault_board "$1") || return 0
+  fm "$2" "$file"
+}
+
+# board_list BOARD KEY: the items of the flow list KEY: [a, b] of the board, one for each line.
+board_list() {
+  local v
+  v=$(board_key "$1" "$2")
+  v=${v#\[}
+  v=${v%\]}
+  tr ',' '\n' <<<"$v" | sed 's/^[ \t]*//; s/[ \t]*$//' | grep -v '^$' || true
+}
+
+# trusted_hosts: the HOST=HOME pairs of the trusted hosts, from BOARD_TRUSTED_HOSTS (space
+# separated) when it is set, else from _board-resources/trusted-hosts in the vault (one pair
+# a line, # for a comment). The vault keeps the private hosts and homes out of the dotfiles.
+trusted_hosts() {
+  local vault
+  if [ -n "${BOARD_TRUSTED_HOSTS+set}" ]; then
+    printf '%s\n' "$BOARD_TRUSTED_HOSTS"
+  elif vault=$(vault_path) && [ -f "$vault/_board-resources/trusted-hosts" ]; then
+    sed 's/#.*//' "$vault/_board-resources/trusted-hosts"
+  fi
+}
+
+# trusted_home HOST: the home of HOST when trusted_hosts names it. Exit 1 when HOST is not
+# there, or when its home is not an absolute path with no .. and no space or shell
+# character: the home goes into paths and commands.
+trusted_home() {
+  local pair home
+  local -a pairs=()
+  [ -n "${1:-}" ] || return 1
+  read -r -d '' -a pairs < <(trusted_hosts) || true
+  for pair in ${pairs[@]+"${pairs[@]}"}; do
+    [ "${pair%%=*}" = "$1" ] || continue
+    home=${pair#*=}
+    [[ "$pair" == *=* && "$home" == /* && "$home" != *..* ]] || return 1
+    [[ "$home" =~ ^[A-Za-z0-9_./@+-]+$ ]] || return 1
+    printf '%s\n' "$home"
+    return 0
+  done
+  return 1
+}
+
+# vm_pick BOARD CWD MODE FROM HOST: HOST when it is a sandbox VM that answers, for a
+# worker of the board BOARD. dispatch.sh start calls it only for a start with --host HOST
+# (not localhost). Nothing, with a stderr line that tells why, when the board does not
+# opt in (vm-workers: true), FROM is set, the origin of CWD is not on github.com, the
+# repo of CWD is not at the top of ~/.workspace or is in the board list vm-laptop-repos,
+# HOST is not a sandbox VM for workers or not a Rex host, or HOST does not answer.
+# Nothing when MODE is not task. A trusted host (trusted_home) needs no vm-workers key and
+# no sandbox- name.
+vm_pick() {
+  local board=$1 cwd=$2 mode=$3 from=${4:-} host=${5:-} common top ws rel labels trusted=""
+  local laptop=': the worker starts on the laptop.'
+  [ "$mode" = task ] || return 0
+  ! trusted_home "$host" >/dev/null || trusted=1
+  if [ -z "$trusted" ] && [ "$(board_key "$board" vm-workers)" != true ]; then
+    printf 'dispatch: the board %s has no vm-workers: true%s\n' "$board" "$laptop" >&2
+    return 0
+  fi
+  if [ -n "$from" ]; then
+    printf 'dispatch: a start with --from runs on the laptop.\n' >&2
+    return 0
+  fi
+  if ! git -C "$cwd" remote get-url origin 2>/dev/null | grep -q 'github\.com'; then
+    printf 'dispatch: the origin of %s is not on github.com%s\n' "$cwd" "$laptop" >&2
+    return 0
+  fi
+  common=$(cd -- "$cwd" && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
+  top=$(dirname "${common:-/}")
+  ws=$(cd -- "$HOME/.workspace" 2>/dev/null && pwd -P) || ws="$HOME/.workspace"
+  rel=${top#"$ws"/}
+  # The fetch of the server playbooks takes a REPO with no /.
+  if [ -z "$common" ] || [ "$rel" = "$top" ] || [[ "$rel" == */* ]]; then
+    printf 'dispatch: %s is not a repo at the top of ~/.workspace%s\n' "$cwd" "$laptop" >&2
+    return 0
+  fi
+  if board_list "$board" vm-laptop-repos | grep -qxF -- "$rel"; then
+    printf 'dispatch: the board %s keeps %s on the laptop (vm-laptop-repos)%s\n' "$board" "$rel" "$laptop" >&2
+    return 0
+  fi
+  # sandbox-vmdev and the sandbox-test hosts run no worker.
+  if [ -z "$trusted" ] && { [[ "$host" != sandbox-* ]] || [ "$host" = sandbox-vmdev ] || [[ "$host" == sandbox-test* ]]; }; then
+    printf 'dispatch: %s is not a sandbox VM for workers%s\n' "$host" "$laptop" >&2
+    return 0
+  fi
+  labels=$("${REX[@]}" hosts list --json 2>/dev/null |
+    jq -r '(if type == "object" then .hosts else . end)[]? | (.host.label // .label) // empty' 2>/dev/null) || labels=""
+  if ! grep -qxF -- "$host" <<<"$labels"; then
+    printf 'dispatch: Rex has no host %s%s\n' "$host" "$laptop" >&2
+    return 0
+  fi
+  if _rex "$host" --timeout 10s api call session.list '{}' >/dev/null; then
+    printf '%s\n' "$host"
+    return 0
+  fi
+  printf 'dispatch: the host %s does not answer%s\n' "$host" "$laptop" >&2
+}
+
+# text_hash: the SHA-256 of stdin. Exit 1 when the host has no tool for it.
+text_hash() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 | cut -d' ' -f1
+  else
+    return 1
+  fi
+}
+
+# skill_hash: 12 hex characters of the text of the skill that an orchestrator reads: SKILL.md
+# and its parts, each *.md of the skill folder but README.md and triage-worker.md. Exit 1
+# when the folder has no SKILL.md.
+skill_hash() {
+  local dir f h
+  dir=$board_lib_dir
+  [ -f "$dir/SKILL.md" ] || return 1
+  h=$(for f in "$dir"/*.md; do
+    case "${f##*/}" in README.md | triage-worker.md) continue ;; esac
+    printf '%s\n' "${f##*/}"
+    cat "$f"
+  done | text_hash) || return 1
+  printf '%s\n' "${h:0:12}"
+}
+
+# claude_hash: 12 hex characters of the text of ~/.claude/CLAUDE.md, the rules of each claude.
+claude_hash() {
+  local h f="$HOME/.claude/CLAUDE.md"
+  [ -r "$f" ] || f=/dev/null
+  h=$(text_hash <"$f") || return 1
+  printf '%s\n' "${h:0:12}"
+}
+
+# rules_hash: 12 hex characters of the code that writes the board rules of a worker prompt:
+# the functions footer, ask_text and close_text of dispatch.sh and rex_tell_cmd of term.sh,
+# with no comment line.
+rules_hash() {
+  local dir h
+  dir=$board_lib_dir
+  h=$(awk '/^(footer|ask_text|close_text|rex_tell_cmd)\(\) \{/ { on = 1 }
+    on && $0 !~ /^[[:space:]]*#/ { print }
+    on && /^}/ { on = 0 }
+    /^rex_tell_cmd\(\) \{.*\}$/ { on = 0 }' "$dir/dispatch.sh" "$dir/term.sh" | text_hash) || return 1
+  printf '%s\n' "${h:0:12}"
+}
+
+# skill_file BOARD: the file "SKILL_HASH CLAUDE_HASH" of the skill and the CLAUDE.md that
+# the orchestrator of BOARD read.
+skill_file() { printf '%s/skill/%s\n' "$(state_dir)" "$(board_slug "$1")"; }
+
+# skill_seen BOARD [skill]: the orchestrator of BOARD read the skill and CLAUDE.md now: write
+# their hashes. With skill, it read only the skill: keep the CLAUDE.md hash of the file.
+skill_seen() {
+  local f s c old_s="" old_c=""
+  f=$(skill_file "$1")
+  s=$(skill_hash) && c=$(claude_hash) || return 1
+  if [ "${2:-}" = skill ] && [ -f "$f" ]; then
+    read -r old_s old_c <"$f" || true
+    c=${old_c:-$c}
+  fi
+  mkdir -p "${f%/*}"
+  # A new file and a mv: a reader never sees a half-written file.
+  printf '%s %s\n' "$s" "$c" >"$f.$$" && mv -f "$f.$$" "$f"
+}
+
+# skill_notice BOARD: when the skill or CLAUDE.md changed since the orchestrator of BOARD read
+# them, print one notice for it. Exit 1 when nothing changed. The caller writes the new
+# hashes with skill_seen once the notice is queued. With no file, the time of the read is
+# not known: write the hashes and print nothing.
+skill_notice() {
+  local f s c old_s="" old_c="" text=""
+  f=$(skill_file "$1")
+  s=$(skill_hash) && c=$(claude_hash) || return 1
+  if [ ! -f "$f" ]; then
+    skill_seen "$1" || true
+    return 1
+  fi
+  read -r old_s old_c <"$f" || true
+  [ "$old_s" = "$s" ] ||
+    text="The board-orchestrator skill changed since you read it (skill $old_s to $s). Read ~/.claude/skills/board-orchestrator/SKILL.md again now, and read each part again before you use it."
+  [ "$old_c" = "$c" ] ||
+    text="$text${text:+ }~/.claude/CLAUDE.md changed since your start (CLAUDE.md $old_c to $c). Read it again now."
+  [ -n "$text" ] || return 1
+  printf '<rex from="dispatch">%s</rex>\n' "$text"
 }
 
 # The terminal layer: it needs REX.

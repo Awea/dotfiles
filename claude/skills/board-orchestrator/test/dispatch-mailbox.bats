@@ -114,6 +114,7 @@ garden_setup() {
 
 tell_as_worker() {
   export REX_SESSION=session:fake-1 REX_BLOCK=$W BOARD=garden BOARD_NAME=fix-login BOARD_ORCHESTRATOR=$P
+  fake_caller "$W"
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" tell "report fix-login /r.md"
 }
 
@@ -139,6 +140,7 @@ tell_as_worker() {
 @test "answer to a busy worker with the service down queues the words" {
   garden_setup
   export REX_BLOCK=$P REX_SESSION=session:fake-1
+  fake_caller "$P"
   rex_status "$W" working
   printf 'Use main.\n' >"$BATS_TEST_TMPDIR/a.md"
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" answer "$W" "$BATS_TEST_TMPDIR/a.md"
@@ -178,6 +180,7 @@ term() { run --separate-stderr bash -c 'source "$1/lib.sh"; "${@:2}"' _ "$SKILL_
 @test "outbox_add gives the name of the sender worker as from" {
   garden_setup
   fake_socket '{"v":1,"mailbox":true}'
+  fake_caller "$W"
   REX_BLOCK=$W term outbox_add garden:orchestrator hi
   [ "$status" -eq 0 ]
   jq -e '.from == "garden:fix-login"' "$OUTBOX"

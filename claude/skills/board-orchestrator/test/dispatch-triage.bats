@@ -353,7 +353,25 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [[ "$prompt" == *"write your report to $report"* ]]
   [[ "$prompt" == *"dispatch.sh tell"*"report triage-alpha $report"* ]]
   [[ "$prompt" == *"close triage-alpha"* ]]
+  [[ "$prompt" == *"is a relayed close"* ]]
+  has_arg "Bash(bash ~/.claude/skills/board-orchestrator/dispatch.sh left)"
+  has_arg "Read(/$HOME/.claude/skills/ok/SKILL.md)"
   [[ "$prompt" != *"Change only the repo of your card"* ]]
+}
+
+@test "left of a triage worker gives only its missing report" {
+  triage_setup
+  triage
+  [ "$status" -eq 0 ]
+  addr=$(sed -n 1p <<<"$output")
+  report=$(sed -n 2p <<<"$output")
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" left "$addr"
+  [ "$status" -eq 3 ]
+  [ "$output" = "report: none" ]
+  printf 'RESULT: DONE\n' >"$report"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" left "$addr"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
 }
 
 @test "the triage cards file has the full line of each card of the open columns" {

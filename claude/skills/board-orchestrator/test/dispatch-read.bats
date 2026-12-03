@@ -117,7 +117,11 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   [[ "$prompt" == *"write your report to $report"* ]]
   [[ "$prompt" == *"RESULT: DONE"* ]]
   [[ "$prompt" == *"close fix-login"* ]]
+  [[ "$prompt" == *"is a relayed close"* ]]
+  has_arg "Bash(bash ~/.claude/skills/board-orchestrator/dispatch.sh left)"
+  has_arg "Read(/$HOME/.claude/skills/ok/SKILL.md)"
   [[ "$prompt" == *"You read only"* ]]
+  [[ "$prompt" == *"A risk choice is the choice of the user"* ]]
   [[ "$prompt" == *"$OTHER"* ]]
   [[ "$prompt" != *"push policy of your card repo"* ]]
   [[ "$prompt" != *"Your git worktree"* ]]

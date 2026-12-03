@@ -510,8 +510,18 @@ setup_index() {
 
 OLD=9a1b2c3d-1111-4222-8333-444455556666
 
+# approve_start [SESSION] [REPO]: the mark that report makes for an approved: line of a
+# start in REPO from a yes typed in SESSION.
+approve_start() {
+  local key="${1:-$OLD}-${2:-$REPO}" mark
+  mark="$XDG_STATE_HOME/board-orchestrator-hc/approved/${key//[^A-Za-z0-9._-]/_}"
+  mkdir -p "$mark"
+  printf '%s\t%s\n' "${1:-$OLD}" "${2:-$REPO}" >"$mark/start"
+}
+
 # old_session [nolabel]: the transcript of OLD, with the question of the old worker and the
-# yes of the user, and a workers line for OLD with the slug old-card (none with nolabel).
+# yes of the user, the approval of that yes, and a workers line for OLD with the slug
+# old-card (none with nolabel).
 old_session() {
   local t="$HOME/.claude/projects/-old/$OLD.jsonl"
   mkdir -p "$(dirname "$t")"
@@ -519,6 +529,7 @@ old_session() {
     message: {role: "assistant", content: [{type: "text", text: $t}]}}' >"$t"
   jq -cn '{type: "user", isSidechain: false, message: {role: "user", content: "yes"},
     origin: {kind: "human"}, promptSource: "typed"}' >>"$t"
+  approve_start
   [ "${1:-}" = nolabel ] && return 0
   mkdir -p "$XDG_STATE_HOME/board-orchestrator-hc"
   printf 'block:old\ttask\tgarden\t%s\t%s\t%s\told-card\n' "$XDG_STATE_HOME/board-orchestrator-hc/old-card-1.md" \
@@ -589,12 +600,74 @@ fork_index() {
 }
 
 @test "start --from with no transcript starts fresh" {
+  approve_start
   start_from
   [ "$status" -eq 0 ]
   [ "$stderr" = "dispatch: no transcript of the session $OLD: the worker starts fresh." ]
   rex_args window-new
   [ "$(fork_index)" = -1 ]
   [[ "${RUN_ARGS[-1]}" != *"compacted copy"* ]]
+}
+
+@test "start --from with no approved start from the session is refused" {
+  old_session
+  rm -r "$XDG_STATE_HOME/board-orchestrator-hc/approved"
+  start_from
+  [ "$status" -eq 2 ]
+  [ "$stderr" = "dispatch: no approved start in $REPO from the session $OLD: only an approved: line of report gives --from, once. Start it with no --from." ]
+  [ ! -e "$FAKE_DIR/rex/rex-window-new-1.args" ]
+}
+
+@test "start --from with an approved start from the session for another repo is refused" {
+  old_session
+  rm -r "$XDG_STATE_HOME/board-orchestrator-hc/approved"
+  mkdir -p "$BATS_TEST_TMPDIR/other"
+  approve_start "$OLD" "$BATS_TEST_TMPDIR/other"
+  start_from
+  [ "$status" -eq 2 ]
+  [ ! -e "$FAKE_DIR/rex/rex-window-new-1.args" ]
+}
+
+@test "start --from runs after the approved: line of report" {
+  old_session
+  rm -r "$XDG_STATE_HOME/board-orchestrator-hc/approved"
+  report="$XDG_STATE_HOME/board-orchestrator-hc/old-card-1.md"
+  printf '%s\n' 'RESULT: DONE' '## Result' 'Done.' '' '## Vault changes' \
+    '1. New task: Fix login, project repo, 🟢.' >"$report"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$report"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"approved: policy=ask repo=$REPO from=$OLD title=Fix login"* ]]
+  start_from
+  [ "$status" -eq 0 ]
+  rex_args window-new
+  [ "$(fork_index)" -ge 0 ]
+}
+
+@test "a yes gives one start --from" {
+  old_session
+  start_from
+  [ "$status" -eq 0 ]
+  start_from
+  [ "$status" -eq 2 ]
+  [ "$stderr" = "dispatch: no approved start in $REPO from the session $OLD: only an approved: line of report gives --from, once. Start it with no --from." ]
+  [ ! -e "$FAKE_DIR/rex/rex-window-new-2.args" ]
+}
+
+@test "start --from that rex did not start keeps the approval" {
+  old_session
+  export FAKE_REX_WINDOW_FAIL=1
+  start_from
+  [ "$status" -eq 1 ]
+  [ -f "$(ls "$XDG_STATE_HOME"/board-orchestrator-hc/approved/*/start)" ]
+}
+
+@test "start --from that stops before the worker keeps the approval" {
+  old_session
+  rm "$REPO/.claude/settings.local.json"
+  start_from
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"no push policy"* ]]
+  [ -f "$(ls "$XDG_STATE_HOME"/board-orchestrator-hc/approved/*/start)" ]
 }
 
 @test "start --from with auto mode is a usage error" {

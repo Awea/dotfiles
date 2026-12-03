@@ -93,6 +93,46 @@ line() { printf '%s\n' "${lines[$1]}"; }
   [ "$(line 6 | jq -r .column)" = '⏳ Waiting On' ]
 }
 
+# Write the board timed.md with planned times (@@{HH:MM}).
+timed_board() {
+  cat >"$V/Boards/timed.md" <<'EOF'
+---
+kanban-plugin: board
+---
+
+## 📥 Backlog
+
+- [ ] **Timed** @{2026-12-03} @@{09:00}
+- [ ] **Bad time** @{2026-12-03} @@{9:00}
+- [ ] **Time only** @@{09:00}
+- [ ] **Late** @{2026-12-02} @@{23:00}
+- [ ] **Tomorrow** @{2026-12-04} @@{00:00}
+EOF
+}
+
+@test "board-scan cards reads the @@{HH:MM} time of a card" {
+  timed_board
+  BOARD_SCAN_NOW="2026-12-03 08:59" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" cards timed
+  [ "$status" -eq 0 ]
+  [ "$(head -n 3 <<<"$output" | jq -s -c 'map([.time, .due])')" = '[["09:00",null],[null,true],["09:00",true]]' ]
+  [ "$(line 5 | jq -r .today)" = 2026-12-03 ]
+}
+
+@test "a card of today with a time is due from that time" {
+  timed_board
+  BOARD_SCAN_NOW="2026-12-03 09:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" cards timed
+  [ "$status" -eq 0 ]
+  [ "$(line 0 | jq -c '[.title, .due]')" = '["Timed",true]' ]
+}
+
+@test "a card of an earlier date with a time is due, and a card of a later date is not" {
+  timed_board
+  BOARD_SCAN_NOW="2026-12-03 00:01" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" cards timed
+  [ "$status" -eq 0 ]
+  [ "$(line 3 | jq -c '[.title, .time, .due]')" = '["Late","23:00",true]' ]
+  [ "$(line 4 | jq -c '[.title, .time, .due]')" = '["Tomorrow","00:00",null]' ]
+}
+
 @test "board-scan card gives the exact title and context lines" {
   make_board
   run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" card main "daily check"
@@ -113,7 +153,7 @@ line() { printf '%s\n' "${lines[$1]}"; }
   run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" cards main
   [ "$status" -eq 0 ]
   [ "$(line 0 | jq -r .line)" -eq 7 ]
-  [ "$(head -n 7 <<<"$output" | jq -s -c '[.[] | keys[]] | unique - ["checked","column","context_long","date","due","line","links","mode","owner","priority","project","prompt","recurrence","recurring","title","waits"]')" = '[]' ]
+  [ "$(head -n 7 <<<"$output" | jq -s -c '[.[] | keys[]] | unique - ["checked","column","context_long","date","due","line","links","mode","owner","priority","project","prompt","recurrence","recurring","time","title","waits"]')" = '[]' ]
   [ "$(head -n 7 <<<"$output" | jq -s -c '[.[] | .[] | select(. == null or . == false)]')" = '[]' ]
   [ "$(line 2 | jq -c .)" = '{"column":"📥 Backlog","line":11,"title":"No date and no link","due":true}' ]
 }
@@ -382,6 +422,120 @@ EOF
   [[ "$stderr" == *"find BOARD TEXT"* ]]
 }
 
+# A board for like: open cards, Done cards of the last 7 days in both date forms, and an
+# old Done card.
+make_dup_board() {
+  cat >"$V/Boards/dup.md" <<'EOF'
+---
+kanban-plugin: board
+---
+
+## 📥 Backlog
+
+- [ ] 🟢 **[orchard] Answer: why is the reward probe model low now**
+	From the inbox.
+- [ ] 🟡 **[alpha] Unrelated garden work**
+
+## ⏳ Waiting On
+
+- [ ] 🟢 **[alpha] Paint the fence of the shed**
+
+## ✅ Done
+
+- [x] 🟢 **[orchard] Answer: is the reward probe model reward only $5 now?** ✅ 2026-12-02
+	Done.
+- [x] ~~🟢 **[orchard] Answer: polls of the venue chart drop**~~ ✅ Dec 2
+- [x] 🟢 **[alpha] Build the shadow profile cache layer** ✅ 2026-11-20
+EOF
+}
+
+@test "board-scan like names a Done card of the last 7 days with the same rare words" {
+  make_dup_board
+  BOARD_SCAN_NOW="2026-12-03 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like dup 'Answer: why did the reward probe model drop'
+  [ "$status" -eq 0 ]
+  [ "$output" = '«[orchard] Answer: is the reward probe model reward only $5 now?» (Done 2026-12-02)' ]
+}
+
+@test "board-scan like reads a Done date with a month name and no year" {
+  make_dup_board
+  BOARD_SCAN_NOW="2026-12-03 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like dup '[orchard] Answer: the venue chart polls'
+  [ "$status" -eq 0 ]
+  [ "$output" = '«[orchard] Answer: polls of the venue chart drop» (Done 2026-12-02)' ]
+}
+
+@test "board-scan like takes the year before for a month name date after today" {
+  make_dup_board
+  sed -i.bak 's/✅ Dec 2/✅ Dec 30/' "$V/Boards/dup.md"
+  BOARD_SCAN_NOW="2027-01-02 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like dup '[orchard] Answer: the venue chart polls'
+  [ "$status" -eq 0 ]
+  [ "$output" = '«[orchard] Answer: polls of the venue chart drop» (Done 2026-12-30)' ]
+}
+
+@test "board-scan like names an open card with its column" {
+  make_dup_board
+  BOARD_SCAN_NOW="2026-12-03 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like dup 'Paint the shed fence again'
+  [ "$status" -eq 0 ]
+  [ "$output" = '«[alpha] Paint the fence of the shed» (⏳ Waiting On)' ]
+}
+
+@test "board-scan like names no Done card older than 7 days" {
+  make_dup_board
+  BOARD_SCAN_NOW="2026-12-03 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like dup 'Build the shadow profile cache'
+  [ "$status" -eq 0 ]
+  [ "$output" = '' ]
+}
+
+@test "board-scan like names no card for one shared word or stop words only" {
+  make_dup_board
+  # fence alone scores 0.5 against the fence card: only the 2 word rule stops it.
+  BOARD_SCAN_NOW="2026-12-03 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like dup 'The fence'
+  [ "$status" -eq 0 ]
+  [ "$output" = '' ]
+  BOARD_SCAN_NOW="2026-12-03 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like dup 'Why is it now'
+  [ "$status" -eq 0 ]
+  [ "$output" = '' ]
+}
+
+@test "board-scan like takes a plural, ed or ing form and a final e as the same word" {
+  printf -- '---\nkanban-plugin: board\n---\n\n## 📥 Backlog\n\n- [ ] **[alpha] Fix the cache message issue**\n- [ ] **[alpha] Update the switchboard status page**\n- [ ] **[alpha] Unrelated garden work**\n- [ ] **[alpha] Fix the boxes**\n' >"$V/Boards/stem.md"
+  BOARD_SCAN_NOW="2026-12-03 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like stem 'Fixed a box'
+  [ "$status" -eq 0 ]
+  [ "$output" = '«[alpha] Fix the boxes» (📥 Backlog)' ]
+  BOARD_SCAN_NOW="2026-12-03 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like stem 'Fix the cached messages issues'
+  [ "$status" -eq 0 ]
+  [ "$output" = '«[alpha] Fix the cache message issue» (📥 Backlog)' ]
+  BOARD_SCAN_NOW="2026-12-03 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like stem 'Updates to switchboard statuses page'
+  [ "$status" -eq 0 ]
+  [ "$output" = '«[alpha] Update the switchboard status page» (📥 Backlog)' ]
+}
+
+@test "board-scan like names a card with the exact title of the new card" {
+  make_dup_board
+  BOARD_SCAN_NOW="2026-12-03 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like dup '[alpha] Unrelated garden work'
+  [ "$status" -eq 0 ]
+  [ "$output" = '«[alpha] Unrelated garden work» (📥 Backlog)' ]
+}
+
+@test "board-scan like skips the card of the title SKIP and names the next best card" {
+  make_dup_board
+  BOARD_SCAN_NOW="2026-12-03 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like dup 'Answer: why did the reward probe model drop' '[orchard] Answer: is the reward probe model reward only $5 now?'
+  [ "$status" -eq 0 ]
+  [ "$output" = '«[orchard] Answer: why is the reward probe model low now» (📥 Backlog)' ]
+  printf -- '---\nkanban-plugin: board\n---\n\n## 📥 Backlog\n\n- [ ] **Answer: the C:\\temp\\new path of the backup tool**\n' >"$V/Boards/slash.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like slash 'Answer: the backup tool path' 'Answer: the C:\temp\new path of the backup tool'
+  [ "$status" -eq 0 ]
+  [ "$output" = '' ]
+}
+
+@test "board-scan like with no title gives the usage, and exit 2 for no board" {
+  make_dup_board
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like dup
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"like BOARD TITLE"* ]]
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" like nope 'A title here'
+  [ "$status" -eq 2 ]
+}
+
 @test "board-scan card and cards give no Done card and no found field" {
   make_board
   run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" card main "finished"
@@ -552,6 +706,15 @@ BOARD
   [ "$(line 2 | jq -c .)" = '{"inbox":2,"boards":{"main":["Projects/alpha","Projects/beta"],"other":["Projects/delta","Projects/gamma"]}}' ]
 }
 
+@test "the inbox summary skips a Syncthing conflict copy of a board" {
+  make_board
+  make_inbox
+  cp "$V/Boards/other.md" "$V/Boards/other.sync-conflict-20261204-101010-ABCDEFG.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" inbox
+  [ "$status" -eq 0 ]
+  [ "$(line 2 | jq -c '.boards | keys')" = '["main","other"]' ]
+}
+
 @test "a Syncthing temp file in the inbox is not a message" {
   make_board
   make_inbox
@@ -608,6 +771,26 @@ section() {
   awk -v h="== $1 ==" '$0 == h { f = 1; next } /^== .* ==$/ { f = 0 } f && NF' <<<"$output"
 }
 
+@test "board-scan start names the likely duplicate of a due card and of a queue card" {
+  make_dup_board
+  fake_dispatch
+  printf '%s\n' '{"id":"20261125-101010-abcdef","from":"acme","instruction":"start","title_line":"- [ ] 🟢 **[alpha] Paint the shed fence**","context_line":"","sent":"x","live":false}' >"$D/queue.out"
+  BOARD_SCAN_NOW="2026-12-03 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start dup
+  [ "$status" -eq 0 ]
+  [ "$(section 'Due board tasks')" = "1. 🟢 [orchard] Answer: why is the reward probe model low now — [$V](file://$V) — read — likely duplicate of «[orchard] Answer: is the reward probe model reward only \$5 now?» (Done 2026-12-02)
+2. 🟡 [alpha] Unrelated garden work — no folder
+3. 🟢 [alpha] Paint the shed fence — no folder — from acme, to start — likely duplicate of «[alpha] Paint the fence of the shed» (⏳ Waiting On)" ]
+}
+
+@test "board-scan due names the likely duplicate of a due card" {
+  make_dup_board
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
+  BOARD_SCAN_NOW="2026-12-03 10:00" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" due dup "[orchard] Answer: why is the reward probe model low now"
+  [ "$status" -eq 0 ]
+  [ "$output" = "== Due board tasks ==
+1. 🟢 [orchard] Answer: why is the reward probe model low now — [$V](file://$V) — read — likely duplicate of «[orchard] Answer: is the reward probe model reward only \$5 now?» (Done 2026-12-02)" ]
+}
+
 @test "board-scan start prints the due board tasks as the numbered list of rule 4" {
   make_board
   fake_dispatch
@@ -647,6 +830,54 @@ section() {
   [ "$(section 'Due board tasks')" = "1. 🟡 [x] Answer a question — [$V]($(printf 'file://%s' "$V")) — read" ]
 }
 
+@test "board-scan due prints the start lines of the given titles only" {
+  make_board
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" due main "[alpha] Daily check" "No date and no link"
+  [ "$status" -eq 0 ]
+  [ "$output" = "== Due automatic tasks ==
+- [alpha] Daily check — task Tasks/Daily check.md — repo $BATS_TEST_TMPDIR/repo-a — prompt yes
+
+== Due board tasks ==
+1. No date and no link — no folder" ]
+}
+
+@test "board-scan due gives no line for a card of a worker of the board, live or not" {
+  make_board
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
+  mkdir -p "$XDG_STATE_HOME/board-orchestrator-hc"
+  printf 'block:0000-aaaabbbb\tauto\tmain\t/r\ts1\t/c\tdaily-check\nblock:0000-ccccdddd\ttask\tother\t/r\ts2\t/c\tno-date-and-no-link\n' \
+    >"$XDG_STATE_HOME/board-orchestrator-hc/workers"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" due main "[alpha] Daily check" "No date and no link"
+  [ "$status" -eq 0 ]
+  [ "$output" = "== Due board tasks ==
+1. No date and no link — no folder" ]
+}
+
+@test "board-scan due gives nothing for a card that waits or is not due" {
+  make_board
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" due main "[beta] Someone else" "[beta] Later work"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "board-scan due runs no dispatch.sh" {
+  make_board
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
+  printf '#!/usr/bin/env bash\ntouch "%s/ran"\n' "$BATS_TEST_TMPDIR" >"$BATS_TEST_TMPDIR/marker-dispatch"
+  BOARD_SCAN_DISPATCH="$BATS_TEST_TMPDIR/marker-dispatch" run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" due main "No date and no link"
+  [ "$status" -eq 0 ]
+  [ ! -e "$BATS_TEST_TMPDIR/ran" ]
+}
+
+@test "board-scan due with no title gives the usage" {
+  make_board
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" due main
+  [ "$status" -eq 2 ]
+  [ "$stderr" = "usage: board-scan.sh due BOARD TITLE..." ]
+}
+
 @test "board-scan start lists the cards that wait, with the reason, and the done count" {
   make_board
   fake_dispatch
@@ -674,6 +905,29 @@ Done: 2 cards." ]
   [ "$(section Inbox)" = "- _inbox/2026-11-04-173424.md — 2026-11-04 17:34 — check the PR 1219 against the backend
 - _inbox/2026-11-05-081500.md — 2026-11-05 08:15 — buy milk and eggs
 Projects of each board: main: alpha, beta; other: delta, gamma" ]
+}
+
+@test "board-scan start shows a message of this board with its board, and leaves out a message of another board" {
+  make_board
+  make_inbox
+  fake_dispatch
+  printf -- '---\nboard: main\n---\nfor main\n' >"$V/_inbox/2026-11-06-090000.md"
+  printf -- '---\nboard: other\n---\nfor other\n' >"$V/_inbox/2026-11-06-100000.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [[ "$(section Inbox)" == *"- _inbox/2026-11-06-090000.md — 2026-11-06 09:00 — board main — --- board: main --- for main"* ]]
+  [[ "$(section Inbox)" != *2026-11-06-100000* ]]
+}
+
+@test "board-scan start shows no Inbox section when each message is of another board" {
+  make_board
+  fake_dispatch
+  mkdir -p "$V/_inbox"
+  printf -- '---\nkanban-plugin: board\n---\n' >"$V/Boards/other.md"
+  printf -- '---\nboard: other\n---\nfor other\n' >"$V/_inbox/2026-11-06-100000.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"== Inbox =="* ]]
 }
 
 @test "board-scan start cuts a long inbox message at 100 characters" {
@@ -805,14 +1059,14 @@ Keep it." ]
   make_board
   fake_dispatch
   printf '%s\n' '{"id":"20261125-101010-abcdef","from":"acme","instruction":"start","title_line":"- [ ] 🟡 **[alpha] Sent card**","context_line":"\tFrom acme. [[Projects/alpha]]","sent":"x","live":false}' \
-    '{"id":"20261125-101011-abcdef","from":"trade","instruction":"save","title_line":"- [ ] 🟢 **[gamma] Saved card**","context_line":"","sent":"x","live":false}' >"$D/queue.out"
+    '{"id":"20261125-101011-abcdef","from":"orchard","instruction":"save","title_line":"- [ ] 🟢 **[gamma] Saved card**","context_line":"","sent":"x","live":false}' >"$D/queue.out"
   run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
   [ "$status" -eq 0 ]
   local repo="$BATS_TEST_TMPDIR/repo-a"
   [ "$(section 'Due board tasks')" = "1. No date and no link — no folder
 2. 🟡 [alpha] Running — [$repo](file://$repo)
 3. 🟡 [alpha] Sent card — [$repo](file://$repo) — from acme, to start
-4. 🟢 [gamma] Saved card — no folder — from trade" ]
+4. 🟢 [gamma] Saved card — no folder — from orchard" ]
   [ "$(section 'Queue cards')" = "$(jq -c . "$D/queue.out")" ]
 }
 
@@ -991,4 +1245,62 @@ home_board() {
   [ -z "$output" ]
   run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" home
   [ "$status" -eq 2 ]
+}
+
+@test "card facts tell vm_workers: false by default, true on a board with vm-workers: true" {
+  make_board
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" cards main
+  [ "$status" -eq 0 ]
+  [ "$(line "$((${#lines[@]}-1))" | jq -r .vm_workers)" = false ]
+  sed -i '0,/^kanban-plugin: board/s//kanban-plugin: board\nvm-workers: true/' "$V/Boards/main.md"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" cards main
+  [ "$(line "$((${#lines[@]}-1))" | jq -r .vm_workers)" = true ]
+}
+
+# chain_file LINE...: the chain file of the board main, in the state folder.
+chain_file() {
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
+  mkdir -p "$XDG_STATE_HOME/board-orchestrator-hc/chain"
+  printf '%s\n' "$@" >"$XDG_STATE_HOME/board-orchestrator-hc/chain/main.tsv"
+}
+
+@test "board-scan start leaves the wait and next cards of the chain out of Due board tasks, and shows the Chain section" {
+  make_board
+  fake_dispatch
+  chain_file $'wait\t[alpha] Running\t'
+  printf 'Chain: next «[alpha] Running» · 0 started, 0 skipped, 1 left.\n' >"$D/chain.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section 'Due board tasks')" = "1. No date and no link — no folder" ]
+  [ "$(section 'Chain')" = "Chain: next «[alpha] Running» · 0 started, 0 skipped, 1 left." ]
+}
+
+@test "board-scan due leaves the chain cards out, and keeps them with BOARD_SCAN_CHAIN=off" {
+  make_board
+  chain_file $'next\t[alpha] Running\t'
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" due main "[alpha] Running" "No date and no link"
+  [ "$status" -eq 0 ]
+  [ "$output" = "== Due board tasks ==
+1. No date and no link — no folder" ]
+  BOARD_SCAN_CHAIN=off run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" due main "[alpha] Running"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"1. 🟡 [alpha] Running — "* ]]
+}
+
+@test "board-scan start with no chain has no Chain section" {
+  make_board
+  fake_dispatch
+  printf 'No chain.\n' >"$D/chain.out"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"== Chain =="* ]]
+}
+
+@test "board-scan start keeps a started or skipped card of the chain in the due list" {
+  make_board
+  fake_dispatch
+  chain_file $'started\t[alpha] Running\ts-1' $'skipped\tNo date and no link\t'
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" start main
+  [ "$status" -eq 0 ]
+  [ "$(section 'Due board tasks' | wc -l)" -eq 2 ]
 }

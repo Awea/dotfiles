@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 
 load helper
+bats_require_minimum_version 1.5.0
 
 setup() {
   rex_setup
@@ -142,9 +143,30 @@ rex_status_records() { printf '{"records":%s}\n' "$2" >"$FAKE_DIR/rex/status-$1.
   rex_message "$W" "card 12"
   rex_args send
   [ "${RUN_ARGS[4]}" = "<rex from=\"${O: -8} my-board-orchestrator\">card 12</rex>" ]
+}
+
+@test "the tag names the sender from its record or workers line, not from BOARD_NAME" {
+  source "$SKILL_DIR/lib.sh"
   BOARD="my board" BOARD_NAME=worker-x rex_message "$W" hi
+  rex_args send
+  [ "${RUN_ARGS[4]}" = "<rex from=\"${O: -8} my-board-orchestrator\">hi</rex>" ]
+  export REX_BLOCK=$W
+  fake_caller "$W"
+  BOARD="my board" BOARD_NAME=my-board-orchestrator rex_message "$O" hi
   rex_args send 2
-  [ "${RUN_ARGS[4]}" = "<rex from=\"${O: -8} worker-x\">hi</rex>" ]
+  [ "${RUN_ARGS[4]}" = "<rex from=\"${W: -8} fix-login\">hi</rex>" ]
+}
+
+@test "the tag of a block with no name fails, and rex_message sends nothing" {
+  source "$SKILL_DIR/lib.sh"
+  export REX_BLOCK=block:01a1ef1f-4f92-7b07-8a51-9be2d9ae0009
+  fake_caller "$REX_BLOCK"
+  BOARD_NAME=fix-login run _rex_tag hi
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  BOARD_NAME=fix-login run rex_message "$O" hi
+  [ "$status" -eq 1 ]
+  [ -z "$(calls '^rex send ')" ]
 }
 
 @test "rex_wait gives status when the worker is idle" {
@@ -343,4 +365,55 @@ rex_status_records() { printf '{"records":%s}\n' "$2" >"$FAKE_DIR/rex/status-$1.
   [ "$(rex_prompt_state "$O")" = none ]
   # A gone block has no input box.
   [ "$(rex_prompt_state block:00000000-0000-0000-0000-00000000dead)" = none ]
+}
+
+# vm_worker [HOST]: a worker record on the remote host HOST (none: local).
+vm_worker() {
+  V=block:01a1ef15-0000-7000-8000-00000000aaaa
+  rex_record_file "$V" "$(jq -cn --arg h "${1:-}" \
+    '{board:"my board", role:"worker", session:"vm-1", rex_session:"session:r"} + (if $h != "" then {host:$h} else {} end)')"
+}
+
+@test "a VM address sends its api calls with -S" {
+  source "$SKILL_DIR/lib.sh"
+  vm_worker sandbox-demo-01
+  run term_get "$V"
+  [ -n "$(calls '^rex -S sandbox-demo-01 api call session.list_blocks')" ]
+}
+
+@test "a local address has no -S" {
+  source "$SKILL_DIR/lib.sh"
+  vm_worker
+  run term_get "$V"
+  [ -n "$(calls 'api call session.list_blocks')" ]
+  [ -z "$(calls ' -S ')" ]
+}
+
+@test "a VM host that fails gives one stderr line with the host" {
+  source "$SKILL_DIR/lib.sh"
+  vm_worker sandbox-demo-01
+  printf 'host is down\n' >"$FAKE_DIR/host-sandbox-demo-01.fail"
+  run --separate-stderr term_get "$V"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *sandbox-demo-01* ]]
+  [ "${#stderr_lines[@]}" -eq 1 ]
+}
+
+@test "rex_cp_from copies a VM file" {
+  source "$SKILL_DIR/lib.sh"
+  mkdir -p "$FAKE_DIR/host-sandbox-demo-01/root/home/awea"
+  printf 'report\n' >"$FAKE_DIR/host-sandbox-demo-01/root/home/awea/r.md"
+  run rex_cp_from sandbox-demo-01 /home/awea/r.md "$BATS_TEST_TMPDIR/r.md"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$BATS_TEST_TMPDIR/r.md")" = report ]
+}
+
+@test "term_read of a VM address with a failing host gives one stderr line with the host" {
+  source "$SKILL_DIR/lib.sh"
+  vm_worker sandbox-demo-01
+  printf 'host is down\n' >"$FAKE_DIR/host-sandbox-demo-01.fail"
+  run --separate-stderr term_read "$V"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *sandbox-demo-01* ]]
+  [ "${#stderr_lines[@]}" -eq 1 ]
 }
