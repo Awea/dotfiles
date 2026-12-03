@@ -17,10 +17,13 @@ br_setup() {
   : >"$FAKE_LOG"
   unset BOARD_RESOURCES_OFF BOARD_RESOURCES_BOARD FAKE_PSQL_FAIL FAKE_PASS_FAIL FAKE_MCP_LIST FAKE_CLAUDE_SLEEP BOARD_CHECK_TIMEOUT
   unset FAKE_PSQL_DOWN FAKE_NOMAD_FAIL FAKE_NOMAD_AT NOMAD_ADDR NOMAD_NAMESPACE NOMAD_TOKEN XDG_STATE_HOME MCP_KEEP_DIRECT
+  unset FAKE_TZKT_DOWN FAKE_TZKT_STATUS FAKE_TZKT_ENTRY FAKE_TZKT_SLEEP TZKT_TIMEOUT
   printf '~/ws/alpha\n' >"$BOARD_RESOURCES_HOME/alpha/roots"
   printf '# name pass-entry\ndb1 alpha/db-readonly/db1\n' >"$BOARD_RESOURCES_HOME/alpha/databases"
   printf '~/ws/alpha/notebooks\n' >"$BOARD_RESOURCES_HOME/alpha/notebooks"
   printf '{"mcpServers":{}}\n' >"$BOARD_RESOURCES_HOME/alpha/mcp.json"
+  printf '# network source\nmainnet alpha/tzkt/mainnet\n\nmainnet https://api.tzkt.test\nshadownet https://api.shadownet.tzkt.test\n' \
+    >"$BOARD_RESOURCES_HOME/alpha/tzkt"
   printf '{"permissions":{"allow":["Bash(board-ro *)"]}}\n' >"$BOARD_RESOURCES_HOME/alpha/settings.json"
   printf '~/ws/beta\n~/ws/beta-*\n' >"$BOARD_RESOURCES_HOME/beta/roots"
   printf '{"permissions":{"deny":["Bash(board-ro *)"]}}\n' >"$BOARD_RESOURCES_HOME/beta/settings.json"

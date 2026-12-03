@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# SessionStart hook (startup, resume) of a board task worker: check the MCP and database
-# logins of the board with board-ro check. On a failure, show it to the user in the pane
+# SessionStart hook (startup, resume) of a board task worker: check the MCP, database and
+# TzKT logins of the board with board-ro check. On a failure, show it to the user in the pane
 # and tell the worker. When all logins work, or outside a board, print nothing. Exit 0
 # always: a failed check never stops the worker. Argument auto: an automatic worker, which
 # runs with no user.

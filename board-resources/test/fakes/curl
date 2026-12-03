@@ -2,7 +2,45 @@
 # Fake curl for the Nomad API: log the call and a header read from stdin (-H @-). Answer
 # the allocations of a job and an allocation whose port "pg" is at FAKE_NOMAD_AT
 # (default 10.0.0.2:6000). Fail with FAKE_NOMAD_FAIL=1.
+# With -K -, fake a TzKT API: log the config from stdin, read the host and the path of its
+# url line, write the body to the -o file and print the HTTP status. FAKE_TZKT_DOWN lists
+# the hosts that do not answer, FAKE_TZKT_STATUS the HOST=CODE status of a host (default
+# 200). FAKE_TZKT_SLEEP waits that many seconds before the answer.
 printf 'curl %s\n' "$*" >>"$FAKE_LOG"
+case " $* " in
+  *" -K - "*)
+    config=$(cat)
+    printf 'curl-config %s\n' "$config" >>"$FAKE_LOG"
+    url=${config#*url = \"}
+    url=${url%\"*}
+    rest=${url#https://}
+    host=${rest%%/*}
+    host=${host##*@}
+    case $rest in */*) path=/${rest#*/} ;; *) path=/ ;; esac
+    out="" prev=""
+    for a in "$@"; do
+      [ "$prev" != -o ] || out=$a
+      prev=$a
+    done
+    for h in ${FAKE_TZKT_DOWN:-}; do
+      if [ "$h" = "$host" ]; then
+        echo "curl: (7) Failed to connect to $host port 443" >&2
+        exit 7
+      fi
+    done
+    [ -z "${FAKE_TZKT_SLEEP:-}" ] || sleep "$FAKE_TZKT_SLEEP"
+    code=200
+    for item in ${FAKE_TZKT_STATUS:-}; do
+      [ "${item%%=*}" != "$host" ] || code=${item#*=}
+    done
+    if [ "$code" = 200 ]; then
+      printf '{"host":"%s","path":"%s"}\n' "$host" "$path" >"$out"
+    else
+      printf '{"error":%s}\n' "$code" >"$out"
+    fi
+    printf '%s' "$code"
+    exit 0 ;;
+esac
 case " $* " in *" @- "*) printf 'header %s\n' "$(cat)" >>"$FAKE_LOG" ;; esac
 if [ "${FAKE_NOMAD_FAIL:-}" = 1 ]; then
   echo 'curl: (7) Failed to connect to nomad.test port 443' >&2

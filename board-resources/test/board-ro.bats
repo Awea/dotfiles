@@ -26,6 +26,21 @@ setup() {
   ! grep -q 'second line' "$FAKE_LOG"
 }
 
+@test "sql reads the URL of a pass entry that writes its other lines later" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_PASS_LATE=1 run board-ro sql db1 "select 1"
+  [ "$status" -eq 0 ]
+  [ "$output" = $'a,b\n1,2' ]
+}
+
+@test "sql with an empty pass entry exits and says so" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_PASS_EMPTY=1 run board-ro sql db1 "select 1"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"the pass entry of db1 is empty"* ]]
+  ! grep -q '^psql' "$FAKE_LOG"
+}
+
 @test "sql refuses a database of another board" {
   cd "$HOME/ws/beta"
   run board-ro sql db1 "select 1"
@@ -119,6 +134,50 @@ setup() {
   [[ "$output" == *"databases: none"* ]]
 }
 
+@test "list shows the MCP servers of the board in the order of its mcp.json" {
+  printf '{"mcpServers":{"zeta":{"type":"http","url":"https://z.test/mcp"},"aiven":{"type":"http","url":"https://a.test/mcp"}}}\n' \
+    >"$BOARD_RESOURCES_HOME/alpha/mcp.json"
+  cd "$HOME/ws/alpha"
+  run board-ro list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'\nmcp: zeta aiven\n'* ]]
+  [[ "$output" != *"z.test"* ]]
+}
+
+@test "list with an mcp.json that is not valid JSON points to board-ro check" {
+  printf '{"mcpServers":' >"$BOARD_RESOURCES_HOME/alpha/mcp.json"
+  cd "$HOME/ws/alpha"
+  run board-ro list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"mcp: ? (mcp.json is not valid JSON: run board-ro check)"* ]]
+}
+
+@test "list in a board with no MCP server or no mcp.json says none" {
+  cd "$HOME/ws/alpha"
+  run board-ro list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"mcp: none"* ]]
+  cd "$HOME/ws/beta"
+  run board-ro list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"mcp: none"* ]]
+}
+
+@test "list shows the TzKT networks, not the pass entries" {
+  cd "$HOME/ws/alpha/db1"
+  run board-ro list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tzkt: mainnet shadownet"* ]]
+  [[ "$output" != *"alpha/tzkt"* ]]
+}
+
+@test "list in a board with no tzkt file says none" {
+  cd "$HOME/ws/beta"
+  run board-ro list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"tzkt: none"* ]]
+}
+
 @test "notebook makes a dated file from the template in a git repo" {
   cd "$HOME/ws/alpha/db1"
   run board-ro notebook "Count the rows!"
@@ -169,7 +228,9 @@ HTTP_A='{"aiven":{"type":"http","url":"https://a.test/mcp"}}'
   mcp_list 'aiven: https://a.test/mcp (HTTP) - ✔ Connected'
   run board-ro check
   [ "$status" -eq 0 ]
-  [ "$output" = "board-ro check: all logins work (1 MCP servers, 1 databases)" ]
+  [ "$output" = "board-ro check: all logins work (1 MCP servers, 1 databases, 1 TzKT logins)" ]
+  grep -q '^curl-config .*tzkt.login.test/v1/head"' "$FAKE_LOG"
+  ! grep -q 'api\.tzkt\.test' "$FAKE_LOG"
 }
 
 @test "check reports an MCP server that needs authentication" {
@@ -270,7 +331,7 @@ HTTP_A='{"aiven":{"type":"http","url":"https://a.test/mcp"}}'
   mcp_list
   run board-ro check
   [ "$status" -eq 0 ]
-  [ "$output" = "board-ro check: all logins work (0 MCP servers, 1 databases)" ]
+  [ "$output" = "board-ro check: all logins work (0 MCP servers, 1 databases, 1 TzKT logins)" ]
   ! grep -qx mcp "$FAKE_LOG"
 }
 
@@ -297,6 +358,21 @@ HTTP_A='{"aiven":{"type":"http","url":"https://a.test/mcp"}}'
   [[ "$output" == "db db1: gpg: decryption failed: No secret key. Fix: "* ]]
   [[ "$output" == *gpg-unlock* ]]
   [[ "$output" == *"alpha/db-readonly/db1"* ]]
+  ! grep -q '^psql' "$FAKE_LOG"
+}
+
+@test "check reads the URL of a pass entry that writes its other lines later" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_PASS_LATE=1 run board-ro check
+  [ "$status" -eq 0 ]
+  [ "$output" = "board-ro check: all logins work (0 MCP servers, 1 databases, 1 TzKT logins)" ]
+}
+
+@test "check reports an empty pass entry" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_PASS_EMPTY=1 run board-ro check
+  [ "$status" -eq 1 ]
+  [[ "$output" == "db db1: the pass entry is empty. Fix: "* ]]
   ! grep -q '^psql' "$FAKE_LOG"
 }
 
@@ -441,7 +517,7 @@ nomad_db() {
   cd "$HOME/ws/alpha"
   FAKE_PSQL_DOWN=db.test run board-ro check
   [ "$status" -eq 0 ]
-  [ "$output" = "board-ro check: all logins work (0 MCP servers, 1 databases)" ]
+  [ "$output" = "board-ro check: all logins work (0 MCP servers, 1 databases, 1 TzKT logins)" ]
   [ "$(cat "$HOME/.local/state/board-ro/alpha/db1.addr")" = 10.0.0.2:6000 ]
 }
 
@@ -522,4 +598,234 @@ nomad_db() {
   NOMAD_TOKEN=tok123 FAKE_PSQL_DOWN=db.test run board-ro sql db1 "select 1"
   [ "$status" -eq 0 ]
   ! grep -q 'tok123' "$FAKE_LOG"
+}
+
+@test "tzkt GETs the path on the first source and prints the body" {
+  cd "$HOME/ws/alpha/db1"
+  run board-ro tzkt mainnet /v1/head
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"host":"tzkt.login.test","path":"/v1/head"}' ]
+  grep -qF 'tzkt.login.test/v1/head"' "$FAKE_LOG"
+}
+
+@test "tzkt sends the login on stdin, not in the arguments" {
+  cd "$HOME/ws/alpha/db1"
+  run board-ro tzkt mainnet /v1/head
+  line=$(grep '^curl ' "$FAKE_LOG")
+  [[ "$line" == *" -K -"* ]]
+  [[ "$line" == *"--proto =https"* ]]
+  [[ "$line" == *"--globoff"* ]]
+  [[ "$line" == *"-m 30"* ]]
+  [[ "$line" != *"u:p"* ]]
+  [[ "$line" != *" -L"* ]]
+  [[ "$line" != *" -X"* ]]
+  [[ "$line" != *" -d"* ]]
+  grep -q '^curl-config .*u:p%40ss@tzkt.login.test/v1/head' "$FAKE_LOG"
+}
+
+@test "tzkt runs pass with no pinentry" {
+  cd "$HOME/ws/alpha/db1"
+  run board-ro tzkt mainnet /v1/head
+  grep -qx 'pass show alpha/tzkt/mainnet' "$FAKE_LOG"
+  grep -qx 'PASSWORD_STORE_GPG_OPTS=--pinentry-mode error' "$FAKE_LOG"
+}
+
+@test "tzkt goes to the next source on a skip status and tells it" {
+  cd "$HOME/ws/alpha/db1"
+  for code in 401 403 429 500 503; do
+    FAKE_TZKT_STATUS="tzkt.login.test=$code" run board-ro tzkt mainnet /v1/head
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"board-ro: tzkt mainnet alpha/tzkt/mainnet: HTTP $code, next source"* ]]
+    [[ "$output" == *'{"host":"api.tzkt.test","path":"/v1/head"}' ]]
+    [[ "$output" != *"u:p"* ]]
+  done
+}
+
+@test "tzkt prints only the body of the source that answers" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_TZKT_STATUS=tzkt.login.test=403 run board-ro tzkt mainnet /v1/head
+  [ "$status" -eq 0 ]
+  [[ "$output" != *'"error"'* ]]
+}
+
+@test "tzkt goes to the next source when the connection fails" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_TZKT_DOWN=tzkt.login.test run board-ro tzkt mainnet /v1/head
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"alpha/tzkt/mainnet: curl: (7)"* ]]
+  [[ "$output" == *'{"host":"api.tzkt.test","path":"/v1/head"}' ]]
+}
+
+@test "tzkt goes to the next source when the pass entry fails" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_PASS_FAIL=1 run board-ro tzkt mainnet /v1/head
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"alpha/tzkt/mainnet: gpg: decryption failed"* ]]
+  [[ "$output" == *'{"host":"api.tzkt.test","path":"/v1/head"}' ]]
+}
+
+@test "tzkt reads the URL of a pass entry that writes its other lines later" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_PASS_LATE=1 run board-ro tzkt mainnet /v1/head
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"host":"tzkt.login.test","path":"/v1/head"}' ]
+}
+
+@test "tzkt skips an empty pass entry" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_PASS_EMPTY=1 run board-ro tzkt mainnet /v1/head
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"alpha/tzkt/mainnet: the pass entry is empty, next source"* ]]
+  [[ "$output" == *'{"host":"api.tzkt.test","path":"/v1/head"}' ]]
+}
+
+@test "tzkt skips a pass entry that is not an https URL" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_TZKT_ENTRY=http://u:p@x.test run board-ro tzkt mainnet /v1/head
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the pass entry is not an https URL"* ]]
+  [[ "$output" != *"x.test"* ]]
+  ! grep -q 'x\.test' "$FAKE_LOG"
+}
+
+@test "tzkt escapes a quote and a backslash in the login" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_TZKT_ENTRY='https://u:p"q\r@tzkt.login.test' run board-ro tzkt mainnet /v1/head
+  [ "$status" -eq 0 ]
+  grep -qF 'url = "https://u:p\"q\\r@tzkt.login.test/v1/head"' "$FAKE_LOG"
+}
+
+@test "tzkt stops on HTTP 404 and prints the body on stderr" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_TZKT_STATUS=tzkt.login.test=404 run board-ro tzkt mainnet /v1/nope
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"HTTP 404"* ]]
+  [[ "$output" == *'{"error":404}'* ]]
+  [ "$(grep -c '^curl-config' "$FAKE_LOG")" -eq 1 ]
+}
+
+@test "tzkt exits 1 when each source fails" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_TZKT_STATUS="tzkt.login.test=503 api.tzkt.test=503" run board-ro tzkt mainnet /v1/head
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"board-ro: tzkt mainnet: each source failed"* ]]
+}
+
+@test "tzkt uses only the sources of the network" {
+  cd "$HOME/ws/alpha/db1"
+  run board-ro tzkt shadownet /v1/head
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"host":"api.shadownet.tzkt.test","path":"/v1/head"}' ]
+  ! grep -q '^pass show' "$FAKE_LOG"
+}
+
+@test "tzkt gives curl the time limit of TZKT_TIMEOUT" {
+  cd "$HOME/ws/alpha/db1"
+  TZKT_TIMEOUT=5 run board-ro tzkt mainnet /v1/head
+  grep -q '^curl .*-m 5 ' "$FAKE_LOG"
+}
+
+@test "tzkt refuses a path with no leading slash" {
+  cd "$HOME/ws/alpha/db1"
+  run board-ro tzkt mainnet @evil.test/x
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"the path does not start with /: @evil.test/x"* ]]
+  ! grep -q '^curl' "$FAKE_LOG"
+}
+
+@test "tzkt refuses a path with a space" {
+  cd "$HOME/ws/alpha/db1"
+  run board-ro tzkt mainnet '/v1/x y'
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"the path holds a space or a control character"* ]]
+  ! grep -q '^curl' "$FAKE_LOG"
+}
+
+@test "tzkt refuses a path with a control character" {
+  cd "$HOME/ws/alpha/db1"
+  run board-ro tzkt mainnet $'/v1/x\001'
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"the path holds a space or a control character"* ]]
+  ! grep -q '^curl' "$FAKE_LOG"
+}
+
+@test "tzkt goes to the next source after a line with no source" {
+  printf 'mainnet\nmainnet https://api.tzkt.test\n' >"$BOARD_RESOURCES_HOME/alpha/tzkt"
+  cd "$HOME/ws/alpha/db1"
+  run board-ro tzkt mainnet /v1/head
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"board-ro: tzkt mainnet: a line has no source, next source"* ]]
+  [[ "$output" == *'{"host":"api.tzkt.test","path":"/v1/head"}' ]]
+  ! grep -q '^pass' "$FAKE_LOG"
+}
+
+@test "tzkt with an unknown network exits 2" {
+  cd "$HOME/ws/alpha/db1"
+  run board-ro tzkt ghostnet /v1/head
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"no TzKT network ghostnet in the board alpha"* ]]
+}
+
+@test "tzkt in a board with no tzkt file exits 2" {
+  cd "$HOME/ws/beta"
+  run board-ro tzkt mainnet /v1/head
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"the board beta has no tzkt file"* ]]
+}
+
+@test "tzkt with a missing path exits 2" {
+  cd "$HOME/ws/alpha/db1"
+  run board-ro tzkt mainnet
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"board-ro tzkt NETWORK PATH"* ]]
+}
+
+@test "check reports a TzKT login that gets HTTP 401" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_TZKT_STATUS=tzkt.login.test=401 run board-ro check
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"tzkt mainnet alpha/tzkt/mainnet: HTTP 401. Fix: renew the login in the pass entry alpha/tzkt/mainnet."* ]]
+  [[ "$output" != *"u:p"* ]]
+}
+
+@test "check reports a TzKT pass entry that fails" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_PASS_FAIL=1 run board-ro check
+  [ "$status" -eq 1 ]
+  line=$(printf '%s\n' "$output" | grep '^tzkt ')
+  [[ "$line" == "tzkt mainnet alpha/tzkt/mainnet: gpg: decryption failed"* ]]
+  [[ "$line" == *"gpg-unlock"* ]]
+}
+
+@test "check reports a TzKT host that does not answer" {
+  cd "$HOME/ws/alpha/db1"
+  FAKE_TZKT_DOWN=tzkt.login.test run board-ro check
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"tzkt mainnet alpha/tzkt/mainnet: curl: (7) "*"Fix: check the host in the pass entry alpha/tzkt/mainnet."* ]]
+}
+
+@test "check gives the TzKT read a time limit of 10 s" {
+  cd "$HOME/ws/alpha/db1"
+  run board-ro check
+  grep -q '^curl .*-m 10 .*-K -' "$FAKE_LOG"
+}
+
+@test "check reports a TzKT line with no source" {
+  printf 'mainnet\nmainnet alpha/tzkt/mainnet\n' >"$BOARD_RESOURCES_HOME/alpha/tzkt"
+  cd "$HOME/ws/alpha/db1"
+  run board-ro check
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"tzkt mainnet: a line has no source. Fix: add a source to the line mainnet of the board file tzkt."* ]]
+  [[ "$output" != *"pass entry ."* ]]
+}
+
+@test "check reads the TzKT pass sources at the same time and reports them in file order" {
+  printf 'mainnet alpha/tzkt/one\nmainnet alpha/tzkt/two\nshadownet alpha/tzkt/three\n' \
+    >"$BOARD_RESOURCES_HOME/alpha/tzkt"
+  cd "$HOME/ws/alpha/db1"
+  SECONDS=0
+  FAKE_TZKT_SLEEP=2 FAKE_TZKT_STATUS=tzkt.login.test=401 run board-ro check
+  [ "$SECONDS" -lt 5 ]
+  [ "$status" -eq 1 ]
+  [ "$(printf '%s\n' "$output" | grep '^tzkt ' | cut -d: -f1)" = $'tzkt mainnet alpha/tzkt/one\ntzkt mainnet alpha/tzkt/two\ntzkt shadownet alpha/tzkt/three' ]
 }

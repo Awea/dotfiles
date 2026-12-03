@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Read the live data of the board of the current folder, with read-only access only.
 #   board-ro sql DB QUERY   run QUERY on the database DB of the board, print CSV
-#   board-ro list           print the board, its databases and its notebooks folder
+#   board-ro list           print the board, its databases, its MCP servers, its notebooks
+#                           folder and its TzKT networks
 #   board-ro notebook TOPIC make a Livebook notebook for TOPIC, print its path
-#   board-ro check          check the MCP and database logins of the board, print each
+#   board-ro tzkt NETWORK PATH
+#                           GET PATH on the TzKT API of NETWORK, print the body
+#   board-ro check          check the MCP, database and TzKT logins of the board, print each
 #                           failure with its fix (exit 1)
 # BOARD_RESOURCES_BOARD=<board> gives the board, in place of the board of the folder.
 # Exit 2: no board, an unknown database or a wrong use.
@@ -15,13 +18,19 @@
 # file nomad gives the Nomad address and namespace (lines "addr URL" and "namespace NS"),
 # else NOMAD_ADDR and NOMAD_NAMESPACE. NOMAD_TOKEN goes in a header, only to the address of
 # NOMAD_ADDR. The fallback needs a postgres:// URL in the pass entry.
+#
+# A line of the tzkt file: NETWORK SOURCE. A SOURCE is a public https:// URL, or a pass
+# entry whose line 1 is https://USER:PASSWORD@HOST. board-ro tries the sources of NETWORK
+# in file order. It goes to the next source when the pass entry fails, curl fails, or the
+# HTTP status is 401, 403, 429 or 5xx. The time limit of each GET is TZKT_TIMEOUT seconds
+# (default 30).
 set -euo pipefail
 here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 # shellcheck source=../lib.sh source-path=SCRIPTDIR
 source "$here/../lib.sh"
 
 usage() {
-  printf 'usage: board-ro sql DB QUERY | board-ro list | board-ro notebook TOPIC | board-ro check\n' >&2
+  printf 'usage: board-ro sql DB QUERY | board-ro list | board-ro notebook TOPIC | board-ro tzkt NETWORK PATH | board-ro check\n' >&2
   exit 2
 }
 
@@ -180,7 +189,10 @@ cmd_sql() {
     if [ "$name" = "$db" ]; then found=$entry; break; fi
   done < <(databases)
   [ -n "$found" ] || die "no database $db in the board $board (run board-ro list)"
-  url=$(pass show "$found" | head -n 1)
+  # The whole entry, then its first line: with pipefail, a head that exits first can fail
+  # pass with SIGPIPE.
+  url=$(pass show "$found")
+  url=${url%%$'\n'*}
   [ -n "$url" ] || die "the pass entry of $db is empty"
   err=$(mktemp "${TMPDIR:-/tmp}/board-ro.XXXXXX")
   # shellcheck disable=SC2064 # Expand err now.
@@ -192,11 +204,17 @@ cmd_sql() {
 
 cmd_list() {
   [ $# -eq 0 ] || usage
-  local names nb
+  local names nb f mcp="" nets
   need_board
   names=$(databases | awk '{print $1}' | paste -sd ' ' -)
   nb=$(board_notebooks "$board") || nb=none
-  printf 'board: %s\ndatabases: %s\nnotebooks: %s\n' "$board" "${names:-none}" "$nb"
+  if f=$(board_file "$board" mcp.json); then
+    mcp=$(jq -r '.mcpServers // {} | keys_unsorted | join(" ")' "$f" 2>/dev/null) \
+      || mcp="? (mcp.json is not valid JSON: run board-ro check)"
+  fi
+  nets=$(tzkt_lines | awk '!seen[$1]++ {print $1}' | paste -sd ' ' -)
+  printf 'board: %s\ndatabases: %s\nmcp: %s\nnotebooks: %s\ntzkt: %s\n' \
+    "$board" "${names:-none}" "${mcp:-none}" "$nb" "${nets:-none}"
 }
 
 cmd_notebook() {
@@ -214,6 +232,94 @@ cmd_notebook() {
       "$here/../notebook-template.livemd" >"$file"
   fi
   printf '%s\n' "$file"
+}
+
+# tzkt_lines: print "network source" for each line of the board file tzkt.
+tzkt_lines() {
+  local f
+  f=$(board_file "$board" tzkt) || return 0
+  grep -vE '^[[:space:]]*(#|$)' "$f" || true
+}
+
+# tzkt_base SOURCE: print the base URL of SOURCE with no trailing /. Exit 1 with the reason
+# on stderr. The reason never holds the URL of a pass entry: it holds the login.
+tzkt_base() {
+  local url
+  case $1 in
+    https://*) printf '%s\n' "${1%/}"; return 0 ;;
+    *://*) printf 'the source is not an https URL\n' >&2; return 1 ;;
+  esac
+  # No pinentry: a locked gpg agent fails at once. The whole entry, then its first line,
+  # as in cmd_sql.
+  url=$(PASSWORD_STORE_GPG_OPTS='--pinentry-mode error' pass show "$1" </dev/null) || return 1
+  url=${url%%$'\n'*}
+  case $url in
+    '') printf 'the pass entry is empty\n' >&2; return 1 ;;
+    https://*) printf '%s\n' "${url%/}" ;;
+    *) printf 'the pass entry is not an https URL\n' >&2; return 1 ;;
+  esac
+}
+
+# tzkt_get BASE PATH OUT SECS: GET BASE PATH, write the body to OUT, print the HTTP status.
+# The URL goes to curl in a config on stdin, so no process list shows the login. -q: no
+# ~/.curlrc adds an option.
+tzkt_get() {
+  local url
+  url=$(printf '%s' "$1$2" | sed 's/[\\"]/\\&/g')
+  printf 'url = "%s"\n' "$url" |
+    curl -q -sS --proto =https --globoff -m "$4" -o "$3" -w '%{http_code}' -K -
+}
+
+# first_err FILE: the first line of FILE that is not blank, with no final period.
+first_err() {
+  local err
+  err=$(grep -v '^[[:space:]]*$' "$1" | head -n 1) || true
+  printf '%s\n' "${err%.}"
+}
+
+cmd_tzkt() {
+  [ $# -eq 2 ] || usage
+  local net=$1 path=$2 secs=${TZKT_TIMEOUT:-30} found="" tmp n src base code status
+  # A PATH that does not start with / can change the host, for example @evil.test/x.
+  case $path in /*) ;; *) die "the path does not start with /: $path" ;; esac
+  case $path in *[[:space:][:cntrl:]]*) die "the path holds a space or a control character" ;; esac
+  need_board
+  board_file "$board" tzkt >/dev/null || die "the board $board has no tzkt file"
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/board-ro.XXXXXX")
+  # shellcheck disable=SC2064 # Expand tmp now.
+  trap "rm -rf '$tmp'" EXIT
+  while read -r n src _ <&3; do
+    [ "$n" = "$net" ] || continue
+    found=1
+    if [ -z "$src" ]; then
+      printf 'board-ro: tzkt %s: a line has no source, next source\n' "$net" >&2
+      continue
+    fi
+    if ! base=$(tzkt_base "$src" 2>"$tmp/err"); then
+      printf 'board-ro: tzkt %s %s: %s, next source\n' "$net" "$src" "$(first_err "$tmp/err")" >&2
+      continue
+    fi
+    status=0
+    code=$(tzkt_get "$base" "$path" "$tmp/body" "$secs" 2>"$tmp/err") || status=$?
+    if [ "$status" -ne 0 ]; then
+      printf 'board-ro: tzkt %s %s: %s, next source\n' "$net" "$src" "$(first_err "$tmp/err")" >&2
+      continue
+    fi
+    case $code in
+      2??)
+        cat "$tmp/body"
+        return 0 ;;
+      401 | 403 | 429 | 5??)
+        printf 'board-ro: tzkt %s %s: HTTP %s, next source\n' "$net" "$src" "$code" >&2 ;;
+      *)
+        printf 'board-ro: tzkt %s %s: HTTP %s\n' "$net" "$src" "$code" >&2
+        cat "$tmp/body" >&2
+        return 1 ;;
+    esac
+  done 3< <(tzkt_lines)
+  [ -n "$found" ] || die "no TzKT network $net in the board $board (run board-ro list)"
+  printf 'board-ro: tzkt %s: each source failed\n' "$net" >&2
+  return 1
 }
 
 # mcp_fix NAME STATUS CONFIG: the fix of the MCP server NAME with STATUS. CONFIG is the
@@ -287,18 +393,18 @@ check_dbs() {
   local tmp=$1 n=0 name entry job label url err nomad
   while read -r name entry job label _ <&3; do
     n=$((n + 1))
-    # No pinentry: a locked gpg agent fails at once.
-    if ! url=$(PASSWORD_STORE_GPG_OPTS='--pinentry-mode error' pass show "$entry" 2>"$tmp/db.err" </dev/null | head -n 1) \
-      || [ -z "$url" ]; then
-      err=$(grep -v '^[[:space:]]*$' "$tmp/db.err" | head -n 1) || true
-      err=${err%.}
+    # No pinentry: a locked gpg agent fails at once. The whole entry, then its first line,
+    # as in cmd_sql.
+    url=$(PASSWORD_STORE_GPG_OPTS='--pinentry-mode error' pass show "$entry" 2>"$tmp/db.err" </dev/null) || url=""
+    url=${url%%$'\n'*}
+    if [ -z "$url" ]; then
+      err=$(first_err "$tmp/db.err")
       printf 'db %s: %s. Fix: run gpg-unlock, or add the pass entry %s.\n' "$name" "${err:-the pass entry is empty}" "$entry"
       continue
     fi
     if ! PGCONNECT_TIMEOUT=5 NOMAD_READ_TIMEOUT=5 \
       db_query "$name" "$url" "$job" "$label" "$tmp/db.err" 'select 1' >/dev/null </dev/null; then
-      err=$(grep -v '^[[:space:]]*$' "$tmp/db.err" | head -n 1) || true
-      err=${err%.}
+      err=$(first_err "$tmp/db.err")
       nomad=$(grep '^board-ro: Nomad: ' "$tmp/db.err" | head -n 1) || true
       if [ -n "$nomad" ]; then
         nomad=${nomad#board-ro: }
@@ -312,23 +418,80 @@ check_dbs() {
   echo "$n" >"$tmp/db.n"
 }
 
+# check_tzkt_one TMP I NET SRC: print a line when the GET of /v1/head on the pass source
+# SRC of the network NET fails. I names its files in TMP.
+check_tzkt_one() {
+  local tmp=$1 i=$2 net=$3 src=$4 base code err status=0
+  if ! base=$(tzkt_base "$src" 2>"$tmp/tzkt.$i.err" </dev/null); then
+    err=$(first_err "$tmp/tzkt.$i.err")
+    case $err in
+      'the pass entry is'*)
+        printf 'tzkt %s %s: %s. Fix: put https://USER:PASSWORD@HOST on line 1 of the pass entry %s.\n' \
+          "$net" "$src" "$err" "$src" ;;
+      *)
+        printf 'tzkt %s %s: %s. Fix: run gpg-unlock, or add the pass entry %s.\n' \
+          "$net" "$src" "${err:-pass failed}" "$src" ;;
+    esac
+    return 0
+  fi
+  code=$(tzkt_get "$base" /v1/head "$tmp/tzkt.$i.body" 10 2>"$tmp/tzkt.$i.err") || status=$?
+  if [ "$status" -ne 0 ]; then
+    err=$(first_err "$tmp/tzkt.$i.err")
+    printf 'tzkt %s %s: %s. Fix: check the host in the pass entry %s.\n' "$net" "$src" "${err:-curl failed}" "$src"
+    return 0
+  fi
+  case $code in
+    2??) ;;
+    401 | 403)
+      printf 'tzkt %s %s: HTTP %s. Fix: renew the login in the pass entry %s.\n' "$net" "$src" "$code" "$src" ;;
+    *)
+      printf 'tzkt %s %s: HTTP %s. Fix: check the host in the pass entry %s.\n' "$net" "$src" "$code" "$src" ;;
+  esac
+}
+
+# check_tzkt TMP: print a line for each TzKT pass source of the board whose GET of /v1/head
+# fails, in file order. Write the number of pass sources to TMP/tzkt.n. A public source has
+# no login. The sources run at the same time, so the check stays in the time limit of
+# hooks/logins.sh of the board orchestrator.
+check_tzkt() {
+  local tmp=$1 n=0 i=0 j net src
+  while read -r net src _ <&3; do
+    i=$((i + 1))
+    if [ -z "$src" ]; then
+      printf 'tzkt %s: a line has no source. Fix: add a source to the line %s of the board file tzkt.\n' \
+        "$net" "$net" >"$tmp/tzkt.$i.out"
+      continue
+    fi
+    case $src in *://*) continue ;; esac
+    n=$((n + 1))
+    check_tzkt_one "$tmp" "$i" "$net" "$src" >"$tmp/tzkt.$i.out" 2>&1 &
+  done 3< <(tzkt_lines)
+  wait
+  for ((j = 1; j <= i; j++)); do
+    [ ! -f "$tmp/tzkt.$j.out" ] || cat "$tmp/tzkt.$j.out"
+  done
+  echo "$n" >"$tmp/tzkt.n"
+}
+
 cmd_check() {
   [ $# -eq 0 ] || usage
-  local tmp nm nd
+  local tmp nm nd nt
   need_board
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/board-check.XXXXXX")
   # shellcheck disable=SC2064 # Expand tmp now.
   trap "rm -rf '$tmp'" EXIT
   check_mcp "$tmp" >"$tmp/mcp.out" 2>&1 &
   check_dbs "$tmp" >"$tmp/db.out" 2>&1 &
+  check_tzkt "$tmp" >"$tmp/tzkt.out" 2>&1 &
   wait
-  if [ -s "$tmp/mcp.out" ] || [ -s "$tmp/db.out" ]; then
-    cat "$tmp/mcp.out" "$tmp/db.out"
+  if [ -s "$tmp/mcp.out" ] || [ -s "$tmp/db.out" ] || [ -s "$tmp/tzkt.out" ]; then
+    cat "$tmp/mcp.out" "$tmp/db.out" "$tmp/tzkt.out"
     exit 1
   fi
   nm=$(cat "$tmp/mcp.n" 2>/dev/null) || nm='?'
   nd=$(cat "$tmp/db.n" 2>/dev/null) || nd='?'
-  printf 'board-ro check: all logins work (%s MCP servers, %s databases)\n' "$nm" "$nd"
+  nt=$(cat "$tmp/tzkt.n" 2>/dev/null) || nt='?'
+  printf 'board-ro check: all logins work (%s MCP servers, %s databases, %s TzKT logins)\n' "$nm" "$nd" "$nt"
 }
 
 [ $# -ge 1 ] || usage
@@ -338,6 +501,7 @@ case $cmd in
   sql) cmd_sql "$@" ;;
   list) cmd_list "$@" ;;
   notebook) cmd_notebook "$@" ;;
+  tzkt) cmd_tzkt "$@" ;;
   check) cmd_check "$@" ;;
   *) usage ;;
 esac

@@ -127,9 +127,9 @@ human. The agent reads `SKILL.md`, and `start.md`, `shorten.md`, `boards.md`,
   like a task worker. `left` checks only its report.
 - A task worker in a board folder gets the SessionStart hook `hooks/logins.sh` (startup and
   resume, time-out 30 s). It runs `board-ro check` for the board MCP servers, the repo
-  `.mcp.json` servers and the board databases. When a login fails, the pane shows the
-  failures and their fixes, and the worker asks the user for the fix when the work needs
-  that login. A triage worker does not get the hook.
+  `.mcp.json` servers, the board databases and the TzKT logins of the board. When a login
+  fails, the pane shows the failures and their fixes, and the worker asks the user for the
+  fix when the work needs that login. A triage worker does not get the hook.
 - Only one orchestrator of a board runs at a time. To restart, close the old orchestrator
   first (alt-shift-x). Each start is a new session that starts at rule 1.
 - `dispatch.sh start` keeps the full first prompt of a worker (the card and the footer) in

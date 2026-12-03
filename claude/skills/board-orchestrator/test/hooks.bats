@@ -548,7 +548,7 @@ logins() {
 }
 
 @test "logins says nothing when all logins work" {
-  logins 0 'board-ro check: all logins work (1 MCP servers, 1 databases)'
+  logins 0 'board-ro check: all logins work (1 MCP servers, 1 databases, 1 TzKT logins)'
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }

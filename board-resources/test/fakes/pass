@@ -1,10 +1,23 @@
 #!/usr/bin/env bash
-# Fake pass: log the call and the gpg options, print a connection URL, or fail with
-# FAKE_PASS_FAIL=1.
+# Fake pass: log the call and the gpg options, print a connection URL (a TzKT URL for an
+# entry that holds tzkt, FAKE_TZKT_ENTRY), or fail with FAKE_PASS_FAIL=1.
+# FAKE_PASS_EMPTY=1 prints nothing. FAKE_PASS_LATE=1 writes the second line after the
+# reader of the first line can be gone.
 printf 'pass %s\n' "$*" >>"$FAKE_LOG"
 printf 'PASSWORD_STORE_GPG_OPTS=%s\n' "${PASSWORD_STORE_GPG_OPTS:-}" >>"$FAKE_LOG"
 if [ "${FAKE_PASS_FAIL:-}" = 1 ]; then
   echo 'gpg: decryption failed: No secret key' >&2
   exit 2
 fi
-printf 'postgres://ro:secret@db.test/x\nsecond line\n'
+[ "${FAKE_PASS_EMPTY:-}" = 1 ] && exit 0
+case $* in
+  *tzkt*) url=${FAKE_TZKT_ENTRY:-https://u:p%40ss@tzkt.login.test/} ;;
+  *) url=postgres://ro:secret@db.test/x ;;
+esac
+if [ "${FAKE_PASS_LATE:-}" = 1 ]; then
+  printf '%s\n' "$url"
+  sleep 0.5
+  printf 'second line\n'
+  exit 0
+fi
+printf '%s\nsecond line\n' "$url"
