@@ -102,6 +102,13 @@ in
     # Start/restart changed systemd user services automatically on `switch`.
     startServices = "sd-switch";
 
+    # The switch asks `systemctl --user is-system-running` before sd-switch. The Nix
+    # systemctl talks only to $XDG_RUNTIME_DIR/systemd/private and does not fall back
+    # to the user D-Bus. When that socket refuses it, the switch writes "User systemd
+    # daemon not running" and starts no unit. The systemctl of the host matches the
+    # running user systemd and falls back to D-Bus.
+    systemctlPath = "/usr/bin/systemctl";
+
     # Free disk space every day, only when / has less than 100G free.
     # The script lives in the dotfiles: bin.symlink/prune-disk.
     services.prune-disk = {
@@ -148,6 +155,21 @@ in
         OnUnitActiveSec = "10min";
       };
       Install.WantedBy = [ "timers.target" ];
+    };
+
+    # Forward the socket of the Mac Rex server to %t/rex-mac.sock, over SSH and ZeroTier:
+    # Renux and `rex hosts` reach the host mac there, and the Mac opens no Rex port.
+    # mac is a Host of ~/.ssh/config, which is not in the dotfiles. BatchMode: a service
+    # cannot answer an SSH prompt. ServerAlive ends ssh 30 s after the link goes down, and
+    # the restart connects again when the Mac comes back.
+    services.rex-mac-forward = {
+      Unit.Description = "Forward the Rex server socket of the Mac";
+      Service = {
+        ExecStart = ''/usr/bin/ssh -N -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -L "%t/rex-mac.sock:/Users/awea/Library/Application Support/rex/server.sock" mac'';
+        Restart = "always";
+        RestartSec = 15;
+      };
+      Install.WantedBy = [ "default.target" ];
     };
   };
 
