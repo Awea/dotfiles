@@ -1,0 +1,4 @@
+# Public phrases for the pre-push hook: common words that hold a private name as a whole
+# word, for example after a hyphen. A name inside one of these phrases passes. One phrase on
+# each line, in any case. # starts a comment.
+trade-off

@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# pre-push hook of the dotfiles: refuse a push that adds a private name, as the repo is public.
+# The private names are the board folders in $BOARD_RESOURCES_HOME (board-resources/lib.sh)
+# and the lines of the file private-words in each board folder (# starts a comment). They are
+# in the vault, so the names stay out of this repo. The check reads the refs of the push, the
+# message of a pushed tag, and each commit that no remote has: its added lines, its file paths,
+# its message, its author and its committer. A name matches as a whole word, in any case.
+# A name inside a phrase of the file public-phrases next to this file passes, for example a
+# common word with a hyphen.
+# A failed git call refuses the push. git push --no-verify skips the check.
+# make links installs it as a link in the hooks folder of the main checkout.
+set -euo pipefail
+
+skip="Push with git push --no-verify only when you are sure that the push is not private."
+# A failed git call refuses the push: an empty list of commits must not pass.
+told=0
+tmp=""
+trap 'status=$?; [ -z "$tmp" ] || rm -f "$tmp"
+  if [ "$status" -ne 0 ] && [ "$told" = 0 ]; then
+    printf "pre-push: the private name check failed.\n%s\n" "$skip" >&2
+  fi' EXIT
+
+# The folder of this file, also through a link in .git/hooks (readlink -f is GNU only).
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+# shellcheck source=../../board-resources/lib.sh source-path=SCRIPTDIR
+. "$(cd -P "$(dirname "$self")/../.." && pwd)/board-resources/lib.sh"
+
+names=$(
+  for dir in "$BOARD_RESOURCES_HOME"/*/; do
+    [ -d "$dir" ] || continue
+    basename "$dir"
+    if [ -f "$dir/private-words" ]; then
+      sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^#/d' -e '/^$/d' "$dir/private-words"
+    fi
+  done
+)
+if [ -z "$names" ]; then
+  told=1
+  printf 'pre-push: no private names to check: %s has no board folder.\n%s\n' \
+    "$BOARD_RESOURCES_HOME" "$skip" >&2
+  exit 1
+fi
+
+phrases=""
+if [ -f "$(dirname "$self")/public-phrases" ]; then
+  phrases=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^#/d' -e '/^$/d' \
+    "$(dirname "$self")/public-phrases")
+fi
+
+# The push lines of git: <local ref> <local sha> <remote ref> <remote sha>.
+pushes=$(cat)
+
+# The commits of the push that no remote has. A commit on a remote is already public.
+commits() {
+  local lsha rsha
+  while read -r _ lsha _ rsha; do
+    case $lsha in *[!0]*) ;; *) continue ;; esac # a delete
+    # A tag gives its commit. A push of a blob or a tree has no commit to check: refuse it.
+    lsha=$(git rev-parse --verify -q "$lsha^{commit}") || return 1
+    # The remote ref of the push, when this repo has its commit, also with stale remote refs.
+    if git cat-file -e "$rsha^{commit}" 2>/dev/null; then
+      git rev-list "$lsha" "^$rsha" --not --remotes || return 1
+    else
+      git rev-list "$lsha" --not --remotes || return 1
+    fi
+  done <<EOF
+$pushes
+EOF
+}
+
+# records: one line for each text that the push adds: "<label><TAB><text>".
+records() {
+  local lref lsha rref c short list
+  while read -r lref lsha rref _; do
+    case $lsha in *[!0]*) ;; *) continue ;; esac # a delete: the name is already public
+    printf 'ref %s\t%s\n' "$rref" "$rref"
+    printf 'ref %s\t%s\n' "$lref" "$lref"
+    if [ "$(git cat-file -t "$lsha")" = tag ]; then
+      git cat-file tag "$lsha" | awk -v l="tag $rref" '{ print l "\t" $0 }'
+    fi
+  done <<EOF
+$pushes
+EOF
+  list=$(commits)
+  list=$(printf '%s\n' "$list" | sort -u)
+  for c in $list; do
+    short=$(git rev-parse --short "$c")
+    git log -1 --no-show-signature --format="%an <%ae>%n%cn <%ce>" "$c" |
+      awk -v l="$short author" '{ print l "\t" $0 }'
+    git log -1 --no-show-signature --format=%B "$c" | awk -v l="$short message" '{ print l "\t" $0 }'
+    # The paths, also of an empty file, a binary file or a merge.
+    git -c core.quotePath=false diff-tree -r --root --no-commit-id --name-only -M -c "$c" |
+      awk -v c="$short" '{ print c " " $0 "\t" $0 }'
+    git -c core.quotePath=false show --no-show-signature --format= --no-color --no-ext-diff \
+      --no-textconv --src-prefix=a/ --dst-prefix=b/ -p "$c" |
+      awk -v c="$short" '
+        /^diff --(git|cc|combined) / { head = 1; next }
+        # A merge has one marker column for each parent: @@@ for 2 parents. The merge adds a
+        # line with + in each column. A line with one + comes from a parent, checked or public.
+        /^@@/ { head = 0; match($0, /^@+/); cols = RLENGTH - 1; plus = ""; for (i = 0; i < cols; i++) plus = plus "+"; next }
+        head && /^\+\+\+ / { p = substr($0, 5); sub(/^"?b\//, "", p); sub(/"$/, "", p); next }
+        !head && cols && substr($0, 1, cols) == plus { print c " " p "\t" substr($0, cols + 1) }
+      '
+  done
+}
+
+tmp=$(mktemp "${TMPDIR:-/tmp}/pre-push.XXXXXX")
+records >"$tmp"
+
+# The lines with a name as a whole word: no letter, digit or _ next to it. Each public
+# phrase becomes spaces first, so its text gives no hit and the text next to it keeps its
+# word ends.
+report=$(NAMES="$names" PHRASES="$phrases" awk '
+  function blank(l,   i, j, p, pos, sp) {
+    for (i = 1; i <= np; i++) {
+      p = P[i]
+      if (p == "") continue
+      sp = ""
+      for (j = 0; j < length(p); j++) sp = sp " "
+      while ((pos = index(l, p)) > 0) l = substr(l, 1, pos - 1) sp substr(l, pos + length(p))
+    }
+    return l
+  }
+  function hit(s,   l, i, w, off, pos, before, after) {
+    l = blank(tolower(s))
+    for (i = 1; i <= n; i++) {
+      w = W[i]
+      if (w == "") continue
+      off = 0
+      while ((pos = index(substr(l, off + 1), w)) > 0) {
+        pos += off
+        before = pos > 1 ? substr(l, pos - 1, 1) : ""
+        after = substr(l, pos + length(w), 1)
+        if (before !~ /[a-z0-9_]/ && after !~ /[a-z0-9_]/) return w
+        off = pos
+      }
+    }
+    return ""
+  }
+  BEGIN {
+    n = split(tolower(ENVIRON["NAMES"]), W, "\n")
+    np = split(tolower(ENVIRON["PHRASES"]), P, "\n")
+  }
+  {
+    tab = index($0, "\t")
+    text = substr($0, tab + 1)
+    w = hit(text)
+    if (w != "") print "  " substr($0, 1, tab - 1) ": " substr(text, 1, 160) "  [" w "]"
+  }
+' "$tmp")
+
+if [ -n "$report" ]; then
+  printf 'pre-push: the push adds private names to the public dotfiles repo:\n%s\n' "$report" >&2
+  printf 'The names are the board folders and their private-words files in %s.\n' \
+    "$BOARD_RESOURCES_HOME" >&2
+  printf 'Remove the names from the commits. %s\n' "$skip" >&2
+  told=1
+  exit 1
+fi

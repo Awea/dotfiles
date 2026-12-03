@@ -2,6 +2,8 @@
 # Board resources: map a folder to its board, and find the files of a board.
 # Config: $BOARD_RESOURCES_HOME/<board>/{roots,databases,nomad,tzkt,notebooks,mcp.json,settings.json},
 # and settings.read.json: the read rules of a triage or read worker (board-orchestrator).
+# private-words: the private names of a board, besides its folder name, that a push of the
+# dotfiles must not add (git/hooks/pre-push).
 # The config names private projects, so it stays out of the dotfiles. It is in the vault,
 # which syncs it to each machine: $OBSIDIAN_VAULT_PATH/_board-resources. With no
 # OBSIDIAN_VAULT_PATH (a Claude or a key that Rex started), the vault is the vault folder

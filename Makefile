@@ -21,9 +21,14 @@ sublime_links := $(HOME)/.config/sublime-merge/Packages/User $(HOME)/.config/sub
 bundle_plugins := antibody bundle
 endif
 
+# The pre-push hook that refuses a push of a private name (git/hooks/pre-push), in the
+# hooks folder of the main checkout, so that it also checks the pushes of each worktree.
+git_common := $(abspath $(shell git rev-parse --git-common-dir 2>/dev/null))
+git_pre_push := $(if $(git_common),$(git_common)/hooks/pre-push)
+
 ## Create symbolic links for files/folders with a .symlink suffix
 .PHONY: links
-links: $(symlink_paths) $(sublime_links) antibody/zsh_plugins.sh $(HOME)/.config/direnv $(HOME)/.config/nix config/nix/os.conf $(HOME)/.config/zed/settings.json $(HOME)/.config/zed/keymap.json $(HOME)/.config/fresh/config.json $(HOME)/.config/fresh/themes/herdr-graphite.json $(HOME)/.config/leaf/config.toml $(HOME)/.claude/CLAUDE.md $(HOME)/.claude/rules/elixir.md $(HOME)/.claude/settings.json $(HOME)/.claude/statusline.sh $(HOME)/.claude/agents/reviewer.md $(HOME)/.claude/hooks/plugin-skill-overrides.sh $(HOME)/.claude/hooks/when-free-guard.py $(HOME)/.claude/hooks/superpowers-commit-guard.py $(HOME)/.claude/hooks/disk-search-guard.py $(HOME)/.claude/hooks/review-agent-type.sh $(HOME)/.claude/hooks/plugin-file-overrides.sh $(HOME)/.claude/hooks/turn-status.sh $(HOME)/.claude/hooks/session-env.sh $(HOME)/.claude/hooks/settings-link-check.sh $(HOME)/.claude/hooks/tmp-link-guard.py $(HOME)/.claude/hooks/reviewr-follow.sh $(HOME)/.config/obsidian-second-brain/.env $(HOME)/.claude/plugin-overrides $(HOME)/.config/ghostty/config.ghostty $(HOME)/.config/ghostty/os.ghostty $(HOME)/.claude/skills/handoff $(HOME)/.claude/skills/ste-writing $(HOME)/.claude/skills/writing-for-agents $(HOME)/.claude/skills/retro $(HOME)/.claude/skills/grilling $(HOME)/.claude/skills/domain-modeling $(HOME)/.claude/skills/prototype $(HOME)/.claude/skills/wayfinder $(HOME)/.claude/skills/project-tool-check $(HOME)/.claude/skills/board-orchestrator $(HOME)/.claude/skills/ok $(HOME)/.config/rex
+links: $(symlink_paths) $(sublime_links) antibody/zsh_plugins.sh $(HOME)/.config/direnv $(HOME)/.config/nix config/nix/os.conf $(HOME)/.config/zed/settings.json $(HOME)/.config/zed/keymap.json $(HOME)/.config/fresh/config.json $(HOME)/.config/fresh/themes/herdr-graphite.json $(HOME)/.config/leaf/config.toml $(HOME)/.claude/CLAUDE.md $(HOME)/.claude/rules/elixir.md $(HOME)/.claude/settings.json $(HOME)/.claude/statusline.sh $(HOME)/.claude/agents/reviewer.md $(HOME)/.claude/hooks/plugin-skill-overrides.sh $(HOME)/.claude/hooks/when-free-guard.py $(HOME)/.claude/hooks/superpowers-commit-guard.py $(HOME)/.claude/hooks/disk-search-guard.py $(HOME)/.claude/hooks/review-agent-type.sh $(HOME)/.claude/hooks/implementer-model.sh $(HOME)/.claude/hooks/plugin-file-overrides.sh $(HOME)/.claude/hooks/turn-status.sh $(HOME)/.claude/hooks/session-env.sh $(HOME)/.claude/hooks/settings-link-check.sh $(HOME)/.claude/hooks/tmp-link-guard.py $(HOME)/.claude/hooks/reviewr-follow.sh $(HOME)/.config/obsidian-second-brain/.env $(HOME)/.claude/plugin-overrides $(HOME)/.config/ghostty/config.ghostty $(HOME)/.config/ghostty/os.ghostty $(HOME)/.claude/skills/handoff $(HOME)/.claude/skills/ste-writing $(HOME)/.claude/skills/writing-for-agents $(HOME)/.claude/skills/retro $(HOME)/.claude/skills/grilling $(HOME)/.claude/skills/domain-modeling $(HOME)/.claude/skills/prototype $(HOME)/.claude/skills/wayfinder $(HOME)/.claude/skills/project-tool-check $(HOME)/.claude/skills/board-orchestrator $(HOME)/.claude/skills/ok $(HOME)/.config/rex $(git_pre_push)
 
 # Create all symlink
 # Documentation: https://www.gnu.org/software/make/manual/html_node/Automatic-Variables.html#Automatic-Variables
@@ -39,6 +44,16 @@ $(HOME)/.zshenv $(HOME)/.profile: $(HOME)/.%: %.symlink FORCE
 
 .PHONY: FORCE
 FORCE:
+
+# The pre-push hook of git_pre_push. The link goes to the file of the main checkout, so the
+# main checkout stays on master: on a commit with no git/hooks/pre-push, git skips the check.
+# A plain hook (an old Git LFS hook) moves to pre-push.before-dotfiles.
+ifneq ($(git_common),)
+$(git_common)/hooks/pre-push: FORCE
+	@mkdir -p $(@D)
+	@if [ -e $@ ] && [ ! -L $@ ]; then mv $@ $@.before-dotfiles; echo "$@ moved to $@.before-dotfiles"; fi
+	ln -sfn $(dir $(git_common))git/hooks/pre-push $@
+endif
 
 $(HOME)/.config/sublime-merge/Packages/User:
 	ln -s $(PWD)/sublime-merge $@
@@ -135,6 +150,11 @@ $(HOME)/.claude/hooks/disk-search-guard.py:
 $(HOME)/.claude/hooks/review-agent-type.sh:
 	@mkdir -p $(dir $@)
 	ln -s $(PWD)/claude/hooks/review-agent-type.sh $@
+
+# A PreToolUse hook: an implementation subagent runs on Sonnet
+$(HOME)/.claude/hooks/implementer-model.sh:
+	@mkdir -p $(dir $@)
+	ln -s $(PWD)/claude/hooks/implementer-model.sh $@
 
 # A SessionStart hook: copy our own versions of plugin files over the plugin cache
 $(HOME)/.claude/hooks/plugin-file-overrides.sh:
