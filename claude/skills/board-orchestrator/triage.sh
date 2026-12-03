@@ -149,7 +149,8 @@ triage_apply_run() {
     BEGIN {
       RS = "\036"
       while ((getline rec < chf) > 0) {
-        m++; split(rec, a, "\037"); op[m] = a[1]; T[m] = a[2]; C[m] = a[3]; N[m] = a[4]
+        # A regex: the awk of macOS also splits on a newline when the separator is one character.
+        m++; split(rec, a, /\037/); op[m] = a[1]; T[m] = a[2]; C[m] = a[3]; N[m] = a[4]
       }
       close(chf)
       RS = "\n"

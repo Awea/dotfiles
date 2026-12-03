@@ -6,6 +6,8 @@ bats_require_minimum_version 1.5.0
 setup() {
   PLUGIN_DIR="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
   export HOME="$BATS_TEST_TMPDIR/home"
+  # inbox_host reads the no-inbox file in XDG_CONFIG_HOME: keep the tests off the real one.
+  export XDG_CONFIG_HOME="$HOME/.config"
   export OBSIDIAN_VAULT_PATH="$BATS_TEST_TMPDIR/vault"
   V="$OBSIDIAN_VAULT_PATH"
   mkdir -p "$HOME" "$V/Boards" "$V/Tasks" "$V/Projects"
@@ -528,6 +530,18 @@ BOARD
   [ "$(line 0 | jq -c '[.file, .text, .truncated]')" = '["_inbox/2026-11-04-173424.md","check the PR 1219 against the backend\n",false]' ]
   [ "$(line 1 | jq -r .file)" = '_inbox/2026-11-05-081500.md' ]
   [ "$(line 1 | jq -r .text)" = $'buy milk\nand eggs' ]
+}
+
+@test "a computer with no-inbox lists no phone message, and keeps the projects of each board" {
+  make_board
+  make_inbox
+  mkdir -p "$HOME/.config/board-orchestrator"
+  : >"$HOME/.config/board-orchestrator/no-inbox"
+  run --separate-stderr bash "$PLUGIN_DIR/board-scan.sh" inbox
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 1 ]
+  [ "$(line 0 | jq .inbox)" = 0 ]
+  [ "$(line 0 | jq '.boards | length')" -gt 0 ]
 }
 
 @test "the inbox summary gives the count and the projects of each board" {

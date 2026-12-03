@@ -875,6 +875,16 @@ run_vault() {
   [ ! -e "$MESSAGE" ]
 }
 
+@test "inbox-clear keeps the phone message on a computer with no-inbox" {
+  inbox_vault
+  mkdir -p "$HOME/.config/board-orchestrator"
+  : >"$HOME/.config/board-orchestrator/no-inbox"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" inbox-clear _inbox/2026-11-04-173424.md
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"this computer does not read the phone inbox"* ]]
+  [ -f "$MESSAGE" ]
+}
+
 @test "a phone message that the orchestrator of another board already cleared is gone" {
   inbox_vault
   rm "$MESSAGE"

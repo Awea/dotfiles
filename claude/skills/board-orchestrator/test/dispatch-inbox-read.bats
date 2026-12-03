@@ -113,9 +113,22 @@ tell_report() {
   [ "$status" -eq 0 ]
 }
 
+@test "inbox-read refuses on a computer with no-inbox, and starts no worker" {
+  printf '1000\n' >"$STATE/inbox-read/since"
+  mkdir -p "$HOME/.config/board-orchestrator"
+  : >"$HOME/.config/board-orchestrator/no-inbox"
+  ir --next
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"this computer does not read the phone inbox"* ]]
+  ir _inbox/2026-11-27-100000.md "Answer: tent"
+  [ "$status" -eq 2 ]
+  [ ! -e "$STATE/inbox-read/2026-11-27-100000" ]
+  [ -z "$(calls '^rex window new')" ]
+}
+
 @test "inbox-read --next prints the oldest note after the gate with no mark" {
   printf '1000\n' >"$STATE/inbox-read/since"
-  touch -d @500 "$V/_inbox/2026-11-27-100000.md"
+  touch "$V/_inbox/2026-11-27-100000.md" && perl -e 'utime 500, 500, @ARGV' "$V/_inbox/2026-11-27-100000.md"
   printf 'b\n' >"$V/_inbox/2026-11-27-110000.md"
   printf 'c\n' >"$V/_inbox/2026-11-27-120000.md"
   ir --next
@@ -146,6 +159,16 @@ tell_report() {
   [ "$(cat "$V/_inbox/replies/2026-11-27-100000.md")" = "Take the light tent." ]
   [ -n "$(sed -n 2p "$STATE/inbox-read/2026-11-27-100000")" ]
   [ -s "$XDG_STATE_HOME/board-orchestrator-hc/rex/outbox-perso.jsonl" ]
+}
+
+@test "tell report writes no reply file on a computer with no-inbox" {
+  mark 2026-11-27-100000 answer-x
+  printf '## Signal\nTake the light tent.\n' >"$BATS_TEST_TMPDIR/r.md"
+  mkdir -p "$HOME/.config/board-orchestrator"
+  : >"$HOME/.config/board-orchestrator/no-inbox"
+  tell_report answer-x "$BATS_TEST_TMPDIR/r.md"
+  [ "$status" -eq 0 ]
+  [ ! -e "$V/_inbox/replies/2026-11-27-100000.md" ]
 }
 
 @test "a second tell with the same Signal section writes no new reply file" {
@@ -290,7 +313,7 @@ tell_report() {
   inbox_worker block:00000000-0000-0000-0000-00000000000a answer-a working
   inbox_worker block:00000000-0000-0000-0000-00000000000b answer-b working
   inbox_worker block:00000000-0000-0000-0000-00000000000c answer-c working
-  sed -i 's/\tperso\t\(.*\tanswer-c\)$/\tgarden\t\1/' "$STATE/workers"
+  perl -i -pe 's/\tperso\t(.*\tanswer-c)$/\tgarden\t$1/' "$STATE/workers"
   grep -q $'\tgarden\t.*answer-c$' "$STATE/workers"
   ir --check _inbox/2026-11-27-100000.md
   [ "$status" -eq 0 ]
@@ -298,7 +321,7 @@ tell_report() {
 
 @test "inbox-read --next skips a note with a quote in the name" {
   printf '1000\n' >"$STATE/inbox-read/since"
-  touch -d @500 "$V/_inbox/2026-11-27-100000.md"
+  touch "$V/_inbox/2026-11-27-100000.md" && perl -e 'utime 500, 500, @ARGV' "$V/_inbox/2026-11-27-100000.md"
   printf 'b\n' >"$V/_inbox/it's.md"
   ir --next
   [ "$status" -eq 1 ]
@@ -307,7 +330,7 @@ tell_report() {
 
 @test "inbox-read --next skips a note with a space in the name" {
   printf '1000\n' >"$STATE/inbox-read/since"
-  touch -d @500 "$V/_inbox/2026-11-27-100000.md"
+  touch "$V/_inbox/2026-11-27-100000.md" && perl -e 'utime 500, 500, @ARGV' "$V/_inbox/2026-11-27-100000.md"
   printf 'b\n' >"$V/_inbox/my note.md"
   ir --next
   [ "$status" -eq 1 ]

@@ -755,14 +755,15 @@ other_boards() {
 # BOARD, print "PROJECTS<tab>BOARDS", each list joined with ", ", and exit 0. Else exit 1:
 # the repo has no project note, or a project of BOARD or with no home board.
 foreign_home() {
-  local board=$1 cwd=$2 vault own path repo home projects="" boards=""
+  local board=$1 cwd=$2 vault own path path_repo repo home projects="" boards=""
   vault=$(vault_path) || return 1
   own=$(common_dir "$cwd" 2>/dev/null) || own=$cwd
   for path in "$vault"/Projects/*.md; do
     [ -f "$path" ] || continue
-    repo=$(project_repo "$path")
-    [ -n "$repo" ] || continue
-    repo=$(common_dir "$repo" 2>/dev/null) || repo=$(cd -- "$repo" && pwd -P) || continue
+    path_repo=$(project_repo "$path")
+    [ -n "$path_repo" ] || continue
+    # A failed $(...) empties repo: the fallback reads path_repo, the repo folder of the note.
+    repo=$(common_dir "$path_repo" 2>/dev/null) || repo=$(cd -- "$path_repo" 2>/dev/null && pwd -P) || continue
     [ "$repo" = "$own" ] || continue
     home=$(project_board "$path")
     if [ -z "$home" ] || [ "$home" = "$board" ]; then return 1; fi
@@ -999,11 +1000,11 @@ live_session() { worker_terminal "$1" 'lost | not'; }
 # the label, the place and the folder of a pane, but it starts a shell in it, not the
 # command of the ctrl+b w action. Only an idle shell gets the command, so a program that
 # runs in the pane stays. exec puts the board view in the place of the shell: q in the
-# board view closes the pane, as before. exec also keeps the pid of the child, so
-# view-check accepts the pane. Print "view BLOCK" for each pane that gets the command.
-# The variable wake_views keeps the panes that are done. Exit 1 when Rex does not give
-# the window of ADDR, when a pane has no shell yet, or when the send fails: the caller
-# tries again.
+# board view closes the pane, as before. exec also keeps the pid of the first process of
+# the pane (top, see REX_TOP_JQ), so view-check accepts the pane. Print "view BLOCK" for
+# each pane that gets the command. The variable wake_views keeps the panes that are done.
+# Exit 1 when Rex does not give the window of ADDR, when a pane has no shell yet, or when
+# the send fails: the caller tries again.
 wake_view() {
   local orch=$1 board=$2 session blocks window b proc cmd left=0
   # The board name goes into a shell line: only a plain name, as in bin/board-view-open.
@@ -1022,8 +1023,8 @@ wake_view() {
       continue
     fi
     # An idle shell: a known shell with no program in the foreground. Any other pane is
-    # done: the board view or a program of the user runs in it.
-    if ! jq -e '.foreground.pid == .child.pid and (.child.name
+    # done: the board view or a program of the user runs in it. top: see REX_TOP_JQ.
+    if ! jq -e "$REX_TOP_JQ"'top as $t | .foreground.pid == $t.pid and ($t.name
       | IN("bash", "zsh", "fish", "nu", "sh", "ash", "dash", "ksh", "mksh", "oksh", "pdksh", "yash"))' \
       <<<"$proc" >/dev/null 2>&1; then
       wake_views="$wake_views$b "
@@ -1125,12 +1126,14 @@ text_hash() {
 
 # inbox_reply SLUG REPORT: when the caller is the perso worker SLUG with the report
 # REPORT, and a mark has SLUG, write the Signal section of REPORT to
-# _inbox/replies/NAME.md of the vault for the Signal bot. A section that the mark has
-# sent already (the same hash on line 2) gives no new file. The slug and the path come
-# from the text, so the workers line of the caller must have them: another worker cannot
-# send a file to the phone.
+# _inbox/replies/NAME.md of the vault for the Signal bot, unless the computer has
+# no-inbox. A section that the mark has sent already (the same hash on line 2) gives no
+# new file. The slug and the path come from the text, so the workers line of the caller
+# must have them: another worker cannot send a file to the phone.
 inbox_reply() {
   local slug=$1 report=$2 m found="" text hash vault dir name line
+  # Another computer reads the phone inbox (inbox_host): it sends the replies.
+  inbox_host || return 0
   [ "$(board_slug "${BOARD:-}")" = perso ] && [ -n "${REX_BLOCK:-}" ] || return 0
   line=$(worker_line "$REX_BLOCK")
   [ -n "$line" ] && [ "$(board_slug "$(cut -f3 <<<"$line")")" = perso ] &&
@@ -1852,6 +1855,10 @@ NOTE
     ;;
   inbox-clear)
     rel="${2:-}"
+    if ! inbox_host; then
+      printf 'dispatch: this computer does not read the phone inbox (no-inbox).\n' >&2
+      exit 2
+    fi
     # One path part after _inbox/, no dot file: the command cannot reach a note out of
     # the inbox or a Syncthing temp file.
     if ! [[ "$rel" =~ ^_inbox/[^/.][^/]*\.md$ ]]; then
@@ -1875,6 +1882,10 @@ NOTE
     board=$(caller_board) || exit 2
     if [ "$(board_slug "$board")" != perso ]; then
       printf 'dispatch: inbox-read runs only for the perso board.\n' >&2
+      exit 2
+    fi
+    if ! inbox_host; then
+      printf 'dispatch: this computer does not read the phone inbox (no-inbox).\n' >&2
       exit 2
     fi
     if ! vault=$(vault_path); then
@@ -2643,7 +2654,9 @@ NOTE
       printf 'dispatch: could not queue the question for %s.\n' "$slug" >&2
       exit 1
     fi
-    outbox_add "$board:orchestrator" "<rex>‹$me› asked ‹$slug›: $text</rex>" ||
+    # The braces end the name: in a UTF-8 locale the bash of macOS takes the bytes of › as
+    # letters of the name.
+    outbox_add "$board:orchestrator" "<rex>‹${me}› asked ‹${slug}›: $text</rex>" ||
       printf 'dispatch: could not queue the copy for the orchestrator.\n' >&2
     if peer_lines | cut -f1 | grep -qxF -- "$slug"; then
       printf 'ask: queued for %s.\n' "$slug"
@@ -2683,13 +2696,14 @@ NOTE
       printf 'view-check: the block %s is not a board view pane (label "%s").\n' "$short" "$label" >&2
       exit 1
     fi
-    # The child of the pane is the Nix wrapper of switchboard-view: its command line is
+    # The first process of the pane (top, see REX_TOP_JQ) is the Nix wrapper of
+    # switchboard-view: its command line is
     # "SHELL /nix/store/HASH-switchboard-VERSION/bin/.switchboard-view-wrapped BOARD". ps
     # comes from the default PATH, not from a folder that a worker can write. A pane that
     # opened before the rename of the app runs
     # "HASH-board-VERSION/bin/.board-view-wrapped".
     board=$(rex_record "$REX_BLOCK" | jq -r '.board // empty')
-    pid=$(_rex_method "$REX_SESSION" "$full" process | jq -r '.child.pid // empty' 2>/dev/null) || pid=""
+    pid=$(_rex_method "$REX_SESSION" "$full" process | jq -r "$REX_TOP_JQ"'top.pid // empty' 2>/dev/null) || pid=""
     args=""
     [ -z "$pid" ] || args=$(command -p ps -o args= -p "$pid" 2>/dev/null) || args=""
     args=${args%"${args##*[![:space:]]}"}

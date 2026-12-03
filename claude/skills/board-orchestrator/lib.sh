@@ -34,6 +34,11 @@ state_dir() {
   printf '%s\n' "$dir"
 }
 
+# inbox_host: exit 0 when this computer reads the phone inbox. The vault syncs to each
+# computer, so only one computer may read it: the file board-orchestrator/no-inbox in the
+# config folder turns it off. home.nix writes that file on macOS.
+inbox_host() { [ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/board-orchestrator/no-inbox" ]; }
+
 # fork_lines_path SESSION: the file that keeps the line count of the transcript of SESSION
 # right after fork-compact.sh made it. These lines are a copy of the old worker session:
 # its yes words and its reviewer calls do not count for SESSION. Exit 1 for a session that

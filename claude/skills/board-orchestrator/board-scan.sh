@@ -211,9 +211,10 @@ case "${1:-}" in
       }
       function rec() { return sprintf("%s\x1f%d\x1f%s\x1f%s", col, tline, title, ctx) }
       function emit() {
+        # "\x1f" "c": the awk of macOS reads each hex digit after \x, so "\x1fc" is one byte.
         if (find == "") printf "%s\x1e", rec()
         else if (index(tolower(title), find)) tm[++nt] = rec() "\x1ft\x1e"
-        else if (index(tolower(ctx), find)) cm[++nc] = rec() "\x1fc\x1e"
+        else if (index(tolower(ctx), find)) cm[++nc] = rec() "\x1f" "c\x1e"
       }
       function flush() {
         if (title == "") return
@@ -291,7 +292,10 @@ case "${1:-}" in
     count=0
     # A dot file is a Syncthing temp file of a message that is not complete: the glob
     # skips it.
-    for path in "$vault"/_inbox/*.md; do
+    notes=("$vault"/_inbox/*.md)
+    # Another computer reads the phone inbox (inbox_host): list no message.
+    inbox_host || notes=()
+    for path in ${notes[@]+"${notes[@]}"}; do
       [ -f "$path" ] || continue
       count=$((count + 1))
       jq -cn --arg file "_inbox/${path##*/}" --rawfile text "$path" --argjson max "$max" '

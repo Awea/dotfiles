@@ -119,4 +119,6 @@ steps. For add and start, put the report path on the context line of the new car
 
 **Next note.** When an inbox worker becomes idle or closes, run
 `dispatch.sh inbox-read --next`. On exit 0, do the steps of "Inbox read request" (all,
-from step 1) for the note that it prints. On exit 1, no note waits: do nothing.
+from step 1) for the note that it prints. On exit 1, no note waits: do nothing. On exit
+2 with "does not read the phone inbox" on stderr, this computer has no-inbox: do nothing.
+On another exit 2, tell the user the stderr line.

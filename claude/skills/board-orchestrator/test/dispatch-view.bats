@@ -22,9 +22,10 @@ teardown() { [ -z "${PANE_PID:-}" ] || kill "$PANE_PID" 2>/dev/null || true; }
 dispatch() { run bash "$SKILL_DIR/dispatch.sh" "$@"; }
 
 # pane_process ARGS: a live process whose command line is ARGS, as ps shows it. Its pid
-# goes into the Rex process answer of the block V, in the shape of the real answer.
+# goes into the Rex process answer of the block V, in the shape of the real answer. perl
+# runs with no environment: on macOS, ps shows the environment after a changed $0.
 pane_process() {
-  perl -e '$0 = shift; sleep 60' "$1" &
+  env -i "$(command -v perl)" -e '$0 = shift; sleep 60' "$1" &
   PANE_PID=$!
   sleep 0.2
   jq --argjson p "$PANE_PID" '.child.pid = $p' "$SKILL_DIR/test/fixtures/rex/process-board-view.json" \
@@ -41,6 +42,20 @@ view_block() {
 @test "view-check accepts the board view pane of the window of the orchestrator" {
   view_block session:fake-1 window:fake-1 "board view"
   pane_process "$SH $WRAPPED garden"
+  dispatch view-check "${V: -8}"
+  [ "$status" -eq 0 ]
+  [ "$output" = "view-check: ok" ]
+}
+
+# On macOS, a board view pane that Rex brought back is a shell under /usr/bin/login, and
+# wake typed exec of the board view in it: the wrapper is the process under login.
+@test "view-check accepts a macOS board view pane under login" {
+  view_block session:fake-1 window:fake-1 "board view"
+  pane_process "$SH $WRAPPED garden"
+  jq --argjson p "$PANE_PID" '.child = {pid: 1, name: "login", path: "/usr/bin/login"}
+    | .ancestors = [{pid: 1, name: "login", path: "/usr/bin/login"}, {pid: $p, name: "sh"}]
+    | .foreground = {pid: ($p + 100000), name: "beam.smp"}' \
+    "$SKILL_DIR/test/fixtures/rex/process-board-view.json" >"$FAKE_DIR/rex/process-$V.json"
   dispatch view-check "${V: -8}"
   [ "$status" -eq 0 ]
   [ "$output" = "view-check: ok" ]

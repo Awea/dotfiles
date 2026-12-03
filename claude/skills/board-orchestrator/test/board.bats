@@ -95,6 +95,21 @@ rex_term() {
   [ -n "$(calls '^rex new home orchestrator')" ]
 }
 
+# no_inbox: the file that tells that this computer does not read the phone inbox.
+no_inbox() { mkdir -p "$HOME/.config/board-orchestrator" && : >"$HOME/.config/board-orchestrator/no-inbox"; }
+
+@test "open of perso on a computer with no-inbox writes no gate and removes an old gate (Rex)" {
+  rex_mode
+  no_inbox
+  printf -- '---\nkanban-plugin: board\n---\n' >"$OBSIDIAN_VAULT_PATH/Boards/perso.md"
+  mkdir -p "$STATE/inbox-read"
+  printf '1000\n' >"$STATE/inbox-read/since"
+  board open perso
+  [ "$status" -eq 0 ]
+  [ ! -e "$STATE/inbox-read/since" ]
+  [ -n "$(calls '^rex new perso orchestrator')" ]
+}
+
 @test "restart is no command: Rex resumes the orchestrator" {
   board restart home block:00000000-0000-0000-0000-000000000007
   [ "$status" -eq 2 ]

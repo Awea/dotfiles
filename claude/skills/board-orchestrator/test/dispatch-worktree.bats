@@ -307,14 +307,23 @@ board_vault() {
 @test "start refuses a repo whose projects all have another home board, and starts nothing" {
   board_vault
   printf -- '---\nrepo: %s\nboard: "[[Boards/work]]"\n---\n' "$REPO" >"$OBSIDIAN_VAULT_PATH/Projects/card.md"
-  printf -- '---\nrepo: %s\nboard: work\n---\n' "$REPO" >"$OBSIDIAN_VAULT_PATH/Projects/card-part.md"
+  printf -- '---\nrepo: %s\nboard: work\n---\n' "$REPO" >"$OBSIDIAN_VAULT_PATH/Projects/deck.md"
   for mode in task read; do
     start "$mode"
     [ "$status" -eq 2 ]
-    [[ "$output" == *"dispatch: $REPO is the repo of Projects/card, Projects/card-part, a project of the board work only. Send the card to work with boards.md, and start no worker for it here."* ]]
+    [[ "$output" == *"dispatch: $REPO is the repo of Projects/card, Projects/deck, a project of the board work only. Send the card to work with boards.md, and start no worker for it here."* ]]
   done
   [ -z "$(calls '^rex window new')" ]
   [ ! -d "$WT" ]
+}
+
+@test "start refuses a plain folder whose project has another home board" {
+  board_vault
+  printf -- '---\nrepo: %s\nboard: work\n---\n' "$BATS_TEST_TMPDIR/notes" >"$OBSIDIAN_VAULT_PATH/Projects/notes.md"
+  start read "$BATS_TEST_TMPDIR/notes"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"is the repo of Projects/notes, a project of the board work only"* ]]
+  [ -z "$(calls '^rex window new')" ]
 }
 
 @test "start refuses a linked worktree of a repo of another board too" {

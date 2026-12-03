@@ -209,6 +209,12 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   runs `dispatch.sh inbox-read`. The inbox worker closes when the user acts on the note
   (view.md, "Inbox read request"). The orchestrator tells the user about each
   `not delivered to` and `delivered to` line.
+- Only one computer reads the phone inbox: the vault syncs to each computer. On a computer
+  with the file `~/.config/board-orchestrator/no-inbox` (home.nix writes it on macOS),
+  `board.sh open` removes the gate, `board-scan.sh inbox` lists no message, `inbox-read`
+  and `inbox-clear` exit 2, and a worker report writes no Signal reply. The board view of
+  that computer still shows the phone notes, but the orchestrator refuses each action on
+  them.
 - A worker can ask another worker of its board. `dispatch.sh peers` gives one line
   `SLUG<tab>MODE<tab>CWD` for each other live worker of the board, one time for each
   slug. `dispatch.sh ask SLUG TEXT` puts the question for the name `BOARD:SLUG` in the
@@ -347,7 +353,7 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   example `_inbox/2026-11-04-173424.md`), `text` (cut at 2000 characters) and
   `truncated`. The last line is `{"inbox": N, "boards": {BOARD: [project notes]}}`: the
   projects of the cards of each board, and a project with a home board under that board
-  only.
+  only. On a computer with `no-inbox`, N is 0 and no message line comes.
 - `rules`: the sections of the vault `_CLAUDE.md` on note frontmatter and on what not to touch.
 - `start BOARD`: the start lists of rules 1 to 4 in one call, as text sections
   (`== NAME ==`, then the lines). It runs `rules`, `card BOARD ''`, `inbox` and the
@@ -465,16 +471,17 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   wait" (a queued `answer`): it closed nothing.
 - `log BOARD FILE`: adds one line to `Dev Logs/YYYY-MM-DD - BOARD (board orchestrator).md`
   and a link to it in the daily note.
-- `inbox-clear FILE`: deletes one `_inbox/<name>.md` file. Exit 2: another path. Exit 1:
-  the file is gone (the orchestrator of another board took it).
-- `inbox-read --check FILE`, `inbox-read FILE TITLE`, `inbox-read --next`: the read
-  worker of a phone note, only for the perso board. `--check` stops after the checks.
-  `FILE TITLE` writes the mark `inbox-read/NAME` in the state folder (line 1 the card
-  slug of TITLE, line 2 the hash of the last Signal reply, line 3 the report path of the
-  worker), writes the prompt to `prompts/inbox-NAME.md`, then runs `start read` in the
-  vault with the name TITLE. Only the worker with that report writes a Signal reply.
-  `--next` gives the first note, in name order, that is not older than the gate
-  `inbox-read/since` and has no mark. Exit 2: not the perso board, another path or a
+- `inbox-clear FILE`: deletes one `_inbox/<name>.md` file. Exit 2: another path, or a
+  computer with `no-inbox`. Exit 1: the file is gone (the orchestrator of another board
+  took it).
+- `inbox-read --check FILE`, `inbox-read FILE TITLE`, `inbox-read --next`: the read worker
+  of a phone note, only for the perso board. `--check` stops after the checks. `FILE
+  TITLE` writes the mark `inbox-read/NAME` in the state folder (line 1 the card slug of
+  TITLE, line 2 the hash of the last Signal reply, line 3 the report path of the worker),
+  writes the prompt to `prompts/inbox-NAME.md`, then runs `start read` in the vault with
+  the name TITLE. Only the worker with that report writes a Signal reply. `--next` gives
+  the first note, in name order, that is not older than the gate `inbox-read/since` and
+  has no mark. Exit 2: not the perso board, a computer with `no-inbox`, another path or a
   missing note. Exit 1: the note has a mark (for `--next`: no note). Exit 3: 3 inbox
   workers work. `board.sh open perso` writes the gate (epoch seconds) when it is missing.
 - When a worker with a mark runs `tell "report SLUG PATH"`, `tell` writes the `## Signal`

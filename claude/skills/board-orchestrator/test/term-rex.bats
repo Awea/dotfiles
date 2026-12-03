@@ -93,6 +93,14 @@ rex_status_records() { printf '{"records":%s}\n' "$2" >"$FAKE_DIR/rex/status-$1.
       and .foreground.name != "claude")' <<<"$output"
 }
 
+@test "rex_get of a macOS shell under login gives the shell as the process of the pane" {
+  source "$SKILL_DIR/lib.sh"
+  cp "$SKILL_DIR/test/fixtures/rex/process-shell-macos.json" "$FAKE_DIR/rex/process-$W.json"
+  run rex_get "$W"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.pid, .argv[0], .foreground.pid]' <<<"$output")" = '[21696,"/bin/zsh",21696]' ]
+}
+
 @test "rex_send sends the text, then Enter" {
   source "$SKILL_DIR/lib.sh"
   rex_send "$W" 'a "b" $c'

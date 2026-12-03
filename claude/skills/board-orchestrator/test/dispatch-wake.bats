@@ -225,6 +225,29 @@ orchestrator_done() {
   [ -z "$(outbox)" ]
 }
 
+@test "wake starts the board view again in a macOS shell that Rex started under login" {
+  orchestrator_done
+  view_block window:fake-1 "$SKILL_DIR/test/fixtures/rex/process-shell-macos.json"
+  dispatch wake garden
+  [ "$status" -eq 0 ]
+  [ "$output" = "view $V" ]
+  [ -n "$(calls "^rex send-key -s session:fake-1 -b $V enter$")" ]
+}
+
+# It passes also without top: it guards the choice of ancestors[1], the shell under login,
+# in place of the foreground.
+@test "wake types nothing into a macOS board view pane whose shell runs a program" {
+  orchestrator_done
+  jq '.foreground = {pid: 21700, name: "htop", path: "/opt/homebrew/bin/htop"}
+    | .ancestors += [{pid: 21696, name: "zsh", path: "/bin/zsh"}]' \
+    "$SKILL_DIR/test/fixtures/rex/process-shell-macos.json" >"$BATS_TEST_TMPDIR/process-busy.json"
+  view_block window:fake-1 "$BATS_TEST_TMPDIR/process-busy.json"
+  dispatch wake garden
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ -z "$(calls '^rex send ')" ]
+}
+
 @test "wake types nothing into a board view pane that runs the board view" {
   orchestrator_done
   view_block window:fake-1 "$SKILL_DIR/test/fixtures/rex/process-board-view.json"

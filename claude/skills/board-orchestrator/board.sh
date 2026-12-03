@@ -100,8 +100,11 @@ open_board() {
   local board=$1 addr json vault gate tmp
   # The gate of the inbox read workers: the switchboard service asks for a worker only
   # for a note that is newer than this time. Write it once, by a temp file and a rename.
+  # A computer that does not read the inbox has no gate: its switchboard asks for nothing.
   gate="$(state_dir)/inbox-read/since"
-  if [ "$(board_slug "$board")" = perso ] && [ ! -e "$gate" ]; then
+  if ! inbox_host; then
+    rm -f -- "$gate"
+  elif [ "$(board_slug "$board")" = perso ] && [ ! -e "$gate" ]; then
     tmp="$(dirname "$gate")/.since.tmp"
     mkdir -p "$(dirname "$gate")" && date +%s >"$tmp" && mv -f -- "$tmp" "$gate" ||
       printf 'board: could not write %s.\n' "$gate" >&2

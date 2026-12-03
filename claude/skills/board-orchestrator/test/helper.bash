@@ -10,6 +10,8 @@ base_setup() {
   BATS_TEST_TMPDIR="$(cd "$BATS_TEST_TMPDIR" && pwd -P)"
   export TMPDIR="$BATS_TEST_TMPDIR"
   export HOME="$BATS_TEST_TMPDIR/home"
+  # inbox_host reads the no-inbox file in XDG_CONFIG_HOME: keep the tests off the real one.
+  export XDG_CONFIG_HOME="$HOME/.config"
   export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
   # The outbox of the board garden of the tests.
   OUTBOX="$XDG_STATE_HOME/board-orchestrator-hc/rex/outbox-garden.jsonl"

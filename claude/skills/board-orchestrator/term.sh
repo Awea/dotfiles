@@ -147,6 +147,15 @@ _rex_method() {
     '{session_id: $s, block_id: $b, method: $m}')"
 }
 
+# REX_TOP_JQ: the jq function top, the first process of a pane in the answer of
+# block.method process. On Linux that is the child: the command of the pane, or its shell.
+# On macOS, Rex starts the shell of a pane through /usr/bin/login: the child is login, and
+# the first process is the one under it. ancestors lists the processes from the child down
+# to the parent of the foreground: the process under login is ancestors[1], or the
+# foreground itself when login is its parent.
+# shellcheck disable=SC2034 # dispatch.sh uses it.
+REX_TOP_JQ='def top: if .child.path == "/usr/bin/login" then (.ancestors[1] // .foreground) else .child end;'
+
 # rex_get ADDR: the answers of Rex in the shape of the old get JSON. Exit 1 when the block is gone.
 rex_get() {
   local full session proc st rec
@@ -160,7 +169,7 @@ rex_get() {
   # The status: the root record of the agent (no id). Claude keeps it on working while a
   # background shell or subagent runs, also when its turn ended. The record "turn" of
   # claude/hooks/turn-status.sh then tells that the agent waits for the user: done.
-  jq -cn --arg a "$full" --argjson p "$proc" --argjson st "$st" --argjson r "$rec" '
+  jq -cn --arg a "$full" --argjson p "$proc" --argjson st "$st" --argjson r "$rec" "$REX_TOP_JQ"'
     def base: split("/") | last;
     def agent_status: [.records[]? | select(.app != null)] as $all
       | ([$all[] | select(.id == null)][0] // [$all[] | select(.id != "turn")][0]) as $root
@@ -168,8 +177,10 @@ rex_get() {
         elif $root.state == "working" and any($all[]; .id == "turn") then {app: $root.app, state: "done"}
         else {app: $root.app, state: $root.state} end;
     {address: $a, state: "live",
-     pid: $p.child.pid,
-     argv: [$p.child.invoked_path],
+     pid: ($p | top.pid),
+     # An ancestor entry has a path and no invoked_path: take the path on macOS only.
+     argv: [$p | if .child.path == "/usr/bin/login" then (top | .invoked_path // .path)
+       else .child.invoked_path end],
      foreground: {name: ($p.foreground.invoked_path // "" | base), pid: $p.foreground.pid},
      status: ($st | agent_status),
      labels: {board: $r.board, "board.role": $r.role, "board.session": $r.session,

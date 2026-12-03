@@ -168,6 +168,15 @@ rex_lost() {
   [ ! -f "$STATE/rex/$W.json" ]
 }
 
+@test "resume-clear closes the macOS shell that a restart left in the place of the worker (Rex)" {
+  rsetup
+  rex_lost "$W" garden s1
+  cp "$SKILL_DIR/test/fixtures/rex/process-shell-macos.json" "$FAKE_DIR/rex/process-$W.json"
+  dispatch resume-clear garden
+  [ "$status" -eq 0 ]
+  [ -n "$(calls 'api call block.close')" ]
+}
+
 @test "resumable lists a lost worker shell that runs a program, and does not close it (Rex)" {
   rsetup
   rex_lost "$W" garden s1 vim
@@ -175,6 +184,30 @@ rex_lost() {
   [ "$(jq -r .session <<<"$output")" = s1 ]
   [ -z "$(calls 'api call block.close')" ]
   [ -f "$STATE/rex/$W.json" ]
+}
+
+@test "resumable lists a lost macOS worker shell that runs a program, and does not close it (Rex)" {
+  rsetup
+  rex_lost "$W" garden s1
+  # Real ancestor entries have a path and no invoked_path.
+  jq '.foreground = {pid: 21700, name: "vim", path: "/usr/bin/vim", invoked_path: "/usr/bin/vim"}
+    | .ancestors += [{pid: 21696, name: "zsh", path: "/bin/zsh"}]' \
+    "$SKILL_DIR/test/fixtures/rex/process-shell-macos.json" >"$FAKE_DIR/rex/process-$W.json"
+  dispatch resumable garden
+  [ "$(jq -r .session <<<"$output")" = s1 ]
+  [ -z "$(calls 'api call block.close')" ]
+  [ -f "$STATE/rex/$W.json" ]
+}
+
+@test "rex_get keeps no argv for a Linux child with no invoked_path (Rex)" {
+  rsetup
+  rex_worker "$W" garden s1
+  jq 'del(.child.invoked_path)' "$SKILL_DIR/test/fixtures/rex/process-claude.json" \
+    >"$FAKE_DIR/rex/process-$W.json"
+  source "$SKILL_DIR/lib.sh"
+  run rex_get "$W"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c .argv <<<"$output")" = '[null]' ]
 }
 
 @test "resumable lists a worker whose block is gone (Rex)" {
