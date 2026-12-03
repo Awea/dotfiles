@@ -24,6 +24,26 @@ if [[ "$(uname)" == Darwin ]]; then
   # name that Rex.app makes. A pane with a program record, such as Claude Code, still
   # shows the program name and its folder.
   defaults write com.superlogical.rex Workspace.prefersGeneratedTitles -bool false
+  # The look of Renux (renux/look.sh): Fira Code at 16.8, no ligatures, no contrast
+  # change, the same padding and no system notification. Renux uses 12.6 pt, which is
+  # 16.8 px at 96 dpi, and a macOS point is one logical pixel, the px of herdr-app.
+  # Renux needs the Medium face to match herdr-app, but macOS draws heavier strokes, so
+  # the Mac app keeps the Regular face. Rex.app reads these keys when it starts.
+  # Rex.app keeps an imported theme in the Workspace.customThemes data, with a generated
+  # ID, so no defaults write sets it: import renux/themes/herdr-graphite in
+  # Settings > Themes.
+  defaults write com.superlogical.rex Workspace.terminalFontName -string "Fira Code"
+  defaults write com.superlogical.rex Workspace.terminalFontPointSize -float 16.8
+  defaults write com.superlogical.rex Workspace.terminalAllowsLigatures -bool false
+  defaults write com.superlogical.rex Workspace.terminalImproveTextContrast -bool false
+  defaults write com.superlogical.rex Workspace.terminalPaddingX -int 14
+  defaults write com.superlogical.rex Workspace.terminalPaddingY -int 12
+  defaults write com.superlogical.rex Workspace.showsProgramActivityNotifications -bool false
+  echo "Set the Renux look in Rex.app: restart Rex.app to see it"
+  # A mouse selection in a pane goes to the clipboard at once, as in Ghostty
+  # (copy-on-select). The "Copy on Selection" switch in the Rex.app settings shows this key.
+  defaults write com.superlogical.rex Workspace.terminalCopyOnSelect -bool true
+  echo "Turned on copy on selection in Rex.app"
   # The tab rows of Renux: "Show Activity in Tabs" puts the state of the agent on its tab
   # row. Each board is a session, with the orchestrator and its workers as tabs. The
   # Activity button in the title row of the sidebar switches between the tab list and the

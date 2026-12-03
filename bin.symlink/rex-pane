@@ -170,7 +170,7 @@ if [ "$cmd" != ls ]; then
     # process under login.
     shell=$(method "$full" process | jq -r '
       if .foreground.pid != null and (.foreground.pid == .child.pid
-        or (.child.name == "login" and [.ancestors[]?.pid] == [.child.pid]))
+        or (.child.path == "/usr/bin/login" and [.ancestors[]?.pid] == [.child.pid]))
       then .foreground.name // "" else "" end' 2>/dev/null) || shell=""
     case "${shell#-}" in
       bash | zsh | sh | dash | ksh | fish) ;;

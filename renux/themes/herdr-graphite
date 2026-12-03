@@ -1,10 +1,11 @@
 # The graphite theme of herdr-app, as a Ghostty theme file for Renux.
 # Read from herdr-app theme() on 2026-11-18: background, terminal_foreground, cursor,
-# selection and ansi0 to ansi15.
+# selection and ansi0 to ansi15. The Rex Mac app imports this file too.
 background = #17191d
 foreground = #d2d4d9
 cursor-color = #d2d4d9
 selection-background = #394454
+selection-foreground = #d2d4d9
 palette = 0=#45484f
 palette = 1=#dc8c95
 palette = 2=#a6bd91
