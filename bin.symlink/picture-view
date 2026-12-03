@@ -1,0 +1,537 @@
+#!/usr/bin/env picture-view-python
+
+# Show a picture or a mermaid diagram sharp in a terminal pane, with Kitty graphics, and
+# zoom and pan it with the mouse or the keys. renux-open runs it for a Ctrl+click on a
+# picture or a .mmd link in Renux, and rex-pane open for an agent.
+#
+#   Usage: picture-view PATH
+#
+# It opens in a new pane on the right of the source pane. When the whole picture shows
+# more than 10 % larger below the source pane, it moves its pane there once, with
+# rex block move, before the first draw: a wide diagram fits a bottom pane, a tall one
+# the side pane. Not in Rex, or no source pane on its left: it stays. REX_BIN is the
+# rex command (default rex).
+#
+# It starts fitted to the width of the pane, at the top: a tall diagram reads at once. The
+# wheel scrolls (shift+wheel to the side), alt+wheel zooms around the pointer (Renux keeps
+# ctrl+wheel to size the text) and a drag pans. Keys: + = and - zoom, arrows and hjkl
+# pan, g and G go to the top and the bottom, 0 goes back to the start view, f shows the
+# whole picture, q or Esc quits.
+#
+# Each view is one PNG that it scales itself with Pillow (Lanczos) to the pixels of the
+# pane: Renux scales a Kitty image on the GPU with no mipmaps, so a big downscale there
+# would make the text jagged.
+#
+# A .mmd file goes through mermaid-cli (mmdc, scale 3, white background), else through
+# mcat (1x, a lower quality). An svg goes through mcat. The PNG is cached in
+# PICTURE_VIEW_CACHE (default ~/.cache/picture-view) by the SHA-256 of the file. Pillow
+# opens the other pictures as they are. A transparent part shows white. MMDC_BIN and MCAT_BIN are the commands
+# (default mmdc and mcat).
+#
+# picture-view-python is python3 with Pillow, from config/nix/home.nix.
+# Exit 1: the file cannot be shown. Exit 2: a usage error.
+
+import base64
+import fcntl
+import hashlib
+import io
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import time
+import tty
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from PIL import Image
+
+MAX_SCALE = 4.0
+STEP = 1.25
+BG = (30, 30, 30)
+
+
+# The view: which part of the picture the area shows, and how big.
+
+
+@dataclass(frozen=True)
+class View:
+    """scale is screen px for each picture px. x and y are the picture px at the top left
+    of the area: negative when the picture is smaller than the area, as it is centred."""
+
+    scale: float
+    x: float
+    y: float
+
+
+def whole_view(img_w, img_h, area_w, area_h):
+    s = min(1.0, area_w / img_w, area_h / img_h)
+    return clamp(View(s, 0, 0), img_w, img_h, area_w, area_h)
+
+
+def min_scale(img_w, img_h, area_w, area_h):
+    # The whole picture is never bigger than the start view, which fits only the width.
+    return min(1.0, area_w / img_w, area_h / img_h)
+
+
+def start_view(img_w, img_h, area_w, area_h):
+    s = min(1.0, area_w / img_w)
+    return clamp(View(s, 0, 0), img_w, img_h, area_w, area_h)
+
+
+def _axis(pos, scale, img, area):
+    shown = img * scale
+    if shown <= area:
+        return -(area - shown) / 2 / scale
+    return max(0.0, min(pos, img - area / scale))
+
+
+def clamp(v, img_w, img_h, area_w, area_h):
+    s = max(min_scale(img_w, img_h, area_w, area_h), min(MAX_SCALE, v.scale))
+    return View(s, _axis(v.x, s, img_w, area_w), _axis(v.y, s, img_h, area_h))
+
+
+def zoom_at(v, factor, ax, ay, img_w, img_h, area_w, area_h):
+    """Zoom by factor, and keep the picture point under the area px (ax, ay) there."""
+    px, py = v.x + ax / v.scale, v.y + ay / v.scale
+    s = max(min_scale(img_w, img_h, area_w, area_h), min(MAX_SCALE, v.scale * factor))
+    return clamp(View(s, px - ax / s, py - ay / s), img_w, img_h, area_w, area_h)
+
+
+def pan(v, dx, dy, img_w, img_h, area_w, area_h):
+    """Move by dx, dy area px: a positive dx shows more of the right side."""
+    return clamp(View(v.scale, v.x + dx / v.scale, v.y + dy / v.scale), img_w, img_h, area_w, area_h)
+
+
+def crop_box(v, img_w, img_h, area_w, area_h):
+    """The part of the picture to show (picture px), its size on screen and its place in
+    the area (area px)."""
+    x0, y0 = max(0.0, v.x), max(0.0, v.y)
+    x1 = min(float(img_w), v.x + area_w / v.scale)
+    y1 = min(float(img_h), v.y + area_h / v.scale)
+    box = (round(x0), round(y0), round(x1), round(y1))
+    dest = (max(1, round((x1 - x0) * v.scale)), max(1, round((y1 - y0) * v.scale)))
+    offset = (round((x0 - v.x) * v.scale), round((y0 - v.y) * v.scale))
+    return box, dest, offset
+
+
+# The place of the pane: on the right of the source pane, or below it.
+
+BOTTOM_GAIN = 1.1
+EPS = 1e-6
+
+
+def source_pane(view, me):
+    """The pane that picture-view opened next to: (its block ID, its rect, the rect of me),
+    or None. view is the JSON of the Rex session.view call. A rect is [x, y, w, h], from 0
+    to 1. The source is on the left of me in the same window, with the same top and
+    height, as after a split to the right."""
+    for window in view.get("windows") or []:
+        leaves = []
+        stack = [layer.get("layout") for layer in window.get("layers") or []]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                if "block_id" in node and "rect" in node:
+                    leaves.append((node["block_id"], node["rect"]))
+                stack.extend(node.values())
+            elif isinstance(node, list):
+                stack.extend(node)
+        mine = [rect for block, rect in leaves if block == me]
+        if not mine:
+            continue
+        m = mine[0]
+        for block, r in leaves:
+            if block != me and abs(r[0] + r[2] - m[0]) < EPS and abs(r[1] - m[1]) < EPS and abs(r[3] - m[3]) < EPS:
+                return block, r, m
+        return None
+    return None
+
+
+def wants_bottom(img_w, img_h, area_w, area_h, me_rect, src_rect):
+    """True when the whole picture shows more than 10 % larger in a pane below the source
+    pane (the width of both panes, half their height) than in this pane on its right.
+    The width is right when the two panes are the two sides of one split, as after
+    rex-pane open or a Ctrl+click. In nested splits made by hand it is an estimate."""
+    side = min(area_w / img_w, area_h / img_h)
+    bottom_w = area_w * (src_rect[2] + me_rect[2]) / me_rect[2]
+    bottom = min(bottom_w / img_w, area_h / 2 / img_h)
+    return bottom > BOTTOM_GAIN * side
+
+
+def place(img_size, area, env, call=subprocess.run):
+    """Move this pane below its source pane when the picture shows larger there. True when
+    it moved. No Rex, no source pane or a failed Rex call: no move."""
+    block = env.get("REX_BLOCK")
+    if not block:
+        return False
+    rex = env.get("REX_BIN") or "rex"
+
+    # --autostart=false: a stale REX_BLOCK must not start a Rex server.
+    def ask(*argv):
+        return call([rex, "--autostart=false", *argv], capture_output=True, text=True, timeout=2, check=True).stdout
+
+    try:
+        session = env.get("REX_SESSION") or json.loads(ask("block", "inspect", block, "--json"))["session_id"]
+        view = json.loads(ask("api", "call", "session.view", json.dumps({"session_id": session})))
+        found = source_pane(view, block)
+        if not found or not wants_bottom(*img_size, *area, found[2], found[1]):
+            return False
+        ask("block", "move", block, "below", found[0], "-s", session)
+        return True
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError):
+        return False
+
+
+# The PNG of a file.
+
+
+class ConvertError(Exception):
+    pass
+
+
+def _cache_dir():
+    return Path(os.environ.get("PICTURE_VIEW_CACHE") or Path.home() / ".cache" / "picture-view")
+
+
+def _convert(tool, argv, src, out, stdout_to_file):
+    tmp = out.with_name(f"{out.stem}.{os.getpid()}.tmp.png")
+    cmd = [a if a != "OUT" else str(tmp) for a in argv]
+    try:
+        with open(tmp, "wb") if stdout_to_file else open(os.devnull, "wb") as sink:
+            done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.PIPE, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        tmp.unlink(missing_ok=True)
+        raise ConvertError(f"{tool} failed: {e}") from e
+    if done.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+        tmp.unlink(missing_ok=True)
+        err = "\n".join(done.stderr.decode(errors="replace").strip().splitlines()[-20:])
+        raise ConvertError(f"{tool} could not render {src.name}" + (f":\n{err}" if err else ""))
+    tmp.replace(out)
+    return out
+
+
+def png_for(path: Path, status: Callable[[str], None]) -> Path:
+    """The PNG to show for path: path itself when Pillow reads it, else a cached render."""
+    ext = path.suffix.lower().lstrip(".")
+    if ext not in ("mmd", "svg"):
+        return path
+    mmdc = shutil.which(os.environ.get("MMDC_BIN", "mmdc")) if ext == "mmd" else None
+    mcat = shutil.which(os.environ.get("MCAT_BIN", "mcat"))
+    tool = "mmdc" if mmdc else "mcat"
+    if not mmdc and not mcat:
+        need = "mermaid-cli (mmdc) or mcat" if ext == "mmd" else "mcat"
+        raise ConvertError(f"{path.name} needs {need}, and neither is installed")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    cache = _cache_dir()
+    out = cache / f"{digest}-{tool}.png"
+    if out.exists():
+        return out
+    cache.mkdir(parents=True, exist_ok=True)
+    status("Rendering the diagram" if ext == "mmd" else "Rendering the picture")
+    if mmdc:
+        argv = [mmdc, "-q", "-i", str(path), "-o", "OUT", "-s", "3", "-b", "white"]
+        return _convert(tool, argv, path, out, stdout_to_file=False)
+    return _convert(tool, [mcat, "-o", "image", str(path)], path, out, stdout_to_file=True)
+
+
+# The terminal.
+
+
+def kitty_frame(png: bytes, cols: int, rows: int, image_id=1, drop=None, extra=b"") -> bytes:
+    """The PNG as Kitty image image_id on cols x rows cells from the top left, in chunks of
+    4096 base64 chars, then the delete of image drop and extra, all inside synchronized
+    output. The frames take turns with images 1 and 2, and the old one goes only after the
+    new one is placed: a terminal that draws in the middle shows one or the other, never a
+    blank pane."""
+    data = base64.b64encode(png)
+    chunks = [data[i : i + 4096] for i in range(0, len(data), 4096)] or [b""]
+    out = [b"\x1b[?2026h\x1b[H"]
+    for n, chunk in enumerate(chunks):
+        more = b"0" if n == len(chunks) - 1 else b"1"
+        head = b"a=T,f=100,i=%d,q=2,C=1,c=%d,r=%d,m=" % (image_id, cols, rows) if n == 0 else b"m="
+        out.append(b"\x1b_G" + head + more + b";" + chunk + b"\x1b\\")
+    if drop is not None:
+        out.append(b"\x1b_Ga=d,d=I,i=%d,q=2\x1b\\" % drop)
+    out.append(extra + b"\x1b[?2026l")
+    return b"".join(out)
+
+
+def restore() -> bytes:
+    """Delete the images, stop the mouse report, show the cursor, leave the alt screen."""
+    return (
+        b"\x1b_Ga=d,d=I,i=1,q=2\x1b\\\x1b_Ga=d,d=I,i=2,q=2\x1b\\"
+        b"\x1b[?1002l\x1b[?1006l\x1b[?25h\x1b[?1049l"
+    )
+
+
+MOUSE = re.compile(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
+ARROWS = {b"A": "up", b"B": "down", b"C": "right", b"D": "left"}
+KEYS = set(b"q+=-0fgGhjkl")
+
+
+def parse_input(data: bytes, final=False) -> tuple:
+    """The events in the bytes of the keyboard and the mouse (SGR mode), with 0-based
+    cells, and the rest: a sequence that the end of data cuts, kept for the next read.
+    With final (no byte came after it), a lone Esc at the end is the key 27 and a cut
+    sequence goes."""
+    events, i = [], 0
+    while i < len(data):
+        if data[i] != 0x1B:
+            if data[i] in KEYS:
+                events.append(("key", data[i], 0))
+            i += 1
+            continue
+        m = MOUSE.match(data, i)
+        if m:
+            b, col, row = int(m[1]), int(m[2]) - 1, int(m[3]) - 1
+            mods, b = b & (4 | 8 | 16), b & ~(4 | 8 | 16)  # shift, alt and ctrl
+            if m[4] == b"m":
+                events.append(("release", col, row))
+            elif b in (64, 65):
+                # Renux keeps ctrl+wheel to size the text: alt+wheel zooms.
+                if mods & (8 | 16):
+                    kind = "zoom_in" if b == 64 else "zoom_out"
+                elif mods & 4:
+                    kind = "scroll_left" if b == 64 else "scroll_right"
+                else:
+                    kind = "scroll_up" if b == 64 else "scroll_down"
+                events.append((kind, col, row))
+            elif b in (66, 67):
+                events.append(("scroll_left" if b == 66 else "scroll_right", col, row))
+            elif b == 0:
+                events.append(("press", col, row))
+            elif b == 32:
+                events.append(("drag", col, row))
+            i = m.end()
+            continue
+        nxt = data[i + 1 : i + 2]
+        if not nxt and not final:
+            return events, data[i:]
+        if nxt in (b"[", b"O"):
+            j = i + 2
+            while j < len(data) and not 0x40 <= data[j] <= 0x7E:
+                j += 1
+            if j >= len(data):
+                return events, b"" if final else data[i:]
+            end = data[j : j + 1]
+            if end in ARROWS and j == i + 2:
+                events.append((ARROWS[end], 0, 0))
+            i = j + 1
+            continue
+        events.append(("key", 27, 0))
+        i += 1
+    return events, b""
+
+
+def _winsize(fd):
+    return struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
+
+
+def _ask_cell(fd):
+    os.write(sys.stdout.fileno(), b"\x1b[16t")
+    got = b""
+    while select.select([fd], [], [], 0.3)[0]:
+        got += os.read(fd, 1024)
+        if got.endswith(b"t"):
+            return got
+    return got or None
+
+
+def cell_size(fd, ioctl=_winsize, ask=_ask_cell):
+    """The px of one cell: from the pane size, else from the answer to CSI 16 t, else
+    10 x 20."""
+    rows, cols, xpix, ypix = ioctl(fd)
+    if xpix and ypix and rows and cols:
+        return xpix // cols, ypix // rows
+    answer = ask(fd)
+    m = re.search(rb"\x1b\[6;(\d+);(\d+)t", answer or b"")
+    if m and int(m[1]) and int(m[2]):
+        return int(m[2]), int(m[1])
+    return 10, 20
+
+
+class Screen:
+    def __init__(self, fd, name):
+        self.fd = fd
+        self.name = name
+        self.image = None  # the Kitty image on screen: 1, 2 or none yet
+        self.measure()
+
+    def measure(self):
+        rows, cols, _, _ = _winsize(self.fd)
+        self.cols, self.rows = max(1, cols), max(2, rows)
+        self.cw, self.ch = cell_size(self.fd)
+
+    @property
+    def area(self):
+        return self.cols * self.cw, (self.rows - 1) * self.ch
+
+    def write(self, data: bytes):
+        out = sys.stdout.buffer
+        out.write(data)
+        out.flush()
+
+    def text(self, lines):
+        self.write(b"\x1b[2J\x1b[H" + "\r\n".join(lines).encode())
+
+    def draw(self, img, view):
+        aw, ah = self.area
+        box, dest, offset = crop_box(view, *img.size, aw, ah)
+        canvas = Image.new("RGB", (aw, ah), BG)
+        part = img.crop(box).resize(dest, Image.LANCZOS, reducing_gap=2.0)
+        canvas.paste(part, offset)
+        buf = io.BytesIO()
+        canvas.save(buf, format="PNG", compress_level=1)
+        line = f" {self.name}  {round(view.scale * 100)}%  wheel scroll · alt+wheel zoom · drag pan · +/- 0 f g G hjkl · q quit"
+        status = b"\x1b[%d;1H\x1b[2K\x1b[2m" % self.rows + line[: self.cols].encode() + b"\x1b[0m"
+        shown, self.image = self.image, 2 if self.image == 1 else 1
+        self.write(kitty_frame(buf.getvalue(), self.cols, self.rows - 1, self.image, shown, status))
+
+
+def load(png):
+    """The picture in RGB. A transparent part shows white, as on a page: an svg or a mcat
+    render of a diagram has a clear background and dark lines."""
+    with Image.open(png) as im:
+        im.load()
+        if "A" in im.mode or "transparency" in im.info:
+            rgba = im.convert("RGBA")
+            return Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
+        return im.convert("RGB")
+
+
+def apply(ev, view, img, screen, drag):
+    """The view and the drag start after one event, or None for a quit."""
+    kind, a, b = ev
+    iw, ih = img.size
+    aw, ah = screen.area
+    size = (iw, ih, aw, ah)
+    if kind == "key" and a in (ord("q"), 27):
+        return None, drag
+    if kind.startswith("scroll_"):
+        rows = 3 * screen.ch
+        dx, dy = {"up": (0, -rows), "down": (0, rows), "left": (-rows, 0), "right": (rows, 0)}[kind[7:]]
+        return pan(view, dx, dy, *size), drag
+    if kind in ("zoom_in", "zoom_out"):
+        f = STEP if kind == "zoom_in" else 1 / STEP
+        return zoom_at(view, f, (a + 0.5) * screen.cw, (b + 0.5) * screen.ch, *size), drag
+    if kind == "press":
+        return view, (a, b)
+    if kind == "drag" and drag:
+        moved = pan(view, (drag[0] - a) * screen.cw, (drag[1] - b) * screen.ch, *size)
+        return moved, (a, b)
+    if kind == "release":
+        return view, None
+    steps = {"up": (0, -0.1), "down": (0, 0.1), "left": (-0.1, 0), "right": (0.1, 0)}
+    steps.update({"k": steps["up"], "j": steps["down"], "h": steps["left"], "l": steps["right"]})
+    key = chr(a) if kind == "key" else kind
+    if key in steps:
+        dx, dy = steps[key]
+        return pan(view, dx * aw, dy * ah, *size), drag
+    if key in ("+", "=", "-"):
+        return zoom_at(view, STEP if key != "-" else 1 / STEP, aw / 2, ah / 2, *size), drag
+    if key in ("g", "G"):
+        return pan(view, 0, (1 if key == "G" else -1) * ih * MAX_SCALE * 2, *size), drag
+    if key == "0":
+        return start_view(*size), drag
+    if key == "f":
+        return whole_view(*size), drag
+    return view, drag
+
+
+def wait_resize(fd, before, size=_winsize, pause=0.02, tries=50):
+    """Wait up to 1 s for the terminal size to change from before. True when it changed."""
+    for _ in range(tries):
+        if size(fd) != before:
+            return True
+        time.sleep(pause)
+    return False
+
+
+def wait_quit(fd):
+    while True:
+        select.select([fd], [], [])
+        if any(e == ("key", ord("q"), 0) or e == ("key", 27, 0) for e in parse_input(os.read(fd, 1024), final=True)[0]):
+            return
+
+
+def run(path, fd, screen):
+    try:
+        img = load(png_for(path, lambda t: screen.text([t + " …"])))
+    except (ConvertError, OSError, ValueError, Image.DecompressionBombError) as e:
+        screen.text([f"picture-view: cannot show {path.name}:", *str(e).splitlines(), "", "Press q to quit."])
+        wait_quit(fd)
+        return 1
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_w, False)
+    signal.set_wakeup_fd(wake_w)
+    signal.signal(signal.SIGWINCH, lambda *_: None)
+    # A wide picture moves its pane below the source pane once, before the first draw, so
+    # the start view fits the new pane. A later resize step of the move wakes the loop.
+    before = _winsize(fd)
+    if place(img.size, screen.area, os.environ) and wait_resize(fd, before):
+        screen.measure()
+    screen.write(b"\x1b[2J\x1b[?1002h\x1b[?1006h")
+    view = start_view(*img.size, *screen.area)
+    drag = None
+    pending = b""
+    touched = False  # True after the first input: a resize then keeps the view
+    screen.draw(img, view)
+    while True:
+        ready = select.select([fd, wake_r], [], [])[0]
+        if wake_r in ready:
+            os.read(wake_r, 1024)
+            screen.measure()
+            view = clamp(view, *img.size, *screen.area) if touched else start_view(*img.size, *screen.area)
+        data = pending
+        while fd in select.select([fd], [], [], 0)[0]:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                return 0
+            data += chunk
+        events, pending = parse_input(data)
+        # A cut sequence waits for its end. Only Esc alone has no more bytes after 30 ms.
+        if pending and fd not in select.select([fd], [], [], 0.03)[0]:
+            more, pending = parse_input(pending, final=True)
+            events += more
+        touched = touched or bool(events)
+        for ev in events:
+            view, drag = apply(ev, view, img, screen, drag)
+            if view is None:
+                return 0
+        screen.draw(img, view)
+
+
+def main(argv):
+    if len(argv) != 2 or not Path(argv[1]).is_file():
+        print("usage: picture-view PATH", file=sys.stderr)
+        return 2
+    path = Path(argv[1])
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+
+    def stop(*_):
+        raise SystemExit(1)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
+    try:
+        tty.setraw(fd)
+        sys.stdout.buffer.write(b"\x1b[?1049h\x1b[?25l")
+        sys.stdout.buffer.flush()
+        return run(path, fd, Screen(fd, path.name))
+    finally:
+        sys.stdout.buffer.write(restore())
+        sys.stdout.buffer.flush()
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

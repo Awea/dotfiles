@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+
+# Read the CI checks of a PR, and wait until they end. A worker must not say that a PR can
+# merge while a check runs or is red: a PR merged with a check still running, and that check
+# then stayed red for 18 h. A forge MCP read of a PR gives no check list.
+#
+#   Usage: forge-checks [-R owner/repo] [-H host] [-w] [-t minutes] number
+#
+#   -R  the repo (default: the origin remote of the current folder)
+#   -H  the forge host (default: the host of the origin remote)
+#   -w  wait until no check runs. Then read again after FORGE_CHECKS_SETTLE seconds (60):
+#       a matrix job can add its checks after the first checks end. With no check at all,
+#       read again after FORGE_CHECKS_NONE seconds (180) before it says no checks. A red
+#       check ends the wait at once. Poll every FORGE_CHECKS_POLL seconds (30).
+#   -t  the longest wait in minutes (default: 60).
+#
+# The first line is "URL #N sha7" of the PR head commit. Each next line is "state name",
+# state is pass, skip, fail or running. The last line is green, red, running or no checks.
+#
+# github.com goes through `gh` and its login. Another host must be a known Forgejo host:
+# forge-checks reads the same settings and token as forge-find (see forge-find and
+# lib/forge.sh), and reads the status of the head commit.
+# Exit 0: green. 1: a forge or token error. 2: a usage error. 3: red. 4: a check still
+# runs (no -w, or the time-out). 5: no checks.
+
+set -euo pipefail
+
+say() { printf 'forge-checks: %s\n' "$*" >&2; }
+usage() {
+  say "usage: forge-checks [-R owner/repo] [-H host] [-w] [-t minutes] number"
+  exit 2
+}
+
+repo='' host='' wait='' minutes=60
+while getopts 'R:H:wt:h' opt; do
+  case $opt in
+    R) repo=$OPTARG ;;
+    H) host=$OPTARG ;;
+    w) wait=1 ;;
+    t) minutes=$OPTARG ;;
+    *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+[ $# -eq 1 ] || usage
+number=$1
+case $number in '' | *[!0-9]*) usage ;; esac
+case $minutes in '' | *[!0-9]*) usage ;; esac
+poll=${FORGE_CHECKS_POLL:-30} settle=${FORGE_CHECKS_SETTLE:-60} none=${FORGE_CHECKS_NONE:-180}
+
+# shellcheck source=SCRIPTDIR/lib/forge.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/forge.sh"
+forge_config
+forge_origin
+if [ "$host" != github.com ]; then
+  forge_check_host
+  forge_token
+fi
+
+# The head line of a PR reply, the same on both forges.
+# shellcheck disable=SC2016 # A jq filter, not a shell string.
+head_line='"\(.html_url) #\(.number) \(.head.sha[0:7])"'
+
+# read_checks: set head to the head line and list to the check lines. An unknown state is
+# fail, so that it never gives green.
+read_checks() {
+  local api sha page out err rc
+  list=''
+  if [ "$host" = github.com ]; then
+    body=$(gh api "repos/$repo/pulls/$number" </dev/null) || exit 1
+    head=$(jq -r "$head_line" <<<"$body")
+    # gh pr checks exits 8 while a check runs and 1 when one fails: read the JSON. With no
+    # check, it prints nothing and "no checks reported" on stderr. jq 1.6 -e passes an
+    # empty input, so the test for an empty output comes first.
+    err=$(mktemp "${TMPDIR:-/tmp}/forge-checks.XXXXXX")
+    rc=0
+    out=$(gh pr checks "$number" -R "$repo" --json name,bucket </dev/null 2>"$err") || rc=$?
+    if [ -z "$out" ] || ! jq -e 'type == "array"' <<<"$out" >/dev/null 2>&1; then
+      if grep -q 'no checks reported' "$err"; then
+        rm -f "$err"
+        return 0
+      fi
+      say "$(cat "$err")"
+      [ "$rc" -ne 0 ] || say "gh pr checks gave no check list"
+      rm -f "$err"
+      exit 1
+    fi
+    rm -f "$err"
+    list=$(jq -r '.[] | (.bucket | if . == "pass" then "pass" elif . == "skipping" then "skip"
+      elif . == "pending" then "running" else "fail" end) + " " + (.name | gsub("[[:cntrl:]]"; " "))' <<<"$out")
+    return 0
+  fi
+  api="https://$host/api/v1/repos/$repo"
+  forge_curl "$api/pulls/$number"
+  head=$(jq -r "$head_line" <<<"$body")
+  sha=$(jq -r '.head.sha' <<<"$body")
+  # The status list comes in pages: read pages until one is not full.
+  page=1
+  while :; do
+    forge_curl "$api/commits/$sha/status?limit=50&page=$page"
+    out=$(jq -r '.statuses // [] | .[] | (.status | if . == "success" or . == "warning" then "pass"
+      elif . == "skipped" then "skip" elif . == "pending" then "running" else "fail" end)
+      + " " + (.context | gsub("[[:cntrl:]]"; " "))' <<<"$body")
+    [ -z "$out" ] || list=${list:+$list$'\n'}$out
+    [ "$(jq '.statuses // [] | length' <<<"$body")" -ge 50 ] || break
+    page=$((page + 1))
+  done
+}
+
+# summary: the last line for the check lines in list.
+summary() {
+  if [ -z "$list" ]; then
+    echo 'no checks'
+  elif grep -q '^fail ' <<<"$list"; then
+    echo red
+  elif grep -q '^running ' <<<"$list"; then
+    echo running
+  else
+    echo green
+  fi
+}
+
+deadline=$((SECONDS + minutes * 60))
+read_checks
+state=$(summary)
+if [ -n "$wait" ]; then
+  while :; do
+    case $state in
+      red) break ;;
+      green | 'no checks')
+        # A late check can still come: read again after a pause, and end when the state
+        # stays the same.
+        if [ "$state" = green ]; then sleep "$settle"; else sleep "$none"; fi
+        was=$state
+        read_checks
+        state=$(summary)
+        [ "$state" != "$was" ] || break
+        ;;
+    esac
+    [ "$SECONDS" -lt "$deadline" ] || break
+    [ "$state" = running ] || continue
+    sleep "$poll"
+    read_checks
+    state=$(summary)
+  done
+fi
+
+printf '%s\n' "$head"
+[ -z "$list" ] || printf '%s\n' "$list"
+printf '%s\n' "$state"
+case $state in
+  green) exit 0 ;;
+  red) exit 3 ;;
+  running) exit 4 ;;
+  *) exit 5 ;;
+esac

@@ -278,3 +278,35 @@ data() { jq -c ".$2" "$LOG/$1.data"; }
   [ "$status" -eq 2 ]
   [ ! -e "$LOG/curl.args" ]
 }
+
+@test "GitHub create: -d and --draft open a draft PR, and the line says draft" {
+  git remote set-url origin git@github.com:o/r.git
+  echo '{"number":7,"state":"open","draft":true,"merged":false,"title":"Fix","html_url":"https://github.com/o/r/pull/7"}' >"$FIXTURE"
+  run "$FP" create -d -t Fix -b body
+  [ "$status" -eq 0 ]
+  [ "$output" = "https://github.com/o/r/pull/7 #7 draft Fix" ]
+  [ "$(data gh draft)" = 'true' ]
+  [ "$(data gh title)" = '"Fix"' ]
+  run "$FP" create --draft -t Fix -b body
+  [ "$status" -eq 0 ]
+  [ "$(data gh draft)" = 'true' ]
+}
+
+@test "Forgejo create: -d puts WIP: before the title, as Forgejo has no draft field" {
+  run "$FP" create -d -t "Add x" -b body
+  [ "$status" -eq 0 ]
+  [ "$(data curl title)" = '"WIP: Add x"' ]
+  [ "$(data curl draft)" = 'null' ]
+  # A title with a WIP prefix keeps it.
+  run "$FP" create --draft -t "[WIP] Add x" -b body
+  [ "$(data curl title)" = '"[WIP] Add x"' ]
+}
+
+@test "create with no -d is not a draft, and edit -d is a usage error" {
+  git remote set-url origin git@github.com:o/r.git
+  echo '{"number":7,"state":"open","merged":false,"title":"Fix","html_url":"https://github.com/o/r/pull/7"}' >"$FIXTURE"
+  run "$FP" create -t Fix -b body
+  [ "$(data gh draft)" = 'null' ]
+  run "$FP" edit -d -t T 7
+  [ "$status" -eq 2 ]
+}

@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Remove the compose containers and networks of a worktree folder that is gone.
+#
+#   Usage: compose-sweep
+#
+# A container is gone when its compose working dir label is a folder in the workspace
+# (COMPOSE_SWEEP_WORKSPACE, default ~/.workspace, by its path or the path of its link) that
+# does not exist. Only a gone container that is exited, created or dead goes. For each
+# project:
+# - all its containers are gone and stopped: docker rm each container, then docker network
+#   rm the networks of the project, as docker compose down does.
+# - some of its containers are in a folder that exists: docker rm each stopped gone
+#   container. The network stays for that folder.
+# With no folder of the project, a gone container in another state (running, restarting,
+# paused) keeps the whole stack: a shared database of a closed card can still serve another
+# worker. A later run removes the stack after its stop. docker rm with no -f and docker
+# network rm refuse a container that runs and a network in use. No volume goes.
+#
+# It prints one line for each removed stack or container, and exits 0 also when docker is
+# missing or its daemon does not answer.
+#
+# It trusts the compose labels. Only a user who can run docker can set them, and a fake
+# label can make it remove the stopped containers of a project, not its volumes.
+set -uo pipefail
+
+ws=${COMPOSE_SWEEP_WORKSPACE:-$HOME/.workspace}
+ws=${ws%/}
+real=$(cd "$ws" 2>/dev/null && pwd -P) || real=$ws
+command -v docker >/dev/null 2>&1 || exit 0
+tab=$(printf '\t')
+rows=$(docker ps -a --filter label=com.docker.compose.project --format \
+  "{{.Names}}$tab{{.Label \"com.docker.compose.project\"}}$tab{{.State}}$tab{{.Label \"com.docker.compose.project.working_dir\"}}" \
+  2>/dev/null </dev/null) || exit 0
+[ -n "$rows" ] || exit 0
+
+gone() {
+  case "$1" in "$ws"/* | "$real"/*) [ ! -d "$1" ] ;; *) return 1 ;; esac
+}
+
+printf '%s\n' "$rows" | cut -f2 | sort -u | while IFS= read -r project; do
+  [ -n "$project" ] || continue
+  live=0 busy=0 stack_dir='' removable=''
+  while IFS="$tab" read -r name p state dir; do
+    [ "$p" = "$project" ] || continue
+    if ! gone "$dir"; then
+      live=1
+      continue
+    fi
+    case "$state" in
+      exited | created | dead)
+        [ -n "$stack_dir" ] || stack_dir=$dir
+        removable="$removable$name$tab$dir
+"
+        ;;
+      *) busy=1 ;;
+    esac
+  done <<ROWS
+$rows
+ROWS
+  [ -n "$removable" ] || continue
+  if [ "$live" = 0 ]; then
+    [ "$busy" = 0 ] || continue
+    failed=$(printf '%s' "$removable" | while IFS="$tab" read -r name dir; do
+      docker rm "$name" >/dev/null </dev/null || echo "$name"
+    done)
+    [ -z "$failed" ] || continue
+    nets=$(docker network ls -q --filter "label=com.docker.compose.project=$project" </dev/null) || nets=''
+    # shellcheck disable=SC2086 # One argument for each network ID.
+    [ -z "$nets" ] || docker network rm $nets >/dev/null </dev/null || continue
+    printf 'compose-sweep: removed the stack %s of %s\n' "$project" "$stack_dir"
+  else
+    printf '%s' "$removable" | while IFS="$tab" read -r name dir; do
+      docker rm "$name" >/dev/null </dev/null &&
+        printf 'compose-sweep: removed the container %s of %s (%s)\n' "$name" "$project" "$dir"
+    done
+  fi
+done
+exit 0
