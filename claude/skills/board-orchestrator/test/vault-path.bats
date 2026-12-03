@@ -44,3 +44,10 @@ vault() { run bash -c 'source "$1/lib.sh" && vault_path' _ "$PLUGIN_DIR"; }
   [ "$status" -ne 0 ]
   [ -z "$output" ]
 }
+
+@test "vault_path prints the git copy ~/second-brain when its .git exists" {
+  mkdir -p "$HOME/second-brain/.git" "$OS_VAULT"
+  vault
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/second-brain" ]
+}

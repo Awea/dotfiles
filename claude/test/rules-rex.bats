@@ -89,3 +89,8 @@ rules="$BATS_TEST_DIRNAME/../CLAUDE.md"
 @test "the Replies block writes a block ID as a renux block link" {
   grep -qF '[e0760707](renux://block/e0760707)' "$rules"
 }
+
+@test "the Rex block asks for the role of a resource or a job with --title" {
+  grep -qF 'Give the role of a resource or a job with `--title <role>`' "$rules"
+  grep -qF '`postgres :24931`' "$rules"
+}

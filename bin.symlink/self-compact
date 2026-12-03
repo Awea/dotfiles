@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+
+# Compact the Claude session of the agent that runs this script, at the end of its turn.
+# An agent in Renux runs it after the user approves a plan: the plan then runs on a small
+# context, with the plan path in the summary.
+#
+#   Usage: self-compact FOCUS...      the agent, in its Bash tool
+#          self-compact stop          Stop hook
+#          self-compact resume        SessionStart hook, matcher compact
+#
+# FOCUS: the request of the session CLAUDE_CODE_SESSION_ID keeps FOCUS, with one space for
+# each run of control chars and spaces, in $XDG_STATE_HOME/self-compact/<session>.request
+# (folder 0700). Outside Renux (REX_BLOCK not set) it keeps nothing and tells the agent to
+# ask the user for /compact.
+# stop: when the session of the hook input has a request of less than 30 minutes, the
+# request becomes a continue mark, and a detached job types "/compact FOCUS" and Enter in
+# REX_BLOCK. So a second Stop of the same turn (a Stop hook that blocks the stop) types
+# nothing. An older request goes away: an Esc interrupt fires no Stop.
+# resume: when the session has a continue mark of less than 10 minutes from the Stop, a
+# detached job types a fixed line and Enter in REX_BLOCK: a /compact ends with no turn of
+# the agent.
+# The hooks always exit 0 and print nothing: the stdout of SessionStart goes into the
+# context of the model.
+#
+# The hooks trust the request file: a process of the user can write one for a session.
+# Then that pane gets one /compact with its text as the focus, and the fixed line.
+#
+# Runs on Linux and macOS (bash 3.2). REX_BIN is the rex command (default rex).
+# SELF_COMPACT_DELAY is the wait in seconds before the job types (default 1): the input of
+# Claude Code must be back after the end of the turn.
+
+set -u
+
+rex=("${REX_BIN:-rex}")
+dir="${XDG_STATE_HOME:-$HOME/.local/state}/self-compact"
+continue_line="The compact after the plan approval ended. Continue the work of the summary."
+
+# session_of_hook: the session ID of the hook input, or nothing for a bad ID.
+session_of_hook() {
+  local s
+  s=$(jq -r '.session_id // empty' 2>/dev/null) || return 0
+  [[ "$s" =~ ^[A-Za-z0-9-]+$ ]] && printf '%s\n' "$s"
+}
+
+# type_line TEXT: in a detached job, type TEXT and Enter in REX_BLOCK.
+type_line() {
+  (
+    sleep "${SELF_COMPACT_DELAY:-1}"
+    "${rex[@]}" send -b "$REX_BLOCK" -- "$1" && "${rex[@]}" send-key -b "$REX_BLOCK" enter
+  ) </dev/null >/dev/null 2>&1 &
+}
+
+case "${1:-}" in
+  stop)
+    [ -n "${REX_BLOCK:-}" ] || exit 0
+    session=$(session_of_hook)
+    [ -n "$session" ] || exit 0
+    request="$dir/$session.request"
+    [ -e "$request" ] || exit 0
+    if [ -z "$(find "$request" -mmin -30 2>/dev/null)" ]; then
+      rm -f "$request"
+      exit 0
+    fi
+    # mv is the lock: of two Stop hooks at the same time, one only moves the request.
+    focus=$(cat "$request" 2>/dev/null) || exit 0
+    mv "$request" "$dir/$session.continue" 2>/dev/null || exit 0
+    touch "$dir/$session.continue"
+    type_line "/compact $focus"
+    exit 0
+    ;;
+  resume)
+    [ -n "${REX_BLOCK:-}" ] || exit 0
+    session=$(session_of_hook)
+    [ -n "$session" ] || exit 0
+    mark="$dir/$session.continue"
+    [ -e "$mark" ] || exit 0
+    fresh=$(find "$mark" -mmin -10 2>/dev/null)
+    rm -f "$mark"
+    [ -n "$fresh" ] || exit 0
+    type_line "$continue_line"
+    exit 0
+    ;;
+esac
+
+focus=$(printf %s "$*" | tr '\000-\037\177' ' ' | tr -s ' ')
+session=${CLAUDE_CODE_SESSION_ID:-}
+if [ -z "$focus" ] || ! [[ "$session" =~ ^[A-Za-z0-9-]+$ ]]; then
+  printf 'usage: self-compact FOCUS... (in a Claude Code session)\n' >&2
+  exit 2
+fi
+if [ -z "${REX_BLOCK:-}" ]; then
+  printf 'self-compact: not in Renux. Ask the user to type: /compact %s\n' "$focus"
+  exit 0
+fi
+mkdir -p "$dir" && chmod 700 "$dir" || exit 1
+printf '%s\n' "$focus" >"$dir/$session.request" || exit 1
+printf 'self-compact: the compact starts at the end of this turn. End your turn now with one line: I compact the context, then I continue.\n'

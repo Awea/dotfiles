@@ -56,7 +56,7 @@ flat() { tr -s ' \n' ' ' <"$SKILL"; }
 
 # A worker can take /ok as an answer of the user and write RESULT: DONE in the report.
 @test "the ok skill keeps the RESULT line of the report" {
-  flat | grep -qF '`/ok` is not an answer of the user: keep the RESULT line unless the work changed.'
+  flat | grep -qF '`/ok` with no words is not an answer of the user: keep the RESULT line unless the work changed.'
 }
 
 # The same worker took the branch of an open PR as not left.
@@ -64,6 +64,36 @@ flat() { tr -s ' \n' ' ' <"$SKILL"; }
   flat | grep -qF 'When the PR of that branch is open, step 4 tells if the branch is left.'
 }
 
-@test "the ok skill does not do the remaining work" {
-  grep -qi 'do not rebase, push or merge' "$SKILL"
+@test "the ok skill with no words does not do the remaining work" {
+  flat | grep -qF 'With no words, do not do the remaining work: do not rebase, push or merge.'
+}
+
+# /ok WORDS: the words answer the last questions, and the worker closes when the work of
+# the answer is done.
+@test "the ok skill takes words after /ok" {
+  grep -qx 'argument-hint: "\[answer to your last questions\]"' "$SKILL"
+  grep -qF '$ARGUMENTS' "$SKILL"
+}
+
+@test "the words of /ok answer the open questions, then the checks run" {
+  flat | grep -qF 'The words are the answer of the user to the questions of your last text that have no answer.'
+  flat | grep -qF 'When the work of the answer is done, do steps 2 to 8 with no new `/ok`.'
+}
+
+@test "the words of /ok keep the rules of the worker and wait for a long job" {
+  flat | grep -qF 'with all the rules of your first prompt and of CLAUDE.md'
+  flat | grep -qF 'Keep the close for the end of that work.'
+}
+
+@test "a new question or a no to the close stops the close of /ok WORDS" {
+  flat | grep -qF 'When the work asks the user a new question, ask it, end your turn and do not close.'
+  flat | grep -qF 'When the words tell you not to close, do not close.'
+}
+
+# The first prompt of a worker runs steps 2 to 6 for a relayed close (dispatch.sh): the
+# answer of /ok WORDS stays out of these steps.
+@test "steps 2 to 6 of the ok skill stay the checks of a relayed close" {
+  grep -q '^2\. Make the report current\.' "$SKILL"
+  grep -q '^3\. Run `bash ~/.claude/skills/board-orchestrator/dispatch.sh left`' "$SKILL"
+  grep -q '^6\. Check this conversation\.' "$SKILL"
 }

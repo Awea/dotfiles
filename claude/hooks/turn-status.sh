@@ -36,16 +36,23 @@
 # dev server in a background shell never wakes the agent. With no such work, nothing
 # wakes the agent: it shows done. A StopFailure always shows done.
 #
+# "I wait for you" (or "your") is a wait for the user, not for own work: when no background
+# subagent or workflow runs, it shows done. An agent that types a command in the pane below
+# runs "rex-pane type ... && rex-pane wait ..." as a background shell, and ends its turn
+# with "I wait for you to run it in the pane below." The shell ends only when the user runs
+# the command, so the user must see the agent as waiting. The end of that shell wakes the
+# agent, and its first tool call clears the record.
+#
 # SessionStart, SessionEnd and PreCompact also run "start": a new or ended session, and a
 # /compact (no UserPromptSubmit), do not wait for the user.
 #
 # Known limits: an Esc interrupt fires no Stop, so the agent stays working while a
 # background shell runs. A turn that only writes text, after a Stop hook that blocks the
 # stop or after a background-task notification that wakes a turn that showed done (a
-# background shell or cron, with no "I wait for" or "I still wait for" line), shows done
-# until it ends. A "claude -p"
-# that the agent runs in its Bash tool inherits REX_BLOCK, and its Stop marks the pane of
-# the agent done until the next tool call of the agent.
+# background shell or cron, with no "I wait for" or "I still wait for" line, or with an
+# "I wait for you" line), shows done until it ends. A "claude -p" that the agent runs in its
+# Bash tool inherits REX_BLOCK, and its Stop marks the pane of the agent done until the next
+# tool call of the agent.
 #
 # A hook command has no terminal, so the script writes to the terminal of the nearest
 # parent process that has one: Claude Code. Outside Renux (REX_BLOCK not set), the script
@@ -115,8 +122,8 @@ forget_old_summary() {
 
 # waits_for_own_work JSON: a Stop (not a StopFailure) while a background subagent or
 # workflow runs, whatever the last line says. Or a Stop whose last line starts with
-# "I wait for" or "I still wait for" and asks no question, while a background task or a
-# session cron can wake the agent.
+# "I wait for" or "I still wait for", not followed by "you" or "your", and asks no question, while a
+# background task or a session cron can wake the agent.
 waits_for_own_work() {
   case "$1" in *'"subagent"'* | *'"workflow"'* | *'wait for'*) ;; *) return 1 ;; esac
   command -v jq >/dev/null 2>&1 || return 1
@@ -128,6 +135,7 @@ waits_for_own_work() {
           and ((.last_assistant_message // "") | split("\n")
                | map(select(test("\\S"))) | (last // "")
                | test("^[\\s*_>]*I (still )?wait for\\b")
+                 and (test("^[\\s*_>]*I (still )?wait for[\\s*_]+your?\\b") | not)
                  and (test("\\?[\\s*_`]*$") | not))))
   ' <<<"$1" >/dev/null 2>&1
 }

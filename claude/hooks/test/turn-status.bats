@@ -300,3 +300,40 @@ reviewer_end() {
   [ -f "$SUMMARY" ]
   [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=turn\033\\\033]7501;id=summary:state=working:msg=UGF0Y2hlcw==\033\\' ]
 }
+
+# The Stop input of an agent that typed a command in the pane below and waits for the
+# user to run it: its background shell runs rex-pane type, then rex-pane wait.
+pane_end() {
+  hook end "$(jq -cn --arg m "$1" '{hook_event_name:"Stop",last_assistant_message:$m,background_tasks:[{id:"b1",type:"shell",status:"running",description:"Type the step in the pane below and wait for it"}],session_crons:[]}')"
+}
+
+@test "an end that waits for the user in the pane below shows done, also while its background shell runs" {
+  pane_end $'Step 2 of 4: the deploy.\n\nI wait for you to run it in the pane below.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+  [ -f "$MARK" ]
+}
+
+@test "a still-wait line for the user shows done, also while a background shell runs" {
+  pane_end 'I still wait for you to run it in the pane below.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a wait line for a job whose name starts with you keeps the agent working" {
+  pane_end 'I wait for youtube-sync.'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+@test "a bold wait line for the user shows done" {
+  pane_end '**I wait for** you to run it in the pane below.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a wait line for your answer shows done" {
+  pane_end 'I wait for your go to deploy.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
