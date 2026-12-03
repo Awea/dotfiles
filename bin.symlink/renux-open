@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 
-# Open a file from the Renux file peek: a markdown file rendered in Leaf, another file
-# in Fresh at its line.
+# Open a file from the Renux file peek: a markdown file rendered in Leaf, a picture or a
+# mermaid diagram (.mmd) in picture-view, sharp and zoomable, another file in Fresh at its
+# line.
 #
 #   Usage: renux-open view LINE PATH   the editor-command of Renux (renux/look.sh)
 #
 # In Leaf: a drag selects text and copies it without the wrap, @ asks an agent pane
 # about the selection, f finds text, ? shows the keys, q quits. Config in config/leaf.
 # Exit 2: a usage error. LEAF_BIN and FRESH_BIN are the commands (default leaf and fresh).
+# PICTURE_VIEW_BIN is the picture viewer (default the picture-view next to this script).
 
 set -euo pipefail
 
@@ -23,5 +25,8 @@ line=$2 path=$3
 shopt -s nocasematch
 case "$path" in
   *.md | *.markdown) exec "${LEAF_BIN:-leaf}" open "$path" ;;
+  *.png | *.jpg | *.jpeg | *.gif | *.webp | *.bmp | *.ico | *.tif | *.tiff | *.avif | *.heic | *.svg | *.mmd)
+    exec "${PICTURE_VIEW_BIN:-$(cd "$(dirname "$(readlink -f "$0")")" && pwd -P)/picture-view}" "$path"
+    ;;
 esac
 exec "${FRESH_BIN:-fresh}" "$path:$line"

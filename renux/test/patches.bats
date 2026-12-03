@@ -221,6 +221,12 @@ setup() {
   grep -qxF '+                if (want.child) row.as(gtk.Widget).addCssClass("child-row");' "$p"
 }
 
+@test "a session whose tabs all show under their agents has no sidebar heading" {
+  p="$repo/renux/patches/tab-under-starter.patch"
+  grep -qxF '+pub fn hidesHeading(parents: []const ?usize) bool {' "$p"
+  grep -qxF '+                if (!above) if (s.sessionView(session.id)) |sv| if (view.hidesHeading(parents[next..][0..sv.windows.len])) {' "$p"
+}
+
 @test "the turn record of an agent that waits counts over its working records" {
   p="$repo/renux/patches/turn-record.patch"
   grep -qxF '+    fn statusRecord(records: []const json.Value) ?json.Value {' "$p"
@@ -242,4 +248,12 @@ setup() {
   grep -qxF '+            wb.as(gtk.Actionable).setActionName("app.pane-watch");' "$p"
   grep -qxF '+            @import("../app/small_actions.zig").watchSet(id, false);' "$p"
   grep -qF 'renux/watch/$REX_BLOCK' "$repo/zsh/pane-watch.zsh"
+}
+
+@test "the picture patch sends a picture link to the editor-command at once" {
+  p="$repo/renux/patches/picture-opens-at-once.patch"
+  grep -qF '+    p.auto = !looksLikePdf(where.path);' "$p"
+  grep -qF '+            .image => true,' "$p"
+  # It goes when the path is known, not after the download of the picture.
+  grep -qF '+    if (p.auto and looksLikeImage(where.path)) {' "$p"
 }

@@ -15,8 +15,9 @@ set -o pipefail
 # tab-processes=false acts only on the strip: with tab-position=above, a tab shows its
 # label or its focused pane, not the programs of all its panes.
 # A ctrl+click on a path opens the file in a new pane with bin.symlink/renux-open: a
-# markdown file rendered in Leaf, another file in Fresh. config/nix/home.nix installs
-# both. The peek button, seen only for a slow file, reads "Open in renux-open".
+# markdown file rendered in Leaf, a picture or a .mmd diagram in picture-view, another
+# file in Fresh. config/nix/home.nix installs them. The peek button, seen only for a slow
+# file, reads "Open in renux-open". A PDF keeps the peek.
 # settings.ini also keeps the state of Renux (hosts, recent folders), so this script sets
 # only its own keys and keeps the other lines. A running Renux reads the file again when
 # it changes.

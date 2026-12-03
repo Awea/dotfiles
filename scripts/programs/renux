@@ -31,8 +31,9 @@ git -C "$src_dir" checkout --quiet --detach --force "$renux_rev"
 git -C "$src_dir" submodule update --init --depth 1
 
 # Our changes to Renux, in renux/patches: a tab with a label shows its label, a
-# ctrl+click on a text file link opens the editor at once, a ctrl+click on a folder link
-# opens a shell in that folder in a new pane below, the pane title has the size
+# ctrl+click on a text file or a picture link opens the editor-command (renux-open) at
+# once, a ctrl+click on a folder link opens a shell in that folder in a new pane below,
+# the pane title has the size
 # of the tab label and does not repeat the tab name, and the sidebar shows the sentence
 # of an agent (rex-summary) and its state as an emoji. A long sentence ends in an
 # ellipsis: else the sidebar gets wider and the panes change size. A click on a pane

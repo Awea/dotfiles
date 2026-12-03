@@ -63,7 +63,16 @@ in
     # release pinned in leaf.nix. A drag selects text and copies it without the
     # wrap, and @ asks an agent pane about the selection. Config in config/leaf.
     (callPackage ./leaf.nix { })
-  ];
+    # The picture view of the Renux file peek (bin.symlink/picture-view): python3 with
+    # Pillow, and mcat to render an svg, or a mermaid diagram when mermaid-cli is not here.
+    (writeShellScriptBin "picture-view-python" ''
+      exec ${python3.withPackages (ps: [ ps.pillow ])}/bin/python3 "$@"
+    '')
+    mcat
+  ]
+  # mermaid-cli renders a .mmd for picture-view at scale 3. It brings chromium (about
+  # 2.3 GB), so only on Linux: macOS uses the mcat render (1x).
+  ++ lib.optionals isLinux [ mermaid-cli ];
 
   # Nix programs find the GPU drivers in /run/opengl-driver, as on NixOS.
   # scripts/programs/nix-home-manager runs the root setup that makes the link.

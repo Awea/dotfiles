@@ -1,0 +1,68 @@
+diff --git a/src/ui/peek.zig b/src/ui/peek.zig
+index 924953f..e5e3f8d 100644
+--- a/src/ui/peek.zig
++++ b/src/ui/peek.zig
+@@ -41,8 +41,9 @@ pub fn show(parent: *gtk.Widget, at: gdk.Rectangle, server: *Server, sid: []cons
+     if (where.path.len == 0) return;
+     const p = Peek.create(parent, at, server, sid, bid, where.path, where.line) catch return;
+     open = p;
+-    // A text file opens in the editor at once. A picture and a PDF keep the peek.
+-    p.auto = !looksLikeImage(where.path) and !looksLikePdf(where.path);
++    // A text file opens in the editor at once, and a picture in the editor-command too, which
++    // shows it (renux-open runs picture-view). A PDF keeps the peek.
++    p.auto = !looksLikePdf(where.path);
+     p.transfer = download.Download.start(server, sid, bid, where.path, .{ .ctx = p, .finished = Peek.received, .located = Peek.located }) catch {
+         p.fail("Connect to this host to look at the file");
+         return;
+@@ -50,6 +51,12 @@ pub fn show(parent: *gtk.Widget, at: gdk.Rectangle, server: *Server, sid: []cons
+     // A file nearby arrives before anyone could read "Loading", so the peek waits a moment
+     // and opens with the file already in it. A slow one opens empty.
+     p.timer = glib.timeoutAdd(120, &Peek.waited, p);
++    // A picture goes to the editor-command beside the pane as soon as its whole path is
++    // known, with no wait for its bytes: renux-open reads it on the host of the pane.
++    if (p.auto and looksLikeImage(where.path)) {
++        p.waiting = .beside;
++        p.resumeLater();
++    }
+ }
+ 
+ /// Takes down the peek of a widget that is going away.
+@@ -127,8 +134,8 @@ const Peek = struct {
+     kind: Kind = .loading,
+     /// A key pressed before Rex had said where the file is, kept until it has.
+     waiting: ?How = null,
+-    /// Whether a text file goes to the editor beside the pane at once, and a folder to a
+-    /// shell below it, with no peek.
++    /// Whether a text file or a picture goes to the editor beside the pane at once, and a
++    /// folder to a shell below it, with no peek.
+     auto: bool = false,
+     /// Runs out when the file is slow to arrive, and the peek opens without it.
+     /// Then, once the peek is closing, runs out when it has faded.
+@@ -376,8 +383,10 @@ const Peek = struct {
+     fn edits(p: *const Peek) bool {
+         return switch (p.kind) {
+             .text => true,
+-            .image, .pdf, .folder, .other => false,
+-            .loading => !looksLikeImage(p.path) and !looksLikePdf(p.path),
++            // The editor-command shows a picture: renux-open runs picture-view.
++            .image => true,
++            .pdf, .folder, .other => false,
++            .loading => !looksLikePdf(p.path),
+             // Too big to show here is still a file an editor can open.
+             .failed => p.resolved != null,
+         };
+@@ -445,6 +454,14 @@ const Peek = struct {
+         p.meta.setText(sizeText(&buf, data.len).ptr);
+         // Kept for the worker that draws a picture, and for the copy another app is given.
+         p.data = glib.Bytes.new(data.ptr, data.len);
++        // A picture that arrives before the editor-command started is not drawn: it goes
++        // there.
++        if (p.auto and looksLikeImage(p.path)) {
++            p.kind = .image;
++            p.refresh();
++            p.waiting = p.waiting orelse .beside;
++            return p.resumeLater();
++        }
+         if (preview.imageSize(data)) |size| {
+             if (size[0] > 0 and size[1] > 0 and size[0] <= 16384 and size[1] <= 16384 and @as(u64, size[0]) * size[1] <= 32 * 1024 * 1024) return p.draw(.image);
+         }

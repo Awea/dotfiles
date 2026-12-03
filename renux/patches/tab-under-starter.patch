@@ -1,5 +1,5 @@
 diff --git a/src/app/app.zig b/src/app/app.zig
-index 9afbc4e..df27c61 100644
+index 3949c93..0c43ded 100644
 --- a/src/app/app.zig
 +++ b/src/app/app.zig
 @@ -126,6 +126,7 @@ const css =
@@ -24,7 +24,17 @@ index 9afbc4e..df27c61 100644
  /// What a sidebar row or a tab shows now, to update it in place.
  const RowMark = struct {
      key: u64,
-@@ -1917,6 +1923,38 @@ pub const App = struct {
+@@ -1908,7 +1914,8 @@ pub const App = struct {
+ 
+     /// The rows the sidebar should have now, in order: each host's name when several are shown,
+     /// then its sessions, each followed by its windows unless they are folded away or shown as
+-    /// tabs above the panes.
++    /// tabs above the panes. A session whose tabs all show under the tabs of their agents, or
++    /// that has no tab, has no heading.
+     fn planSidebar(a: *App, plan: *std.ArrayList(RowPlan)) void {
+         if (a.agents_only) return a.planAgents(plan);
+         const several = a.hosts.items.len > 1 and a.filter == null;
+@@ -1917,8 +1924,46 @@ pub const App = struct {
              if (a.filter) |f| if (f != h) continue;
              if (several) plan.append(gpa, .{ .kind = .host, .host = h, .key = hashParts(&.{ "host", h.page }) }) catch return;
              const s = h.server;
@@ -62,8 +72,16 @@ index 9afbc4e..df27c61 100644
 +            var next: usize = 0;
              for (s.sessions.items) |*session| {
                  const collapsed = a.collapsed.contains(session.id);
++                // A session whose tabs all show under their agents, or that has no tab, has no
++                // row of its own: leave out its heading too.
++                if (!above) if (s.sessionView(session.id)) |sv| if (view.hidesHeading(parents[next..][0..sv.windows.len])) {
++                    next += sv.windows.len;
++                    continue;
++                };
                  plan.append(gpa, .{
-@@ -1926,16 +1964,34 @@ pub const App = struct {
+                     .kind = .session,
+                     .host = h,
+@@ -1926,16 +1971,34 @@ pub const App = struct {
                      .collapsed = collapsed,
                      .key = hashParts(&.{ "session", h.page, session.id, if (collapsed) "folded" else "open", if (above) "above" else "beside" }),
                  }) catch return;
@@ -107,7 +125,7 @@ index 9afbc4e..df27c61 100644
              }
          }
      }
-@@ -2298,6 +2354,7 @@ pub const App = struct {
+@@ -2298,6 +2361,7 @@ pub const App = struct {
                  more.as(gtk.Widget).setValign(.center);
                  line.append(more.as(gtk.Widget));
                  const row = gtk.ListBoxRow.new();
@@ -186,10 +204,10 @@ index 7b6be0d..a306026 100644
 +    try std.testing.expect(Server.starterOf(json.array(none.value, "records")) == null);
 +}
 diff --git a/src/rex/view.zig b/src/rex/view.zig
-index 174a7fe..073632c 100644
+index 174a7fe..46d100a 100644
 --- a/src/rex/view.zig
 +++ b/src/rex/view.zig
-@@ -86,6 +86,35 @@ pub const Window = struct {
+@@ -86,6 +86,43 @@ pub const Window = struct {
      }
  };
  
@@ -222,10 +240,18 @@ index 174a7fe..073632c 100644
 +    return null;
 +}
 +
++/// Whether the sidebar leaves out the heading of a session, from the parents of its tabs
++/// (tabParent): when each tab goes under the tab of an agent, or when it has no tab. The
++/// heading would stand alone, as for the session of the shared jobs of the dotfiles.
++pub fn hidesHeading(parents: []const ?usize) bool {
++    for (parents) |p| if (p == null) return false;
++    return true;
++}
++
  pub const SessionView = struct {
      arena: std.heap.ArenaAllocator,
      revision: i64,
-@@ -249,3 +278,29 @@ test "parses a split window" {
+@@ -249,3 +286,38 @@ test "parses a split window" {
      try std.testing.expectEqualStrings("b2", root.split.after.leaf.block_id);
      try std.testing.expectApproxEqAbs(@as(f64, 0.25), root.split.after.rect().x, 1e-9);
  }
@@ -254,4 +280,13 @@ index 174a7fe..073632c 100644
 +        .{ .starter = "a1", .blocks = &j_blocks, .shown = true },
 +    };
 +    try std.testing.expectEqual(@as(?usize, null), tabParent(&folded, 1));
++}
++
++test "a session whose tabs all go under agents has no heading" {
++    // The parents of the tabs of one session, as tabParent gives them.
++    try std.testing.expect(hidesHeading(&.{ 0, 3 }));
++    try std.testing.expect(!hidesHeading(&.{ 0, null }));
++    try std.testing.expect(!hidesHeading(&.{null}));
++    // A session with no tab: nothing to show under its heading.
++    try std.testing.expect(hidesHeading(&.{}));
 +}
