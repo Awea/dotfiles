@@ -20,6 +20,8 @@ exit "\${FAKE_EXIT:-0}"
 EOF
     chmod +x "$BATS_TEST_TMPDIR/bin/$cmd"
   done
+  # An asdf jq shim fails with no HOME: link the real jq.
+  jq_bin=$(asdf which jq 2>/dev/null || command -v jq) && ln -sf "$jq_bin" "$BATS_TEST_TMPDIR/bin/jq"
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH" LOG FIXTURE
   export FORGEJO_ACCESS_TOKEN=env-token FORGE_FIND_FORGEJO_HOSTS=git.example.net
   export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/config"

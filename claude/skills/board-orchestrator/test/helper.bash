@@ -3,11 +3,17 @@
 
 # shellcheck disable=SC2034 # Used by the test files.
 SKILL_DIR="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
+# The real jq, found before a test sets a fake HOME: there an asdf jq shim finds no tool
+# version (exit 126), and a login zsh, as in a Rex tab, puts the shims before /usr/bin.
+REAL_JQ=$(asdf which jq 2>/dev/null || command -v jq)
 
 base_setup() {
   # On macOS, TMPDIR is under /var, a link to /private/var, and pwd -P in the scripts
   # gives /private/var. Use the real path, so that the paths in the log match.
   BATS_TEST_TMPDIR="$(cd "$BATS_TEST_TMPDIR" && pwd -P)"
+  mkdir -p "$BATS_TEST_TMPDIR/real-bin"
+  ln -sf "$REAL_JQ" "$BATS_TEST_TMPDIR/real-bin/jq"
+  export PATH="$BATS_TEST_TMPDIR/real-bin:$PATH"
   export TMPDIR="$BATS_TEST_TMPDIR"
   export HOME="$BATS_TEST_TMPDIR/home"
   # inbox_host reads the no-inbox file in XDG_CONFIG_HOME: keep the tests off the real one.

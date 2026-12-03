@@ -5,11 +5,17 @@
 BR_DIR="$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)"
 WRAP="$BR_DIR/bin"
 FAKES="$BATS_TEST_DIRNAME/fakes"
+# The real jq, found before a test sets a fake HOME: there an asdf jq shim finds no tool
+# version (exit 126), and a login zsh, as in a Rex tab, puts the shims before /usr/bin.
+REAL_JQ=$(asdf which jq 2>/dev/null || command -v jq)
 
 # shellcheck disable=SC2088 # The configs hold a literal ~.
 br_setup() {
   # On macOS, TMPDIR is under /var, a link to /private/var: use the real path.
   BATS_TEST_TMPDIR="$(cd "$BATS_TEST_TMPDIR" && pwd -P)"
+  mkdir -p "$BATS_TEST_TMPDIR/real-bin"
+  ln -sf "$REAL_JQ" "$BATS_TEST_TMPDIR/real-bin/jq"
+  export PATH="$BATS_TEST_TMPDIR/real-bin:$PATH"
   export HOME="$BATS_TEST_TMPDIR/home"
   export BOARD_RESOURCES_HOME="$BATS_TEST_TMPDIR/config"
   export FAKE_LOG="$BATS_TEST_TMPDIR/calls.log"
