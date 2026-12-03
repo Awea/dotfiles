@@ -158,6 +158,11 @@ in
     '';
   };
 
+  # macOS does not read the phone inbox of the board orchestrator: the vault syncs to each
+  # computer, and the Linux host reads it. With two readers, a note got two cards and two
+  # replies. See inbox_host in claude/skills/board-orchestrator/lib.sh.
+  xdg.configFile."board-orchestrator/no-inbox" = lib.mkIf isDarwin { text = ""; };
+
   # macOS: the same job as a launchd user agent (~/Library/LaunchAgents).
   # Logs go to ~/Library/Logs, there is no journal.
   launchd.agents = lib.mkIf isDarwin {
