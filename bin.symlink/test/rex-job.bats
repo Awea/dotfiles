@@ -38,9 +38,9 @@ old() {
   [ "$status" -eq 0 ]
   [ "$(jq -r .started <<<"$output")" = true ]
   [ "$(jq -r .ended <<<"$output")" = false ]
-  grep -qF 'rex new jobs' "$FAKE_LOG"
+  grep -qF 'rex api call session.create {"label":"jobs"}' "$FAKE_LOG"
   session=$(jq -r .session <<<"$output")
-  grep -qF "rex run -s $session --focus=false --keep-open --interactive --label deploy-web-4fb7f80 --cwd /tmp/x --json -- $(cd "$BATS_TEST_DIRNAME/.." && pwd -P)/rex-starter  make deploy" "$FAKE_LOG"
+  grep -qF "rex run -s $session --focus=false --keep-open --interactive --label deploy-web-4fb7f80 --cwd /tmp/x --json -- $(cd "$BATS_TEST_DIRNAME/.." && pwd -P)/rex-starter --name deploy-web-4fb7f80  make deploy" "$FAKE_LOG"
 }
 
 @test "a second call on a live job gives the same block and starts nothing" {
@@ -96,7 +96,7 @@ old() {
   run "$BATS_TEST_DIRNAME/../rex-resource" docs /tmp/x -- make docs
   [ "$status" -eq 0 ]
   [ "$(jq -r .block <<<"$output")" != "$job" ]
-  grep -qF 'rex new resources' "$FAKE_LOG"
+  grep -qF 'rex api call session.create {"label":"resources"}' "$FAKE_LOG"
 }
 
 @test "a usage error exits 2" {
@@ -265,7 +265,7 @@ bad_list() {
   run "$RJ" --sweep
   [ "$status" -eq 0 ]
   [ -z "$output" ]
-  ! grep -q '^rex new' "$FAKE_LOG"
+  ! grep -q '^rex new\|session.create' "$FAKE_LOG"
 }
 
 @test "--sweep with a job name is a usage error" {
@@ -369,4 +369,16 @@ bad_list() {
   [ "$status" -eq 0 ]
   [ -z "$output" ]
   ! grep -q '^rex block close' "$FAKE_LOG"
+}
+
+@test "--title names the tab of a new job with the role" {
+  run "$RJ" --title "web deploy" deploy-web-4fb7f80 /tmp/x -- make deploy
+  [ "$status" -eq 0 ]
+  grep -qF -- "/rex-starter --name web deploy  make deploy" "$FAKE_LOG"
+}
+
+@test "--again with --title names the tab of the new start" {
+  run "$RJ" --again --title "web deploy" deploy-web-4fb7f80 /tmp/x -- make deploy
+  [ "$status" -eq 0 ]
+  grep -qF -- "/rex-starter --name web deploy  make deploy" "$FAKE_LOG"
 }

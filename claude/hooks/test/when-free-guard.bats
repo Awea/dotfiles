@@ -160,6 +160,16 @@ allowed() {
   refused
 }
 
+@test "refuses mix test after rex-starter --name in a rex run" {
+  guard 'rex run -s main --label t --json -- ~/.bin/rex-starter --name "web test" "$REX_BLOCK" mix test'
+  refused
+}
+
+@test "allows when-free mix test after rex-starter --name in a rex run" {
+  guard 'rex run -s main --label t --json -- ~/.bin/rex-starter --name "web test" "$REX_BLOCK" ~/.bin/when-free mix test'
+  allowed
+}
+
 @test "allows when-free mix test after rex-starter in a rex run" {
   guard 'rex run -s main --focus=false --keep-open --interactive --label t --cwd /tmp/x --json -- ~/.bin/rex-starter "$REX_BLOCK" ~/.bin/when-free mix test'
   allowed

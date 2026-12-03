@@ -2,7 +2,7 @@
 
 # Find or start a shared resource (a database, a docs server) in Renux, once for all agents.
 #
-#   Usage: rex-resource [--session NAME] [--keep-ended] [--keep-running] [--port PORT] NAME DIR -- CMD [ARGS...]
+#   Usage: rex-resource [--session NAME] [--keep-ended] [--keep-running] [--port PORT] [--title ROLE] NAME DIR -- CMD [ARGS...]
 #          rex-resource [--session NAME] [--keep-running] --sweep
 #          rex-resource [--session NAME] --keep-running --done NAME
 #
@@ -42,6 +42,12 @@
 # its own NAME and PORT, for example shop-postgres-24931. Put PORT in CMD too: the script
 # does not give it to CMD. For docker compose, put PORT in -p PROJECT too, so each copy has
 # its own volume. A found block keeps the port of its start.
+# --title ROLE: a start names its tab (the Rex window) ROLE, for example "dev server" or
+# "postgres", with " :PORT" after it for a start with --port: "postgres :26481". The Renux
+# sidebar shows the tab name in place of the program of the tab (make, node). A start
+# without --title names the tab NAME. A found block keeps the name of its start.
+# rex-starter names the tab in the tab: a failed rename only writes a warning there, and
+# the resource runs.
 # Prints one JSON line: {"block", "session", "started", "ended", "exit_code", "cwd",
 # "argv", "port"}. exit_code is null while the command runs. cwd, argv and port are those
 # of the start, kept in the state folder next to the lock. port is null for a start
@@ -59,7 +65,7 @@ say() { printf 'rex-resource: %s\n' "$*" >&2; }
 # The folder of this script, where rex-starter is.
 here=$(dirname "$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")")
 
-session_label=resources keep_ended="" keep_running="" sweep_only="" done_only="" port=""
+session_label=resources keep_ended="" keep_running="" sweep_only="" done_only="" port="" title=""
 while :; do
   case "${1:-}" in
     --session)
@@ -76,6 +82,12 @@ while :; do
       port=$2
       shift 2
       ;;
+    --title)
+      # The control characters go: the role goes to the tab name.
+      title=$(printf %s "${2:-}" | tr -d '\000-\037\177')
+      [ -n "$title" ] || { say "usage: --title ROLE, a role that is not empty"; exit 2; }
+      shift 2
+      ;;
     --keep-ended) keep_ended=1; shift ;;
     --keep-running) keep_running=1; shift ;;
     --sweep) sweep_only=1; shift ;;
@@ -85,19 +97,19 @@ while :; do
 done
 if [ -n "$done_only" ]; then
   if [ $# -ne 1 ] || [ -z "$1" ] || [ -z "$keep_running" ] || [ -n "$keep_ended" ] || [ -n "$sweep_only" ] ||
-    [ -n "$port" ] || [ -z "$session_label" ]; then
+    [ -n "$port" ] || [ -n "$title" ] || [ -z "$session_label" ]; then
     say "usage: rex-resource [--session NAME] --keep-running --done NAME"
     exit 2
   fi
   set -- "$1" . -- true
 elif [ -n "$sweep_only" ]; then
-  if [ $# -gt 0 ] || [ -n "$keep_ended" ] || [ -n "$port" ] || [ -z "$session_label" ]; then
+  if [ $# -gt 0 ] || [ -n "$keep_ended" ] || [ -n "$port" ] || [ -n "$title" ] || [ -z "$session_label" ]; then
     say "usage: rex-resource [--session NAME] [--keep-running] --sweep"
     exit 2
   fi
   set -- "" . -- true
 elif [ $# -lt 4 ] || [ -z "${1:-}" ] || [ "${3:-}" != -- ] || [ -z "$session_label" ]; then
-  say "usage: rex-resource [--session NAME] [--keep-ended] [--keep-running] [--port PORT] NAME DIR -- CMD [ARGS...]"
+  say "usage: rex-resource [--session NAME] [--keep-ended] [--keep-running] [--port PORT] [--title ROLE] NAME DIR -- CMD [ARGS...]"
   exit 2
 fi
 name=$1 cwd=$2 dir_arg=$2
@@ -147,7 +159,19 @@ release() {
   [ -z "$owner" ] || rmdir "$lock" 2>/dev/null || true
   owner=""
 }
-trap release EXIT
+# The blocks that a start closes at its end, after its new tab is in the session: Renux
+# removes a session whose last tab closes, also while this script starts a tab in it. A
+# failed close leaves an ended block: the next sweep closes it, and find takes the block of
+# the saved start before it.
+deferred=()
+close_deferred() {
+  local b
+  for b in ${deferred[@]+"${deferred[@]}"}; do
+    rex block close -s "$session" "$b" >/dev/null 2>&1 || true
+  done
+  deferred=()
+}
+trap 'close_deferred; release' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -205,9 +229,10 @@ stopped=()
 # it), but not the blocks labeled SKIP. Close a block whose command ended, when no live
 # Renux user uses it. Send ctrl+c to a block whose command runs, when it had Renux users,
 # all of them are gone, and it has no "outside" user (not with --keep-running). Keep the
-# blocks that got a ctrl+c in the array stopped. Print the label of each closed block.
+# blocks that got a ctrl+c in the array stopped. Print the label of each closed block. With
+# a SKIP name (a start), put the blocks to close in the array deferred.
 sweep() {
-  local blocks b label file info users live="" listed="" present f
+  local blocks b label file info users live="" listed="" present f saved
   stopped=()
   blocks=$(rex api call session.list_blocks "$(jq -cn --arg s "$session" '{session_id: $s}')" 2>/dev/null) || return 0
   jq -e '.blocks | type == "array"' <<<"$blocks" >/dev/null 2>&1 || return 0
@@ -225,6 +250,18 @@ sweep() {
     info=$(process "$b") || continue
     # A process answer always has last_exit: an answer without it is wrong.
     jq -e 'has("last_exit")' <<<"$info" >/dev/null 2>&1 || continue
+    # An ended block NAME that a restart failed to close: the saved start names the new
+    # block. Close the old block, and keep the files of the new one.
+    saved=$(jq -r '.block // empty' "$file.json" 2>/dev/null || true)
+    if [ -n "$saved" ] && [ "$saved" != "$b" ]; then
+      jq -e '.last_exit != null or .child == null' <<<"$info" >/dev/null 2>&1 || continue
+      if [ -n "$1" ]; then
+        deferred+=("$b")
+      else
+        rex block close -s "$session" "$b" >/dev/null 2>&1 || true
+      fi
+      continue
+    fi
     users=$(renux_users "$file.users")
     if jq -e '.last_exit != null or .child == null' <<<"$info" >/dev/null 2>&1; then
       # No Renux user: all users said done (an empty users file), or the 1 hour rule.
@@ -249,7 +286,11 @@ sweep() {
       stopped+=("$b")
       continue
     fi
-    rex block close -s "$session" "$b" >/dev/null 2>&1 || continue
+    if [ -n "$1" ]; then
+      deferred+=("$b")
+    else
+      rex block close -s "$session" "$b" >/dev/null 2>&1 || continue
+    fi
     rm -f "$file.json" "$file.users" "$file.stop"
     printf '%s\n' "$label"
   done < <(jq -r '.blocks[] | [.block_id, .label] | @tsv' <<<"$blocks")
@@ -258,13 +299,14 @@ sweep() {
 take_lock
 
 # The session "resources" (or --session): use it, or make it. A new session does not switch
-# the view.
+# the view. It starts with no tab, not with the shell tab of rex new: each tab of the session
+# shows under its worker in Renux, so the sidebar leaves out its heading.
 session=$(rex_out api call session.list '{}' |
   jq -r --arg l "$session_label" '[.sessions[] | select(.label == $l)][0].session_id // empty')
 if [ -z "$session" ]; then
   [ -z "$sweep_only" ] || exit 0
   [ -z "$done_only" ] || { say "no block $name"; exit 1; }
-  session=$(rex_out new "$session_label" --json | jq -r '.session_id')
+  session=$(rex_out api call session.create "$(jq -cn --arg l "$session_label" '{label: $l}')" | jq -r '.session_id')
 fi
 
 if [ -n "$sweep_only" ]; then
@@ -283,10 +325,13 @@ sweep "$name" >/dev/null
 
 args=$(jq -cn --arg s "$session" '{session_id: $s}')
 # find: set block to the block labeled NAME (empty when there is none), and info to the
-# process answer of that block.
+# process answer of that block. Of two blocks labeled NAME, take the block of the saved start.
 find() {
+  local saved
+  saved=$(jq -r '.block // empty' "$start_file" 2>/dev/null || true)
   block=$(rex_out api call session.list_blocks "$args" |
-    jq -r --arg n "$name" '[.blocks[] | select(.label == $n)][0].block_id // empty')
+    jq -r --arg n "$name" --arg b "$saved" '[.blocks[] | select(.label == $n)]
+      | ((map(select(.block_id == $b)) + .)[0].block_id) // empty')
   [ -z "$block" ] || info=$(process "$block") || { say "rex does not answer"; exit 1; }
 }
 find
@@ -349,7 +394,7 @@ if [ -n "$block" ]; then
       ended=true
       exit_code=$(jq -c '.last_exit.exit_code // null' <<<"$info")
     else
-      rex_out block close -s "$session" "$block" >/dev/null
+      deferred+=("$block")
       block=""
     fi
   fi
@@ -366,14 +411,19 @@ if [ -n "$block" ]; then
 else
   started=true
   # rex-starter writes the block of the caller to the new tab: Renux shows the tab under it.
+  # It also names the tab: with the role, else with NAME.
+  tab=${title:-$name}
+  [ -z "$title" ] || [ -z "$port" ] || tab="$tab :$port"
   block=$(rex_out run -s "$session" --focus=false --keep-open --interactive --label "$name" --cwd "$cwd" --json -- \
-    "$here/rex-starter" "${REX_BLOCK:-}" "$@" |
+    "$here/rex-starter" --name "$tab" "${REX_BLOCK:-}" "$@" |
     jq -r '.block_ids[0]')
   # After --args --, jq 1.6 and 1.7 keep each word of CMD as it is, also a word such as -D.
-  start=$(jq -cn --arg cwd "$cwd" --argjson port "${port:-null}" '{cwd: $cwd, argv: $ARGS.positional, port: $port}' --args -- "$@")
+  start=$(jq -cn --arg cwd "$cwd" --argjson port "${port:-null}" --arg block "$block" \
+    '{cwd: $cwd, argv: $ARGS.positional, port: $port, block: $block}' --args -- "$@")
   printf '%s\n' "$start" >"$start_file"
   rm -f "$users_file" "$stop_file"
 fi
+close_deferred
 # The caller uses the block: a sweep keeps the block while the caller lives. A caller
 # outside Renux keeps a running block always.
 user=${REX_BLOCK:-$outside}

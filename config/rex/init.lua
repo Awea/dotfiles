@@ -306,6 +306,250 @@ rex.action{
 }
 rex.bind("ctrl+b>d", "reviewr")
 
+-- ctrl+b m, shift+m and shift+u: the panes of several workers in one tab, side by side.
+-- - ctrl+b m marks the focused pane, or removes its mark. A marked pane has the label
+--   "● TAB", with the name of its tab, and its tab gets the mark too: Renux shows the title
+--   of the program of a pane, not its label, so the sidebar shows the mark. Only a pane
+--   with the label "shell" (an agent or a shell) gets a mark, and no pane of the
+--   orchestrator tab or of a group tab.
+-- - ctrl+b shift+m opens the tab "group: NAME, ..." first. Then it moves each marked pane
+--   into it as a column, with the shell pane below it, and gives the pane the label
+--   "group: NAME", with the name of its old tab. Side by side, the pane below of each
+--   worker stays the pane right below it (rex-pane shell).
+-- - ctrl+b shift+u, in a group tab, moves each column back: into the tab with its name when
+--   that tab is still open, else into a new tab with that name.
+-- The marks and the groups are only labels, so a config reload keeps them. A worker that
+-- the board starts while another worker of the same name is in a group gets that name
+-- (dispatch.sh unique_name reads the tab names): ctrl+b shift+u then puts the column in
+-- its tab.
+local mark = "● "
+local group_prefix = "group: "
+
+local function call(method, args)
+  local r, err = rex.call(method, args)
+  if err ~= nil then error(err, 0) end
+  return r
+end
+
+-- cut(text): text, cut to the 128 characters of a Rex label, with no half character.
+local function cut(text)
+  if #text <= 128 then return text end
+  return (text:sub(1, 128):gsub("[\192-\255][\128-\191]*$", ""))
+end
+
+-- tiled(window): the panes of the tiled layer of a window of session.view, in layout
+-- order: { id, rect = { x, y, w, h }, label }.
+local function tiled(window)
+  local out = {}
+  for _, layer in ipairs(window.layers or {}) do
+    if layer.kind == "tiled" then
+      local labels = {}
+      for _, b in ipairs(layer.blocks or {}) do labels[b.block_id] = b.label end
+      local function walk(n)
+        if n == nil then return end
+        if n.block_id then
+          out[#out + 1] = { id = n.block_id, rect = n.rect, label = labels[n.block_id] or "" }
+        elseif n.split then
+          walk(n.split.before)
+          walk(n.split.after)
+        end
+      end
+      walk(layer.layout)
+    end
+  end
+  return out
+end
+
+-- under(p, q): true when the pane q is below the pane p, with no side word, as in
+-- rex-pane ls.
+local function under(p, q)
+  local a, b = p.rect, q.rect
+  return b[2] >= a[2] + a[4] - 1e-6 and b[1] + b[3] > a[1] + 1e-6 and b[1] < a[1] + a[3] - 1e-6
+end
+
+-- columns(panes, top): a column for each pane of panes where top(pane) gives a name:
+-- { top, name, below, ratio }. below is the first shell pane under the top that is no top
+-- and no below yet. ratio is the part of the column height that the top has.
+local function columns(panes, top)
+  local cols, taken = {}, {}
+  for _, p in ipairs(panes) do
+    if top(p) then taken[p.id] = true end
+  end
+  for _, p in ipairs(panes) do
+    local name = top(p)
+    if name then
+      local col = { top = p.id, name = name }
+      for _, q in ipairs(panes) do
+        if not taken[q.id] and q.label == "shell" and under(p, q) then
+          taken[q.id] = true
+          col.below, col.ratio = q.id, p.rect[4] / (p.rect[4] + q.rect[4])
+          break
+        end
+      end
+      cols[#cols + 1] = col
+    end
+  end
+  return cols
+end
+
+local function move(session, block, anchor, direction, side, ratio)
+  call("session.move_block", {
+    session_id = session, block_id = block, anchor_block_id = anchor,
+    direction = direction, side = side, ratio = ratio,
+  })
+end
+
+-- move_to_new_tab(session, block, label, focus): open a tab, move the block into it and
+-- give the ID of the tab. Rex places a block only beside another block, so the tab starts
+-- with a shell, which closes once the block is in, or when the move fails.
+local function move_to_new_tab(session, block, label, focus)
+  local w = call("session.new_window", {
+    session_id = session,
+    window_label = cut(label),
+    focus = focus,
+    layout = rex.layout.block{ flavor = "com.superlogical.terminal.shell" },
+  })
+  local ok, err = pcall(move, session, block, w.block_ids[1])
+  call("block.close", { session_id = session, block_id = w.block_ids[1] })
+  if not ok then error(err, 0) end
+  return w.window_id
+end
+
+-- unmarked(text): text with no mark.
+local function unmarked(text)
+  if text:sub(1, #mark) == mark then return text:sub(#mark + 1) end
+  return text
+end
+
+local function marked(p)
+  if p.label:sub(1, #mark) == mark then return p.label:sub(#mark + 1) end
+end
+
+local function grouped(p)
+  if p.label:sub(1, #group_prefix) == group_prefix then
+    return p.label:sub(#group_prefix + 1)
+  end
+end
+
+rex.action{
+  name = "pane_mark",
+  title = "Mark the Pane for a Group",
+  run = function(ctx)
+    local session = ctx.session_id
+    for _, w in ipairs(call("session.view", { session_id = session }).windows or {}) do
+      local panes = tiled(w)
+      for _, p in ipairs(panes) do
+        if p.id == ctx.block_id then
+          local name = unmarked(w.label or "")
+          local label, tab = "shell", name
+          if marked(p) then
+            for _, q in ipairs(panes) do
+              if q.id ~= p.id and marked(q) then tab = nil end
+            end
+          elseif name == "orchestrator" then
+            error("ctrl+b m: a pane of the orchestrator tab cannot go in a group", 0)
+          elseif p.label ~= "shell" then
+            error("ctrl+b m marks only an agent or a shell pane, not " .. p.label, 0)
+          else
+            for _, q in ipairs(panes) do
+              if grouped(q) then
+                error("ctrl+b m: this tab is a group: ctrl+b shift+u moves its panes back", 0)
+              end
+            end
+            label = cut(mark .. name)
+            tab = label
+          end
+          call("session.set_block_label", { session_id = session, block_id = p.id, label = label })
+          if tab then
+            call("session.set_window_label", { session_id = session, window_id = w.window_id, label = tab })
+          end
+          return
+        end
+      end
+    end
+    error("ctrl+b m marks only a pane of a tab layout", 0)
+  end,
+}
+rex.bind("ctrl+b>m", "pane_mark")
+
+rex.action{
+  name = "pane_group",
+  title = "Group the Marked Panes in a New Tab",
+  run = function(ctx)
+    local session = ctx.session_id
+    local cols, names, tabs = {}, {}, {}
+    for _, w in ipairs(call("session.view", { session_id = session }).windows or {}) do
+      for _, col in ipairs(columns(tiled(w), marked)) do
+        cols[#cols + 1] = col
+        names[#names + 1] = col.name
+        tabs[w.window_id] = unmarked(w.label or "")
+      end
+    end
+    if #cols == 0 then
+      error("ctrl+b shift+m: no marked pane. ctrl+b m marks the focused pane", 0)
+    end
+    local focus = cols[1].top
+    for i, col in ipairs(cols) do
+      if i == 1 then
+        move_to_new_tab(session, col.top, group_prefix .. table.concat(names, ", "), true)
+      else
+        -- Column i splits column i - 1: this ratio gives each column the same width.
+        move(session, col.top, cols[i - 1].top, "horizontal", "after", 1 / (#cols - i + 2))
+      end
+      local label = cut(group_prefix .. col.name)
+      call("session.set_block_label", { session_id = session, block_id = col.top, label = label })
+      if col.top == ctx.block_id or col.below == ctx.block_id then focus = ctx.block_id end
+    end
+    for _, col in ipairs(cols) do
+      if col.below then move(session, col.below, col.top, "vertical", "after", col.ratio) end
+    end
+    -- A tab that keeps a pane loses its mark: ctrl+b shift+u finds the tab by its name.
+    for _, w in ipairs(call("session.view", { session_id = session }).windows or {}) do
+      if tabs[w.window_id] then
+        local label = tabs[w.window_id]
+        call("session.set_window_label", { session_id = session, window_id = w.window_id, label = label })
+      end
+    end
+    call("session.focus_block", { session_id = session, block_id = focus })
+  end,
+}
+rex.bind("ctrl+b>shift+m", "pane_group")
+
+rex.action{
+  name = "pane_ungroup",
+  title = "Move the Panes of the Group Tab Back",
+  run = function(ctx)
+    local session = ctx.session_id
+    local group, panes, tabs = nil, {}, {}
+    for _, w in ipairs(call("session.view", { session_id = session }).windows or {}) do
+      local ps = tiled(w)
+      for _, p in ipairs(ps) do
+        if p.id == ctx.block_id then group, panes = w, ps end
+      end
+      local name = unmarked(w.label or "")
+      if ps[1] and tabs[name] == nil then tabs[name] = { id = w.window_id, anchor = ps[1].id } end
+    end
+    local cols = columns(panes, grouped)
+    if #cols == 0 then
+      error("ctrl+b shift+u works only in a group tab: ctrl+b shift+m opens one", 0)
+    end
+    local moved = false
+    for _, col in ipairs(cols) do
+      local tab = tabs[col.name]
+      if tab and tab.id ~= group.window_id then
+        move(session, col.top, tab.anchor, "horizontal", "before")
+      else
+        tabs[col.name] = { id = move_to_new_tab(session, col.top, col.name, false), anchor = col.top }
+      end
+      call("session.set_block_label", { session_id = session, block_id = col.top, label = "shell" })
+      if col.below then move(session, col.below, col.top, "vertical", "after", col.ratio) end
+      moved = moved or col.top == ctx.block_id or col.below == ctx.block_id
+    end
+    if moved then call("session.focus_block", { session_id = session, block_id = ctx.block_id }) end
+  end,
+}
+rex.bind("ctrl+b>shift+u", "pane_ungroup")
+
 -- After a server restart, Rex resumes Claude in its panes itself (Program Resume: the hook of
 -- rex skill setup and the built-in trust rule claude). board-wake.sh then tells the board
 -- panes whose turn the restart cut to continue. Rex brings back a board view pane (ctrl+b w)

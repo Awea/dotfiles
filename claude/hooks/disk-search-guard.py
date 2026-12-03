@@ -358,7 +358,8 @@ def program(segment, cwd):
                 return None
             i = segment.index("--", i) + 1
         elif name == "rex-starter":
-            i += 2
+            # rex-starter [--name NAME] BLOCK CMD
+            i += 4 if segment[i + 1:i + 2] == ["--name"] else 2
         elif name == "command" and any(w in ("-v", "-V") for w in segment[i + 1:i + 3]):
             return None
         elif name in PREFIXES:

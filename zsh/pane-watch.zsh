@@ -27,7 +27,6 @@ _pane_watch_precmd() {
   [[ -n ${REX_BLOCK-} ]] || return 0
   local flag=${XDG_STATE_HOME:-$HOME/.local/state}/renux/watch/$REX_BLOCK
   [[ -e $flag ]] || return 0
-  rm -f -- $flag
 
   # One line: each control char becomes a space. At most 80 chars of the command.
   local line=${_pane_watch_line//[[:cntrl:]]/ }
@@ -42,6 +41,8 @@ _pane_watch_precmd() {
   local msg
   msg=$(print -rn -- "$line · exit $code" | base64 | tr -d '\n')
   print -rn -- $'\e]7501;'"id=watch:state=$state:${app}msg=$msg"$'\e\\' >>${PANE_WATCH_TTY:-/dev/tty} 2>/dev/null
+  # The flag goes after the record: rex-pane wait reads the record when the flag is gone.
+  rm -f -- $flag
   _pane_watch_reported=1
   return 0
 }

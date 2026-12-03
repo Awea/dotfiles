@@ -2,7 +2,7 @@
 
 # Find or start a long job (a wait for a deploy, a build) that board workers share.
 #
-#   Usage: rex-job [--again] NAME DIR -- CMD [ARGS...]
+#   Usage: rex-job [--again] [--title ROLE] NAME DIR -- CMD [ARGS...]
 #          rex-job --sweep
 #          rex-job --done NAME
 #
@@ -12,6 +12,7 @@
 # closes an ended job and starts it again. A live job never starts again.
 # Prints the JSON line of rex-resource: {"block", "session", "started", "ended",
 # "exit_code", "cwd", "argv", "port"}. Exit codes: those of rex-resource.
+# --title ROLE: the start names the tab of the job ROLE, else NAME (rex-resource --title).
 # An ended job closes when no live Renux block uses it: rex-resource does it at each call.
 # A job whose command runs never stops (rex-resource --keep-running).
 # --sweep only closes those jobs, and prints the name of each closed job. A user timer

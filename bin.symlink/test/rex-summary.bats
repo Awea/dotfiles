@@ -85,6 +85,13 @@ msg_of() {
   printf %s "$m" | iconv -f UTF-8 -t UTF-8 >/dev/null
 }
 
+@test "a sentence of 100 KB is cut, not a failure" {
+  long=$(printf 'abcdefghij%.0s' $(seq 1 10000))
+  run "$RS" "$long"
+  [ "$status" -eq 0 ]
+  [ "$(msg_of "$OUT")" = "${long:0:2048}" ]
+}
+
 @test "no terminal is an error" {
   unset REX_SUMMARY_TTY
   export REX_SUMMARY_PID=1

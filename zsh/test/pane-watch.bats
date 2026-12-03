@@ -105,3 +105,12 @@ msg_of() {
   grep -qF ']7501;id=watch:state=done:app=sleep:msg=' "$OUT"
   [ ! -e "$FLAG" ]
 }
+
+@test "the flag goes after the record, so rex-pane wait finds the record" {
+  touch "$FLAG"
+  run shell 'rm() { [[ -s $OUT ]] && : >"$OUT.before-rm"; command rm "$@"; }
+    _pane_watch_preexec "make"; (exit 0); _pane_watch_precmd'
+  [ "$status" -eq 0 ]
+  [ -e "$OUT.before-rm" ]
+  [ ! -e "$FLAG" ]
+}

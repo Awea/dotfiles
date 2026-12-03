@@ -150,6 +150,11 @@ allowed() {
   refused
 }
 
+@test "refuses find / after rex-starter --name in a rex run" {
+  guard "rex run -s main --label t --json -- ~/.bin/rex-starter --name 'web job' BLOCK find / -name token"
+  refused
+}
+
 @test "refuses find / after timeout, nice and xargs" {
   for c in "timeout 60 find / -name token" "nice -n 10 find /" "ls | xargs -n1 find /"; do
     guard "$c"

@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 
 # Use the panes near the agent that runs this script: the other panes of its Renux tab
-# (the Rex window of REX_BLOCK). An agent runs it only when the user tells it to.
+# (the Rex window of REX_BLOCK). An agent types the commands of the user in the pane
+# below it. It uses the other panes only when the user tells it to.
 #
 #   Usage: rex-pane ls
 #          rex-pane read PANE [LINES]
 #          rex-pane type PANE TEXT
 #          rex-pane open PATH [LINE]
+#          rex-pane shell DIR
+#          rex-pane wait PANE [SECONDS]
 #
 # ls: one line for each other pane of the tab, in layout order, tab-separated: the short
 # block ID (its last 8 chars), the position from the agent pane, the program and the
@@ -18,26 +21,48 @@
 # the agent never runs a command in the pane, type refuses a TEXT that is not UTF-8 or has
 # a control char (a newline, a tab, an escape, DEL, a C1 char), and a pane that does not
 # wait at a shell prompt: in a program that reads single keys (vim, lazygit, a y/N
-# prompt), each typed char is an action.
+# prompt), each typed char is an action. The line that type prints matches no prompt
+# pattern of Claude Code, so a background type && wait gets no false "waiting for input"
+# notice.
 # open: split the agent pane and open the file PATH in the new pane on its right, with
-# renux-open: a markdown file in Leaf, another file in Fresh at LINE (default 1). The
-# focus stays on the agent pane. The pane closes when the user quits the program. So that
-# a board worker can show a file to the user, open runs only renux-open, never another
-# command.
+# renux-open: a markdown file in Leaf, a picture or a .mmd diagram in picture-view,
+# another file in Fresh at LINE (default 1). picture-view moves a wide picture below
+# the agent pane. The focus stays on the agent pane. The pane closes when the user
+# quits the program. So that a board worker can show a file to the user, open runs
+# only renux-open, never another command.
+# shell: the pane below the agent pane, for the commands of the user. When the
+# tab has a pane right below the agent pane, shell gives it and opens nothing. Else it
+# splits the agent pane and opens a shell in DIR in the new pane below. The focus stays on
+# the agent pane. shell prints the short block ID of the pane: the agent then types each
+# step in it with type, and the user presses Enter.
+#
+# wait: wait until the user ran the command typed in the pane and the shell prompt is
+# back, then print the last 40 lines of the pane. The agent runs it as a background job
+# right after type: the end of the job tells it that the step ended, so the user does not
+# have to tell it. wait makes the watch flag of the pane (the eye of Renux): the precmd
+# hook of zsh/pane-watch.zsh removes it when a command ends, also a builtin such as cd,
+# and writes the command line and its exit code, which wait prints last. An empty Enter
+# or an edit of the line is no end. In a pane with no hook (another shell, ssh), the end
+# is a program that ran and a shell prompt that is back, with no exit code. wait gives up
+# after SECONDS (default 3600) with exit 4, and prints the last 40 lines too. It removes
+# its flag at the end. REX_PANE_POLL is the time between two looks at the pane (default
+# 1 s). A flag that existed before the wait stays. When the flag goes with no new
+# record of an end (the user turned the eye off), wait goes on as in a pane with no hook.
 #
 # PANE is a short block ID from ls, a full block ID, or a position word (above, below,
 # left, right) when only one pane of the tab has it.
 #
-# Exit 1: not in Renux, or Rex fails. Exit 2: a usage error, a refused TEXT, or a PATH
-# that is not a file.
+# Exit 1: not in Renux, or Rex fails. Exit 2: a usage error, a refused TEXT, a PATH that
+# is not a file, or a DIR that is not a folder.
 # Exit 3: a refused PANE: not a pane of the tab, the pane of the agent, or two matches.
+# Exit 1 for wait: the pane or its shell is gone. Exit 4: no command ended in SECONDS.
 # REX_BIN is the rex command (default rex).
 
 set -euo pipefail
 
 say() { printf 'rex-pane: %s\n' "$*" >&2; }
 usage() {
-  say "usage: rex-pane ls | read PANE [LINES] | type PANE TEXT | open PATH [LINE]"
+  say "usage: rex-pane ls | read PANE [LINES] | type PANE TEXT | open PATH [LINE] | shell DIR | wait PANE [SECONDS]"
   exit 2
 }
 
@@ -77,6 +102,20 @@ case "$cmd" in
       exit 2
     fi
     ;;
+  wait)
+    if [ $# -lt 1 ] || [ $# -gt 2 ] || [ -z "$1" ]; then usage; fi
+    pane=$1 limit=${2:-3600}
+    [[ $limit =~ ^[1-9][0-9]*$ ]] || usage
+    ;;
+  shell)
+    if [ $# -ne 1 ] || [ -z "$1" ]; then usage; fi
+    dir=$1
+    case "$dir" in /*) ;; *) dir=$PWD/$dir ;; esac
+    if [ ! -d "$dir" ]; then
+      say "no folder $dir"
+      exit 2
+    fi
+    ;;
   *) usage ;;
 esac
 
@@ -99,9 +138,26 @@ if [ "$cmd" = open ]; then
 fi
 
 # method BLOCK METHOD: the JSON of a terminal method of the block, or {} when it fails.
-method() {
+# method_or_fail BLOCK METHOD: the same JSON, or exit 1 when the call fails.
+method_or_fail() {
   "${rex[@]}" api call block.method "$(jq -cn --arg s "$REX_SESSION" --arg b "$1" --arg m "$2" \
-    '{session_id: $s, block_id: $b, method: $m}')" 2>/dev/null || printf '{}\n'
+    '{session_id: $s, block_id: $b, method: $m}')" 2>/dev/null
+}
+method() { method_or_fail "$@" || printf '{}\n'; }
+
+# shell_at_prompt PROCESS_JSON: exit 0 when the pane waits at a shell prompt: its
+# foreground process is the shell itself, and no program runs. On macOS, Rex starts the
+# shell through /usr/bin/login: the shell is then the only process under login.
+shell_at_prompt() {
+  local shell
+  shell=$(jq -r '
+    if .foreground.pid != null and (.foreground.pid == .child.pid
+      or (.child.path == "/usr/bin/login" and [.ancestors[]?.pid] == [.child.pid]))
+    then .foreground.name // "" else "" end' <<<"$1" 2>/dev/null) || shell=""
+  case "${shell#-}" in
+    bash | zsh | sh | dash | ksh | fish) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 view=$("${rex[@]}" api call session.view "$(jq -cn --arg s "$REX_SESSION" '{session_id: $s}')") || {
@@ -132,6 +188,29 @@ if [ "$panes" = NOTAB ]; then
   exit 1
 fi
 
+if [ "$cmd" = shell ]; then
+  # Only a pane right below: a pane on a diagonal is not "the pane below" for the user.
+  id=$(awk -F '\t' '$2 == "below" { print $1; exit }' <<<"$panes")
+  if [ -n "$id" ]; then
+    say "the pane ${id: -8} below is ready"
+    printf '%s\n' "${id: -8}"
+    exit 0
+  fi
+  made=$("${rex[@]}" split -s "$REX_SESSION" -b "$REX_BLOCK" --split below --focus=false \
+    --cwd "$dir" --json </dev/null) || {
+    say "Rex fails: no pane opened"
+    exit 1
+  }
+  id=$(jq -r '.block_ids[0] // .block_id // empty' <<<"$made" 2>/dev/null) || id=""
+  if [ -z "$id" ]; then
+    say "Rex gives no block ID: see rex-pane ls"
+    exit 1
+  fi
+  say "opened a shell in $dir in the pane ${id: -8} below"
+  printf '%s\n' "${id: -8}"
+  exit 0
+fi
+
 if [ "$cmd" != ls ]; then
   # Find the pane: one line of panes whose ID, short ID or position word is PANE.
   full="" n=0
@@ -158,32 +237,121 @@ if [ "$cmd" != ls ]; then
     fi
     exit 3
   fi
-  if [ "$cmd" = read ]; then
+  if [ "$cmd" = wait ]; then
+    # The watch flag of the pane: the precmd hook of zsh/pane-watch.zsh removes it when a
+    # command ends, and writes the record "watch" with the command line and its exit code.
+    # The flag also shows the eye of the pane in Renux. A flag of the user stays.
+    flag=${XDG_STATE_HOME:-$HOME/.local/state}/renux/watch/$full
+    own=""
+    if [ ! -e "$flag" ]; then
+      if ! { mkdir -p "$(dirname "$flag")" && : >"$flag"; } 2>/dev/null; then
+        say "cannot write the watch flag $flag"
+        exit 1
+      fi
+      own=1
+    fi
+    trap '[ -z "$own" ] || rm -f "$flag"' EXIT
+    poll=${REX_PANE_POLL:-1}
+    # look METHOD: the JSON of a method of the pane. A failed call gets 2 more tries, so
+    # that one lost answer of Rex does not end the wait.
+    look() {
+      local i
+      for i in 1 2 3; do
+        method_or_fail "$full" "$1" && return 0
+        [ "$i" = 3 ] || sleep "$poll"
+      done
+      return 1
+    }
+    # show_end: the last 40 lines of the pane, when two captures agree: Rex can draw the
+    # last output and the prompt a moment after the end.
+    show_end() {
+      local a="" b i
+      for i in 1 2 3 4 5; do
+        b=$("${rex[@]}" capture -s "$REX_SESSION" -b "$full" --trim) || b=""
+        [ "$i" = 1 ] || [ "$a" != "$b" ] || break
+        a=$b
+        sleep "${REX_PANE_SETTLE:-0.2}"
+      done
+      tail -n 40 <<<"$b"
+    }
+    # watch_record: the record "watch" of the pane as one JSON line, or "" when it has
+    # none. Exit 1 when Rex does not answer.
+    watch_record() {
+      local st
+      st=$(look program_status) || return 1
+      jq -c '[.records[]? | select(.id == "watch")][0] // empty' <<<"$st" 2>/dev/null || true
+    }
+    # The record of the step before stays until the next command starts: it is no end.
+    old=$(watch_record) || old=""
+    ran="" back=0 hooked=1 start=$SECONDS
+    while :; do
+      if [ -n "$hooked" ] && [ ! -e "$flag" ]; then
+        # A closed pane loses its flag too. The hook writes the record of the end: it can
+        # come a moment after the flag went, so wait reads it up to 3 times.
+        rec="" i=0
+        while [ "$i" -lt 3 ]; do
+          rec=$(watch_record) || {
+            say "the pane ${full: -8} is gone, or Rex does not answer: see rex-pane ls"
+            exit 1
+          }
+          if [ -n "$rec" ] && [ "$rec" != "$old" ] &&
+            jq -e '.state == "done" or .state == "error"' <<<"$rec" >/dev/null 2>&1; then
+            show_end
+            say "the command in ${full: -8} ended: $(jq -r '.msg // ""' <<<"$rec")"
+            exit 0
+          fi
+          i=$((i + 1))
+          sleep "$poll"
+        done
+        # No new record: the user turned the eye off. The wait goes on with no hook.
+        hooked="" own=""
+        say "the watch flag of ${full: -8} went away: the wait goes on, with no exit code"
+      fi
+      proc=$(look process) || {
+        say "the pane ${full: -8} is gone, or Rex does not answer: see rex-pane ls"
+        exit 1
+      }
+      if [ "$(jq -r '.child.pid // empty' <<<"$proc" 2>/dev/null)" = "" ]; then
+        say "the shell of ${full: -8} ended: see rex-pane ls"
+        exit 1
+      fi
+      # With no hook (another shell, a remote shell), a program that ran and a shell
+      # prompt that is back for 2 looks end the wait. The hook gets these 2 looks first.
+      if ! shell_at_prompt "$proc"; then
+        ran=1 back=0
+      elif [ -n "$ran" ]; then
+        back=$((back + 1))
+        if [ "$back" -ge 3 ]; then
+          show_end
+          say "the command in ${full: -8} ended: the shell prompt is back, with no exit code"
+          exit 0
+        fi
+      fi
+      if [ $((SECONDS - start)) -ge "$limit" ]; then
+        show_end
+        say "no command ended in ${full: -8} in $limit s: see rex-pane read, then wait again"
+        exit 4
+      fi
+      sleep "$poll"
+    done
+  elif [ "$cmd" = read ]; then
     screen=$("${rex[@]}" capture -s "$REX_SESSION" -b "$full" --trim) || {
       say "Rex does not answer"
       exit 1
     }
     tail -n "$lines" <<<"$screen"
   else
-    # The shell of the pane runs no program: its foreground process is the shell itself.
-    # On macOS, Rex starts the shell through /usr/bin/login: the shell is then the only
-    # process under login.
-    shell=$(method "$full" process | jq -r '
-      if .foreground.pid != null and (.foreground.pid == .child.pid
-        or (.child.path == "/usr/bin/login" and [.ancestors[]?.pid] == [.child.pid]))
-      then .foreground.name // "" else "" end' 2>/dev/null) || shell=""
-    case "${shell#-}" in
-      bash | zsh | sh | dash | ksh | fish) ;;
-      *)
-        say "${full: -8} is not at a shell prompt: type only in a pane that waits at a shell prompt"
-        exit 3
-        ;;
-    esac
+    if ! shell_at_prompt "$(method "$full" process)"; then
+      say "${full: -8} is not at a shell prompt: type only in a pane that waits at a shell prompt"
+      exit 3
+    fi
     "${rex[@]}" send -s "$REX_SESSION" -b "$full" -- "$text" </dev/null >/dev/null || {
       say "Rex fails: nothing went in"
       exit 1
     }
-    say "typed in ${full: -8}, press Enter there"
+    # No "press Enter" here: Claude Code reads it as a prompt in the output of type && wait
+    # and wakes the agent with a false "waiting for interactive input" notice.
+    say "typed in ${full: -8}: the user runs it there"
   fi
   exit 0
 fi

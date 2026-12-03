@@ -6,3 +6,5 @@
 # worktree, else the default branch. The last-turn scope stays empty, as reviewr starts
 # after the turn and never sees the turn start.
 default_scope = "branch"
+# The Renux panes have no EDITOR, so reviewr opens a file in Zed.
+editor = "zed"

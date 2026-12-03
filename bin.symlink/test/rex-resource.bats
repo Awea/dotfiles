@@ -37,9 +37,18 @@ ends_on_wait() {
   [ "$status" -eq 0 ]
   [ "$(jq -r .started <<<"$output")" = true ]
   session=$(jq -r .session <<<"$output")
-  grep -qF 'rex new resources' "$FAKE_LOG"
+  grep -qF 'rex api call session.create {"label":"resources"}' "$FAKE_LOG"
   # No REX_BLOCK: rex-starter gets an empty block and writes no record.
-  grep -qF "rex run -s $session --focus=false --keep-open --interactive --label shop-postgres --cwd /tmp/x --json -- $BIN/rex-starter  postgres -D data" "$FAKE_LOG"
+  grep -qF "rex run -s $session --focus=false --keep-open --interactive --label shop-postgres --cwd /tmp/x --json -- $BIN/rex-starter --name shop-postgres  postgres -D data" "$FAKE_LOG"
+}
+
+@test "the new resources session holds the resource tab only, with no shell tab" {
+  run "$RR" shop-postgres /tmp/x -- postgres -D data
+  [ "$status" -eq 0 ]
+  session=$(jq -r .session <<<"$output")
+  run ! grep -q '^rex new ' "$FAKE_LOG"
+  blocks=$("$FAKE" api call session.list_blocks "{\"session_id\":\"$session\"}")
+  [ "$(jq -c '[.blocks[].label]' <<<"$blocks")" = '["shop-postgres"]' ]
 }
 
 @test "a caller in Renux gives its block to rex-starter" {
@@ -47,7 +56,7 @@ ends_on_wait() {
   export REX_BLOCK
   run "$RR" shop-postgres /tmp/x -- postgres -D data
   [ "$status" -eq 0 ]
-  grep -qF -- "--json -- $BIN/rex-starter $REX_BLOCK postgres -D data" "$FAKE_LOG"
+  grep -qF -- "--json -- $BIN/rex-starter --name shop-postgres $REX_BLOCK postgres -D data" "$FAKE_LOG"
   [ "$(jq -c .argv <<<"$output")" = '["postgres","-D","data"]' ]
 }
 
@@ -59,7 +68,7 @@ ends_on_wait() {
   [ "$(jq -r .block <<<"$output")" = "$first" ]
   [ "$(jq -r .started <<<"$output")" = false ]
   [ "$(grep -c '^rex run ' "$FAKE_LOG")" -eq 1 ]
-  [ "$(grep -c '^rex new ' "$FAKE_LOG")" -eq 1 ]
+  [ "$(grep -c '^rex api call session.create ' "$FAKE_LOG")" -eq 1 ]
 }
 
 @test "a closed resources session is made again" {
@@ -70,7 +79,7 @@ ends_on_wait() {
   [ "$status" -eq 0 ]
   [ "$(jq -r .started <<<"$output")" = true ]
   [ "$(jq -r .session <<<"$output")" != "$old" ]
-  [ "$(grep -c '^rex new ' "$FAKE_LOG")" -eq 2 ]
+  [ "$(grep -c '^rex api call session.create ' "$FAKE_LOG")" -eq 2 ]
 }
 
 @test "a resource whose block is gone is started again" {
@@ -176,6 +185,78 @@ ends_on_wait() {
   [ "$status" -eq 0 ]
   grep -qF "rex block close -s $session $block" "$FAKE_LOG"
   [ ! -e "$XDG_STATE_HOME/rex-resource/shop-postgres.json" ]
+}
+
+# line_of PATTERN: the line number of the first line of the log that has PATTERN.
+line_of() { grep -nF -- "$1" "$FAKE_LOG" | head -n 1 | cut -d: -f1; }
+
+@test "an ended resource that is the only tab closes after its new tab starts" {
+  run "$RR" shop-postgres /tmp/x -- postgres
+  session=$(jq -r .session <<<"$output")
+  block=$(jq -r .block <<<"$output")
+  cp "$FIX/process-exited.json" "$FAKE_DIR/rex/process-$block.json"
+  : >"$FAKE_LOG"
+  run "$RR" shop-postgres /tmp/x -- postgres
+  [ "$status" -eq 0 ]
+  # Renux removes a session whose last tab closes, also while a new tab starts in it.
+  [ "$(line_of "rex run -s $session")" -lt "$(line_of "rex block close -s $session $block")" ]
+  run ! grep -q '^fake: session emptied' "$FAKE_LOG"
+}
+
+@test "after a failed close of the ended resource, the next call finds the new block" {
+  run "$RR" shop-postgres /tmp/x -- postgres
+  old=$(jq -r .block <<<"$output")
+  cp "$FIX/process-exited.json" "$FAKE_DIR/rex/process-$old.json"
+  FAKE_REX_CLOSE_FAIL=1 run "$RR" shop-postgres /tmp/x -- postgres
+  [ "$status" -eq 0 ]
+  new=$(jq -r .block <<<"$output")
+  [ "$new" != "$old" ]
+  # The fake lists the old block first: the saved start names the new one.
+  run "$RR" shop-postgres /tmp/x -- postgres
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .block <<<"$output")" = "$new" ]
+  [ "$(jq -r .started <<<"$output")" = false ]
+  [ "$(grep -c '^rex run ' "$FAKE_LOG")" -eq 2 ]
+}
+
+@test "a sweep closes the ended block NAME that a restart failed to close, and keeps the start of the new one" {
+  run "$RR" shop-postgres /tmp/x -- postgres
+  session=$(jq -r .session <<<"$output")
+  old=$(jq -r .block <<<"$output")
+  cp "$FIX/process-exited.json" "$FAKE_DIR/rex/process-$old.json"
+  FAKE_REX_CLOSE_FAIL=1 run "$RR" shop-postgres /tmp/x -- postgres
+  new=$(jq -r .block <<<"$output")
+  : >"$FAKE_LOG"
+  run "$RR" docs /tmp/x -- make docs
+  [ "$status" -eq 0 ]
+  grep -qF "rex block close -s $session $old" "$FAKE_LOG"
+  [ "$(jq -r .block "$STATE/shop-postgres.json")" = "$new" ]
+  [ -f "$STATE/shop-postgres.users" ]
+}
+
+@test "a call starts its tab before it closes the ended resources that no live block uses" {
+  REX_BLOCK=block:gone run "$RR" shop-postgres /tmp/x -- postgres
+  session=$(jq -r .session <<<"$output")
+  block=$(jq -r .block <<<"$output")
+  cp "$FIX/process-exited.json" "$FAKE_DIR/rex/process-$block.json"
+  : >"$FAKE_LOG"
+  REX_BLOCK=block:gone run "$RR" docs /tmp/x -- make docs
+  [ "$status" -eq 0 ]
+  [ "$(line_of "rex run -s $session")" -lt "$(line_of "rex block close -s $session $block")" ]
+  run ! grep -q '^fake: session emptied' "$FAKE_LOG"
+  [ ! -e "$STATE/shop-postgres.json" ]
+}
+
+@test "a refused port still closes the ended resources that no live block uses" {
+  run "$RR" --port 24931 shop-postgres-a /tmp/a -- postgres -p 24931
+  REX_BLOCK=block:gone run "$RR" docs /tmp/x -- make docs
+  session=$(jq -r .session <<<"$output")
+  block=$(jq -r .block <<<"$output")
+  cp "$FIX/process-exited.json" "$FAKE_DIR/rex/process-$block.json"
+  run "$RR" --port 24931 shop-postgres-b /tmp/b -- postgres -p 24931
+  [ "$status" -eq 3 ]
+  grep -qF "rex block close -s $session $block" "$FAKE_LOG"
+  [ ! -e "$STATE/docs.json" ]
 }
 
 @test "--sweep with --keep-ended or a name is a usage error" {
@@ -486,4 +567,59 @@ bad_list() {
   [ "$status" -eq 0 ]
   [ "$(jq -r .ended <<<"$output")" = true ]
   [ "$(jq -c .port <<<"$output")" = 24941 ]
+}
+
+# starter_name: print the tab name that the last rex run gives to rex-starter (--name).
+starter_name() {
+  local args
+  args=$(find "$FAKE_DIR/rex" -name 'rex-run-*.args' | sort -V | tail -1)
+  tr '\0' '\n' <"$args" | sed -n '/^--name$/{n;p;q;}'
+}
+
+@test "--title names the tab of a new resource with the role" {
+  run "$RR" --title "dev server" shop-web /tmp/x -- make dev
+  [ "$status" -eq 0 ]
+  [ "$(starter_name)" = "dev server" ]
+}
+
+@test "--title with --port puts the port after the role" {
+  run "$RR" --title postgres --port 26481 shop-postgres-26481 /tmp/x -- postgres -p 26481
+  [ "$status" -eq 0 ]
+  [ "$(starter_name)" = "postgres :26481" ]
+}
+
+@test "a new resource without --title names its tab with the name" {
+  run "$RR" shop-postgres /tmp/x -- postgres
+  [ "$status" -eq 0 ]
+  [ "$(starter_name)" = shop-postgres ]
+}
+
+@test "only rex-starter names the tab, and a found resource keeps its name" {
+  run "$RR" --title postgres shop-postgres /tmp/x -- postgres
+  run "$RR" --title "other role" shop-postgres /tmp/x -- postgres
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .started <<<"$output")" = false ]
+  [ "$(grep -c '^rex run ' "$FAKE_LOG")" -eq 1 ]
+  ! grep -q '^rex window rename ' "$FAKE_LOG"
+}
+
+@test "an empty --title, or --title with --sweep or --done, is a usage error" {
+  run "$RR" --title "" shop-postgres /tmp/x -- postgres
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"a role that is not empty"* ]]
+  run "$RR" --title
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"a role that is not empty"* ]]
+  run "$RR" --title postgres --sweep
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"--keep-running] --sweep"* ]]
+  run "$RR" --title postgres --keep-running --done shop-postgres
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"--keep-running --done NAME"* ]]
+}
+
+@test "--title drops the control characters of the role" {
+  run "$RR" --title "$(printf 'dev\033]0;x\007 server')" shop-web /tmp/x -- make dev
+  [ "$status" -eq 0 ]
+  [ "$(starter_name)" = "dev]0;x server" ]
 }

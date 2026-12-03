@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 
-# Tell Renux which agent started this tab, then run the command of the tab. The Renux
-# sidebar shows the tab under the tab of that agent (tab-under-starter patch of
+# Tell Renux which agent started this tab, name the tab, then run the command of the tab.
+# The Renux sidebar shows the tab under the tab of that agent (tab-under-starter patch of
 # renux/patches).
 #
-#   Usage: rex-starter BLOCK CMD [ARGS...]
+#   Usage: rex-starter [--name NAME] BLOCK CMD [ARGS...]
 #
 # BLOCK is the Renux block of the agent (its REX_BLOCK). The script writes it to the
 # terminal of the tab as an OSC 7501 report on the record with the id "starter"
@@ -12,15 +12,32 @@
 # record stays when the command ends, so an ended job stays under its agent. Then the
 # script runs CMD in its place (exec). An empty BLOCK, or a stdout that is not a terminal,
 # writes no record.
+# Then the script names its tab (the Rex window of its block) NAME, else the label of its
+# block (rex run --label), so that the sidebar row shows the name in place of the program
+# (bash, make). It names no tab outside a Rex tab (no REX_BLOCK or REX_SESSION), for a
+# block with no label, or for a block that shares its tab with other blocks (rex run
+# --split). A failed rename only writes a warning: the command runs.
 # Exit 2: a usage error. Else the exit code of CMD.
 # REX_STARTER_TTY is the file to write the record to, in place of stdout (for the tests).
+# REX_BIN is the rex command (default rex in REX_BIN_DIR, the folder of rex that Rex gives
+# to the tab, else rex in the PATH).
 
 set -euo pipefail
 
-if [ $# -lt 2 ]; then
-  printf 'rex-starter: usage: rex-starter BLOCK CMD [ARGS...]\n' >&2
+say() { printf 'rex-starter: %s\n' "$*" >&2; }
+usage() {
+  say "usage: rex-starter [--name NAME] BLOCK CMD [ARGS...]"
   exit 2
+}
+
+name="" named=""
+if [ "${1:-}" = --name ]; then
+  [ $# -ge 2 ] || usage
+  name=$(printf %s "$2" | tr -d '\000-\037\177')
+  named=1
+  shift 2
 fi
+[ $# -ge 2 ] || usage
 block=$(printf %s "$1" | tr -d '\000-\037\177')
 shift
 
@@ -33,6 +50,33 @@ if [ -n "$block" ]; then
   elif [ -t 1 ]; then
     printf %s "$record"
   fi
+fi
+
+# rex ARGS: run rex with no server start and a short time-out: a slow Rex delays the
+# command of the tab by 6 seconds at most.
+rex() {
+  "${REX_BIN:-${REX_BIN_DIR:+$REX_BIN_DIR/}rex}" --autostart=false --timeout 2s "$@"
+}
+
+# name_tab: name the tab of this block NAME, else the label of the block. rex-tab-name
+# does the same for the tab of an agent, but it skips a board worker and has no label.
+name_tab() {
+  local info window blocks
+  info=$(rex api call session.describe_block \
+    "$(jq -cn --arg s "$REX_SESSION" --arg b "$REX_BLOCK" '{session_id: $s, block_id: $b}')") || return 1
+  window=$(jq -r '.block.window_id // empty' <<<"$info")
+  [ -n "$window" ] || return 1
+  [ -n "$named" ] || name=$(jq -r '.block.label // empty' <<<"$info" | tr -d '\000-\037\177')
+  [ -n "$name" ] || return 0
+  # A split block shares the tab of another program: its tab keeps its name.
+  blocks=$(rex window inspect -s "$REX_SESSION" "$window" --json | jq '[.layers[]?.blocks[]?] | length') ||
+    return 1
+  [ "$blocks" = 1 ] || return 0
+  rex window rename -s "$REX_SESSION" "$window" "$name" >/dev/null
+}
+
+if [ -n "${REX_BLOCK:-}" ] && [ -n "${REX_SESSION:-}" ]; then
+  name_tab || say "cannot name the tab"
 fi
 
 exec "$@"

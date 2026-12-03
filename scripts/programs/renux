@@ -59,7 +59,11 @@ git -C "$src_dir" submodule update --init --depth 1
 # counts over the working records. The eye of a pane title watches the command of the
 # pane: the sidebar shows 👀 while it runs, then ✅ or ❌ until you look at the pane, from the
 # record "watch" of zsh/pane-watch.zsh, with no desktop notification. On a tab row, a worker
-# in its turn shows over 👀, and 👀 shows over a worker at rest.
+# in its turn shows over 👀, and 👀 shows over a worker at rest. An ssh:// host on a Mac
+# gets online: Rex there gives its socket path as Application%20Support. Upstream Renux
+# refuses a path with a %, so the host stays offline with no log line. Only the focused
+# pane of the active window puts an OSC 52 copy on the clipboard: a worker in a tab at the
+# back or a pane on the Mac no longer replaces the copy of the user.
 #
 # A patch only changes files: checkout --force does not remove a new file, so a patch that
 # adds one fails on the next run.

@@ -20,6 +20,11 @@ setup() {
   done
 }
 
+@test "no patch changes the ghostty submodule or adds a link" {
+  # The archive of the apply test has no submodule, so it does not see such a hunk.
+  ! grep -qE '^(new|deleted) file mode (160000|120000)|^[-+]Subproject commit ' "$repo"/renux/patches/*.patch
+}
+
 @test "the build script applies the patches on a clean checkout" {
   grep -qF 'checkout --quiet --detach --force "$renux_rev"' "$repo/scripts/programs/renux"
   grep -qF 'git -C "$src_dir" apply "$patch"' "$repo/scripts/programs/renux"
@@ -181,11 +186,19 @@ setup() {
   grep -qF '"GdkX11Display")) return;' "$p"
 }
 
+@test "only the pane that the person looks at puts an OSC 52 copy on the clipboard" {
+  p="$repo/renux/patches/osc52-only-from-focused-pane.patch"
+  grep -qxF '+                if (!a.lookingAt(h, block) or !h.workspace.isShown(block)) return;' "$p"
+  grep -qxF '+        s.notify(.clipboard, block_id);' "$p"
+  grep -qxF '+            .ok => |p| if (json.str(p, "data")) |d| s.gotClipboard(o.text, d),' "$p"
+}
+
 # Claude Code puts each copy on the clipboard twice: with xclip, and with OSC 52, which
 # Renux puts there. This test does the same 40 times in the Renux pane that runs it, and
 # reads the clipboard after each copy. It tests the running Renux, not the patch. It
 # overwrites the clipboard for about 40 s and then puts back only its text, so it runs
-# only with RENUX_LIVE_CLIPBOARD_TEST=1.
+# only with RENUX_LIVE_CLIPBOARD_TEST=1. Renux takes an OSC 52 copy only from the focused
+# pane of the active window, so look at the pane that runs it.
 @test "a copy made with xclip and OSC 52 at once can be pasted" {
   [ -n "${RENUX_LIVE_CLIPBOARD_TEST:-}" ] || skip "set RENUX_LIVE_CLIPBOARD_TEST=1: overwrites the clipboard"
   [ -n "${REX_BLOCK:-}" ] && [ -n "${DISPLAY:-}" ] || skip "needs a Renux pane on X11"
@@ -256,4 +269,10 @@ setup() {
   grep -qF '+            .image => true,' "$p"
   # It goes when the path is known, not after the download of the picture.
   grep -qF '+    if (p.auto and looksLikeImage(where.path)) {' "$p"
+}
+
+@test "an ssh:// host forwards the remote socket of Rex with its percent escapes decoded" {
+  p="$repo/renux/patches/remote-socket-percent.patch"
+  grep -qxF '+        t.forward(std.Uri.percentDecodeInPlace(decoded)) catch return t.failure("Couldn'"'"'t forward the remote Rex socket");' "$p"
+  grep -qxF '+test "SSH bootstrap forwards a percent-encoded remote socket as a plain path" {' "$p"
 }

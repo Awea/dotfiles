@@ -1,0 +1,66 @@
+diff --git a/src/rex/ssh.zig b/src/rex/ssh.zig
+index 4293de1..51fd66e 100644
+--- a/src/rex/ssh.zig
++++ b/src/rex/ssh.zig
+@@ -238,7 +238,10 @@ pub const Tunnel = struct {
+         defer parsed.deinit();
+         const endpoint = json.str(parsed.value, "endpoint") orelse return t.failure("Remote rex returned no endpoint");
+         const path = @import("ws.zig").unixPath(endpoint) orelse return t.failure("Only remote Unix sockets are supported over SSH");
+-        t.forward(path) catch return t.failure("Couldn't forward the remote Rex socket");
++        // Rex percent-encodes the path, as in the macOS "Application%20Support" folder.
++        const decoded = gpa.dupe(u8, path) catch return t.failure("Couldn't forward the remote Rex socket");
++        defer gpa.free(decoded);
++        t.forward(std.Uri.percentDecodeInPlace(decoded)) catch return t.failure("Couldn't forward the remote Rex socket");
+     }
+ 
+     fn ended(_: ?*gobject.Object, result: *gio.AsyncResult, data: ?*anyopaque) callconv(.c) void {
+@@ -346,3 +349,49 @@ test "SSH bootstrap, forwarding, errors and cancellation clean up their process
+         try std.testing.expect(glib.fileTest(directory.ptr, .{ .exists = true }) == 0);
+     }
+ }
++
++test "SSH bootstrap forwards a percent-encoded remote socket as a plain path" {
++    const dir = glib.Dir.makeTmp("renux-ssh-test-XXXXXX", null) orelse return error.NoTempFolder;
++    defer glib.free(dir);
++    defer _ = std.c.rmdir(dir);
++    const script = try std.fmt.allocPrintSentinel(gpa, "{s}/ssh", .{dir}, 0);
++    defer gpa.free(script);
++    defer _ = std.c.unlink(script.ptr);
++    // Rex on macOS reports unix:///Users/me/Library/Application%20Support/rex/server.sock.
++    const contents =
++        "#!/bin/sh\n" ++
++        "while [ $# -gt 0 ]; do\n" ++
++        " if [ \"$1\" = -L ]; then shift\n" ++
++        "  [ \"${1#*:}\" = '/tmp/fixture rex.sock' ] || { echo \"wrong socket ${1#*:}\" >&2; exit 255; }\n" ++
++        "  : > \"${1%%:*}\"; exec /bin/sleep 30; fi\n" ++
++        " shift\ndone\n" ++
++        "printf '{\"endpoint\":\"unix:///tmp/fixture%%20rex.sock\"}\\n'\n";
++    try std.testing.expect(glib.fileSetContentsFull(script.ptr, contents.ptr, contents.len, .{}, 0o700, null) != 0);
++    const old_path = try gpa.dupeSentinel(u8, std.mem.span(std.c.getenv("PATH") orelse ""), 0);
++    defer gpa.free(old_path);
++    defer _ = glib.setenv("PATH", old_path.ptr, 1);
++    _ = glib.setenv("PATH", dir, 1);
++    const Probe = struct {
++        calls: usize = 0,
++        failed: bool = false,
++        fn changed(ctx: *anyopaque, message: ?[]const u8) void {
++            const p: *@This() = @ptrCast(@alignCast(ctx));
++            p.calls += 1;
++            p.failed = message != null;
++        }
++    };
++    var p: Probe = .{};
++    const t = try Tunnel.start("ssh://alice@box", .{ .ctx = &p, .changed = Probe.changed });
++    var ticks: usize = 0;
++    while (p.calls == 0 and ticks < 5000) : (ticks += 1) {
++        _ = glib.MainContext.default().iteration(0);
++        glib.usleep(1000);
++    }
++    t.stop();
++    for (0..100) |_| {
++        _ = glib.MainContext.default().iteration(0);
++        glib.usleep(1000);
++    }
++    try std.testing.expectEqual(@as(usize, 1), p.calls);
++    try std.testing.expect(!p.failed);
++}

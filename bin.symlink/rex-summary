@@ -25,8 +25,9 @@ say() { printf 'rex-summary: %s\n' "$*" >&2; }
 
 sentence="$*"
 # Control characters void the whole report. The protocol takes at most 2048 bytes of text:
-# iconv -c drops a character that the cut splits.
-sentence=$(printf %s "$sentence" | tr -d '\000-\037\177' | head -c 2048 | iconv -c -f UTF-8 -t UTF-8)
+# iconv -c drops a character that the cut splits. cat reads the rest: else a long sentence
+# kills tr with SIGPIPE, and pipefail stops the script with no message.
+sentence=$(printf %s "$sentence" | tr -d '\000-\037\177' | { head -c 2048; cat >/dev/null; } | iconv -c -f UTF-8 -t UTF-8)
 if [ -z "$sentence" ]; then
   say "usage: rex-summary SENTENCE..."
   exit 2
