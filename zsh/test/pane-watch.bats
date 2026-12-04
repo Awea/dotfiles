@@ -95,6 +95,18 @@ msg_of() {
   grep -qF ']7501;id=watch:state=done:app=cd:msg=' "$OUT"
 }
 
+@test "a command of one word gives the full word as the app" {
+  touch "$FLAG"
+  run shell '_pane_watch_preexec ls; (exit 0); _pane_watch_precmd'
+  grep -qF ']7501;id=watch:state=done:app=ls:msg=' "$OUT"
+}
+
+@test "the app ignores the GLOB_SUBST and KSH_ARRAYS options of the shell" {
+  touch "$FLAG"
+  run shell 'setopt globsubst ksharrays; _pane_watch_preexec "rm foo*bar"; (exit 0); _pane_watch_precmd'
+  grep -qF ']7501;id=watch:state=done:app=rm:msg=' "$OUT"
+}
+
 @test "the precmd hook runs first so it reads the real exit code" {
   run zsh -f -c "precmd_functions=(other); other() { true; }; source ${HOOK@Q}; print -r -- \${precmd_functions[1]}"
   [ "$output" = _pane_watch_precmd ]

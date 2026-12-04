@@ -22,6 +22,8 @@ _pane_watch_preexec() {
 
 _pane_watch_precmd() {
   local code=$?
+  # The zsh defaults: GLOB_SUBST would glob each word of the line, KSH_ARRAYS would shift [1].
+  emulate -L zsh
   [[ -n ${_pane_watch_ran-} ]] || return 0
   unset _pane_watch_ran
   [[ -n ${REX_BLOCK-} ]] || return 0
@@ -33,7 +35,9 @@ _pane_watch_precmd() {
   line=${line[1,80]}
   local state=done
   (( code == 0 )) || state=error
-  local word=${${=line}[1]}
+  # An array: a split to one word gives a scalar, and [1] then takes its first char.
+  local -a words=(${=line})
+  local word=${words[1]-}
   word=${${word:t}//[^A-Za-z0-9_.+-]/}
   word=${word[1,32]}
   local app=""
