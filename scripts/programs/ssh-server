@@ -4,21 +4,50 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-[[ "$(uname)" == Linux ]] || { echo "Skip: Linux only"; exit 0; }
+# Key-only login. sshd keeps the first value it reads, so the 00- prefix
+# makes this file win over sshd_config and other drop-in files, such as the
+# 100-macos.conf of macOS. A config that sshd -t refuses would stop each new
+# login, so a failed test puts back the old file.
+function key_only_login {
+  local conf=/etc/ssh/sshd_config.d/00-key-only.conf old=""
+  if [[ ! -s ~/.ssh/authorized_keys ]]; then
+    echo "Stop: add a key to ~/.ssh/authorized_keys first" >&2
+    exit 1
+  fi
+  sudo sshd -t || { echo "Stop: fix the sshd config first" >&2; exit 1; }
+  [[ -e "$conf" ]] && old="$(cat "$conf")"
+  sudo mkdir -p /etc/ssh/sshd_config.d
+  sudo tee "$conf" > /dev/null <<'CONF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+CONF
+  if ! sudo sshd -t; then
+    if [[ -n "$old" ]]; then
+      print -r -- "$old" | sudo tee "$conf" > /dev/null
+    else
+      sudo rm -f "$conf"
+    fi
+    exit 1
+  fi
+}
+
+# macOS: Remote Login (System Settings > General > Sharing) makes the host
+# keys. launchd starts one sshd for each connection, so the next login reads
+# the new file.
+if [[ "$(uname)" == Darwin ]]; then
+  host_keys=(/etc/ssh/ssh_host_*_key(N))
+  (( ${#host_keys} )) || { echo "Skip: turn on Remote Login first"; exit 0; }
+  key_only_login
+  echo "Remote Login takes keys only"
+  exit 0
+fi
 
 # OpenSSH server, started now and at boot
 # https://www.openssh.com/
 sudo apt install -y openssh-server
 
-# Key-only login. sshd keeps the first value it reads, so the 00- prefix
-# makes this file win over sshd_config and other drop-in files.
-sudo mkdir -p /etc/ssh/sshd_config.d
-sudo tee /etc/ssh/sshd_config.d/00-key-only.conf > /dev/null <<'CONF'
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PermitRootLogin no
-CONF
-sudo sshd -t
+key_only_login
 
 sudo systemctl unmask ssh
 sudo systemctl enable --now ssh
