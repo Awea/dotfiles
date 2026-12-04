@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+
+# Take or release the leader role of the git copy of the vault (~/second-brain). The leader
+# is the one host that commits: .vault-leader on origin/main names it, or holds none. The
+# switchboard pane runs take, take --force and release, and shows the last line of stdout:
+# one summary line.
+#
+#   Usage: vault-leader status | take [--force] | release
+#
+# status: print ~/.local/state/vault-sync/status.json. Exit 0.
+# take: clone the vault when it is missing, write this host to .vault-leader, commit, push
+#   and start the timer of vault-sync. --force takes the role from another host, for
+#   example a machine that is gone. Exit 0 when this host is the leader at the end. Exit 2
+#   when it refuses: another leader without --force, local changes, or ssh to GitHub
+#   fails. Exit 1 on another error.
+# release: run vault-sync, write none to .vault-leader, commit, push and stop the timer.
+#   Exit 0 when origin/main names no leader at the end. Exit 1 on an error.
+# VAULT_REMOTE is the remote of the clone (default git@github.com:Awea/second-brain.git).
+
+set -euo pipefail
+
+VAULT_BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=SCRIPTDIR/lib/vault.sh
+. "$VAULT_BIN/lib/vault.sh"
+
+remote=${VAULT_REMOTE:-git@github.com:Awea/second-brain.git}
+
+# finish CODE SUMMARY: write the status file once the script is in the git copy, start
+# the timer again after a failed release, print the summary line and exit.
+in_vault=""
+timer_stopped=""
+finished=""
+finish() {
+  finished=1
+  [ -z "$in_vault" ] || vault_status "$VAULT_ERROR"
+  [ "$1" -eq 0 ] || [ -z "$timer_stopped" ] || vault_timer on >&2 || true
+  printf 'vault: %s\n' "$2"
+  exit "$1"
+}
+
+# A command that fails with no finish (set -e) still gives the summary line.
+on_exit() {
+  local rc=$?
+  [ -z "$finished" ] || return 0
+  if [ -n "$in_vault" ]; then
+    git checkout -q HEAD -- .vault-leader 2>/dev/null || true
+    vault_status "$VAULT_ERROR" 2>/dev/null || true
+  fi
+  [ -z "$timer_stopped" ] || vault_timer on >&2 || true
+  printf 'vault: failed, see %s\n' "$VAULT_STATE/vault-sync.log"
+  exit "$rc"
+}
+trap on_exit EXIT
+
+# commit_leader VALUE SUBJECT: commit VALUE to .vault-leader with the changes in the
+# tree, and push. On a failure, go back to the commit before and exit.
+commit_leader() {
+  local c=0 before
+  before=$(git rev-parse HEAD)
+  printf '%s\n' "$1" >.vault-leader
+  git add -A
+  vault_commit "$2" || c=$?
+  if [ "$c" -ne 0 ]; then
+    git reset -q
+    git checkout -q HEAD -- .vault-leader
+    [ "$c" -ne 3 ] || {
+      VAULT_ERROR="gpg-locked"
+      finish 1 "run gpg-unlock, then try again"
+    }
+    finish 1 "the commit failed, see $VAULT_STATE/vault-sync.log"
+  fi
+  if ! vault_push; then
+    # A mixed reset: a note that an agent wrote during the run stays in the tree.
+    git reset -q "$before"
+    git checkout -q HEAD -- .vault-leader
+    git fetch -q origin 2>/dev/null || true
+    VAULT_ERROR="push-rejected"
+    finish 1 "the push was rejected: another host can have the role now"
+  fi
+}
+
+fetch() {
+  git fetch -q origin 2>/dev/null || {
+    VAULT_ERROR="fetch-failed"
+    finish 1 "git fetch failed"
+  }
+}
+
+show_status() {
+  local f="$VAULT_STATE/status.json" host leader
+  [ -f "$f" ] || {
+    printf 'vault: no status file\n'
+    exit 0
+  }
+  cat "$f"
+  host=$(sed -n 's/^  "host": "\(.*\)",$/\1/p' "$f")
+  leader=$(sed -n 's/^  "leader": "\(.*\)",$/\1/p' "$f")
+  [ "$leader" != "$host" ] || leader="$leader (this host)"
+  printf 'vault: leader %s, %s changes wait\n' "$leader" \
+    "$(sed -n 's/^  "pending_changes": \([0-9]*\),$/\1/p' "$f")"
+}
+
+take() {
+  local force=${1:-} host dir leader changes timer=""
+  host=$(vault_host)
+  dir=$(vault_dir)
+  case "$(ssh -o BatchMode=yes -T git@github.com 2>&1)" in
+    *"successfully authenticated"*) ;;
+    *) finish 2 "refused, ssh -o BatchMode=yes -T git@github.com fails" ;;
+  esac
+  if [ ! -d "$dir/.git" ]; then
+    [ ! -e "$dir" ] || finish 1 "$dir exists and is not a git copy"
+    git clone -q "$remote" "$dir" || finish 1 "git clone $remote failed"
+  fi
+  cd "$dir"
+  in_vault=1
+  git config gpg.program "$VAULT_BIN/vault-gpg"
+  fetch
+  changes=$(git status --short)
+  if [ -n "$changes" ]; then
+    printf '%s\n' "$changes"
+    finish 2 "refused, $(printf '%s\n' "$changes" | wc -l | tr -d ' ') local changes"
+  fi
+  leader=$(vault_remote_leader)
+  if [ "$leader" != none ] && [ "$leader" != "$host" ] && [ "$force" != --force ]; then
+    finish 2 "refused, $leader is the leader (take --force takes the role)"
+  fi
+  git merge -q --ff-only origin/main || finish 1 "main and origin/main differ: merge them by hand"
+  [ "$leader" = "$host" ] || commit_leader "$host" "vault: $host takes the leader role"
+  vault_timer on >&2 || timer=", but the timer did not start: run make vault-units"
+  finish 0 "$host is the leader$timer"
+}
+
+release() {
+  local host dir leader timer=""
+  host=$(vault_host)
+  dir=$(vault_dir)
+  [ -d "$dir/.git" ] || finish 1 "no git copy of the vault at $dir"
+  cd "$dir"
+  in_vault=1
+  fetch
+  leader=$(vault_remote_leader)
+  [ "$leader" = none ] || [ "$leader" = "$host" ] ||
+    finish 1 "refused, $leader is the leader, not $host"
+  if [ "$leader" = "$host" ]; then
+    git merge -q --ff-only origin/main || finish 1 "main and origin/main differ: merge them by hand"
+    # Stop the timer first: a timer run during the release can lock the git index.
+    vault_timer off >&2 || true
+    timer_stopped=1
+    if ! vault_sync_run; then
+      case "$VAULT_ERROR" in
+        gpg-locked) finish 1 "run gpg-unlock, then try again" ;;
+        *) finish 1 "vault-sync failed (${VAULT_ERROR:-see $VAULT_STATE/vault-sync.log})" ;;
+      esac
+    fi
+    commit_leader none "vault: $host releases the leader role"
+    timer_stopped=""
+  fi
+  vault_timer off >&2 || timer=", but the timer did not stop"
+  finish 0 "no leader now$timer"
+}
+
+case "${1:-}" in
+  status)
+    finished=1
+    show_status
+    ;;
+  take)
+    case "$#:${2:-}" in
+      1: | 2:--force) take "${2:-}" ;;
+      *) finish 1 "usage: vault-leader take [--force]" ;;
+    esac
+    ;;
+  release) release ;;
+  *) finish 1 "usage: vault-leader status | take [--force] | release" ;;
+esac

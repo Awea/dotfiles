@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+
+# Commit and push the git copy of the vault (~/second-brain) on the leader host. The
+# timer of make vault-units runs it every 5 minutes. A host that .vault-leader does not
+# name makes no commit. When origin/main names another host, it stops: no commit, no push.
+# It never forces a push. It writes ~/.local/state/vault-sync/status.json for the
+# switchboard pane, and logs to ~/.local/state/vault-sync/vault-sync.log.
+#
+#   Usage: vault-sync
+#
+# Exit 0: pushed, nothing changed, or this host is not the leader. Exit 1: an error
+# (gpg-locked, push-rejected, leader-moved, fetch-failed in the status file).
+
+set -euo pipefail
+
+VAULT_BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=SCRIPTDIR/lib/vault.sh
+. "$VAULT_BIN/lib/vault.sh"
+
+dir=$(vault_dir)
+if [ ! -d "$dir/.git" ]; then
+  vault_log "no git copy of the vault at $dir"
+  exit 1
+fi
+cd "$dir"
+
+rc=0
+vault_sync_run || rc=$?
+vault_status "$VAULT_ERROR"
+exit $rc

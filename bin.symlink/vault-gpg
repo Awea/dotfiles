@@ -1,0 +1,5 @@
+#!/bin/sh
+# The gpg.program of the vault repo (vault-sync, vault-leader). gpg signs with the
+# passphrase in the gpg-agent cache, and fails with no prompt when the cache is empty:
+# a timer and the switchboard pane have no terminal. gpg-unlock fills the cache.
+exec gpg --pinentry-mode error "$@"

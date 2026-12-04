@@ -1,0 +1,11 @@
+# Installed disabled by make vault-units: only vault-leader take enables it.
+# OnActiveSec runs the first sync 1 minute after the start of the timer, also at boot.
+[Unit]
+Description=Run vault-sync every 5 minutes
+
+[Timer]
+OnActiveSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

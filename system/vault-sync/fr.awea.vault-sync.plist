@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- vault-sync every 5 minutes on the leader host. make vault-units copies it disabled:
+     vault-leader take runs launchctl enable and bootstrap, release runs bootout and disable.
+     launchd gives a short PATH: the shell adds the folders of Nix and Homebrew (git, gpg). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>fr.awea.vault-sync</string>
+  <key>Disabled</key>
+  <true/>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/nix/var/nix/profiles/default/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"; export PATH; exec "$HOME/.bin/vault-sync"</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

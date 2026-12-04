@@ -267,6 +267,19 @@ $(HOME)/.config/%:
 antibody/zsh_plugins.sh: antibody/zsh_plugins.txt
 	$(bundle_plugins) < $< > $@
 
+## Install the vault-sync timer, disabled: vault-leader take starts it on the leader host.
+## A copy, not a link: systemctl disable removes a linked unit file.
+.PHONY: vault-units
+vault-units:
+ifeq ($(os),macos)
+	@mkdir -p $(HOME)/Library/LaunchAgents
+	cp system/vault-sync/fr.awea.vault-sync.plist $(HOME)/Library/LaunchAgents/
+else
+	@mkdir -p $(HOME)/.config/systemd/user
+	cp system/vault-sync/vault-sync.service system/vault-sync/vault-sync.timer $(HOME)/.config/systemd/user/
+	systemctl --user daemon-reload
+endif
+
 ## Run the bats tests of the board orchestrator
 .PHONY: test-orchestrator
 test-orchestrator:

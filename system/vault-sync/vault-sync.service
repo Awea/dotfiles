@@ -1,0 +1,10 @@
+# Commit and push the git copy of the vault on the leader host (bin.symlink/vault-sync).
+# make vault-units copies it, vault-leader take and release start and stop its timer.
+[Unit]
+Description=Commit and push the git copy of the vault
+
+[Service]
+Type=oneshot
+ExecStart=%h/.bin/vault-sync
+Environment=PATH=%h/.nix-profile/bin:/usr/local/bin:/usr/bin:/bin
+Nice=10
