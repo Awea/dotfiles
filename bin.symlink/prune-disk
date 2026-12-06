@@ -12,11 +12,12 @@
 #   - Docker images, containers and build cache unused for 7 days
 #   - anonymous Docker volumes that no container uses (named volumes stay)
 #   - caches that rebuild themselves, listed in rebuildable_caches below
-#   - on macOS, files in ~/Library/Caches not read for 30 days
 #
-# The caches go whole: / is mounted noatime, so a file's access time does not
-# tell whether a tool still reads it. Other tools keep data in ~/.cache, such as
-# antibody plugins and the iex history, so only the listed caches are removed.
+# The caches go whole: / is mounted noatime on Linux, and macOS does not update the
+# access time of a file that zsh sources, so a file's access time does not tell
+# whether a tool still reads it. Other tools keep data in caches, such as the antidote
+# plugins in ~/Library/Caches and the iex history in ~/.cache, so only the listed
+# caches are removed.
 #
 # --force runs the cleanup whatever the free space is.
 # A systemd user timer (Linux) or a launchd agent (macOS) runs this script every
@@ -68,12 +69,6 @@ for dir in "${rebuildable_caches[@]}"; do
   chmod -R u+w "$dir" 2>/dev/null || true
   rm -rf "$dir" || echo "removing $dir failed"
 done
-
-# macOS apps keep their caches there, and recreate them when they are missing.
-if [[ "$(uname -s)" == Darwin ]]; then
-  find "$HOME/Library/Caches" -xdev -type f -atime +30 -delete 2>/dev/null || true
-  find "$HOME/Library/Caches" -xdev -mindepth 1 -type d -empty -delete 2>/dev/null || true
-fi
 
 after=$(free_gb)
 message="Freed $((after - before))G, ${after}G free on /"
