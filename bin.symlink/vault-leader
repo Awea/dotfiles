@@ -9,11 +9,15 @@
 #
 # status: print ~/.local/state/vault-sync/status.json. Exit 0.
 # take: clone the vault when it is missing, write this host to .vault-leader, commit, push
-#   and start the timer of vault-sync. --force takes the role from another host, for
+#   and start the timer of vault-sync and the Alloy of the Claude usage
+#   (claude-usage-alloy, Linux only). When origin/main names no leader and main equals
+#   origin/main, the take commit also holds the local changes. When this host is already
+#   the leader, vault-sync commits them. --force takes the role from another host, for
 #   example a machine that is gone. Exit 0 when this host is the leader at the end. Exit 2
-#   when it refuses: another leader without --force, local changes, or ssh to GitHub
-#   fails. Exit 1 on another error.
-# release: run vault-sync, write none to .vault-leader, commit, push and stop the timer.
+#   when it refuses: another leader without --force, local changes in another case, or
+#   ssh to GitHub fails. Exit 1 on another error.
+# release: run vault-sync, write none to .vault-leader, commit, push and stop the timer
+#   and the Alloy of the Claude usage.
 #   Exit 0 when origin/main names no leader at the end. Exit 1 on an error.
 # VAULT_REMOTE is the remote of the clone (default git@github.com:Awea/second-brain.git).
 
@@ -53,13 +57,14 @@ on_exit() {
 trap on_exit EXIT
 
 # commit_leader VALUE SUBJECT: commit VALUE to .vault-leader with the changes in the
-# tree, and push. On a failure, go back to the commit before and exit.
+# tree, list these changes in the body, and push. On a failure, go back to the commit
+# before and exit.
 commit_leader() {
   local c=0 before
   before=$(git rev-parse HEAD)
   printf '%s\n' "$1" >.vault-leader
   git add -A
-  vault_commit "$2" || c=$?
+  vault_commit "$2" "$(vault_change_list)" || c=$?
   if [ "$c" -ne 0 ]; then
     git reset -q
     git checkout -q HEAD -- .vault-leader
@@ -101,7 +106,7 @@ show_status() {
 }
 
 take() {
-  local force=${1:-} host dir leader changes timer=""
+  local force=${1:-} host dir leader changes n timer=""
   host=$(vault_host)
   dir=$(vault_dir)
   case "$(ssh -o BatchMode=yes -T git@github.com 2>&1)" in
@@ -116,17 +121,28 @@ take() {
   in_vault=1
   git config gpg.program "$VAULT_BIN/vault-gpg"
   fetch
-  changes=$(git status --short)
-  if [ -n "$changes" ]; then
-    printf '%s\n' "$changes"
-    finish 2 "refused, $(printf '%s\n' "$changes" | wc -l | tr -d ' ') local changes"
-  fi
   leader=$(vault_remote_leader)
   if [ "$leader" != none ] && [ "$leader" != "$host" ] && [ "$force" != --force ]; then
     finish 2 "refused, $leader is the leader (take --force takes the role)"
   fi
+  changes=$(git status --short)
+  # Agents write notes while no host is the leader: the take commit holds them. Changes
+  # under this leader are for vault-sync. Changes on an old main, or from the time of
+  # another leader, can hold old copies of notes: refuse them.
+  if [ -n "$changes" ] && [ "$leader" != "$host" ]; then
+    n=$(printf '%s\n' "$changes" | wc -l | tr -d ' ')
+    if [ "$leader" != none ]; then
+      printf '%s\n' "$changes"
+      finish 2 "refused, $n local changes"
+    elif [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+      printf '%s\n' "$changes"
+      finish 2 "refused, $n local changes and main differs from origin/main"
+    fi
+  fi
   git merge -q --ff-only origin/main || finish 1 "main and origin/main differ: merge them by hand"
   [ "$leader" = "$host" ] || commit_leader "$host" "vault: $host takes the leader role"
+  # A failure of the Claude usage does not change the leader role: a warning only.
+  vault_usage on >&2 || echo "claude-usage-alloy did not start: run make claude-usage-units" >&2
   vault_timer on >&2 || timer=", but the timer did not start: run make vault-units"
   finish 0 "$host is the leader$timer"
 }
@@ -157,6 +173,7 @@ release() {
     timer_stopped=""
   fi
   vault_timer off >&2 || timer=", but the timer did not stop"
+  vault_usage off >&2 || echo "claude-usage-alloy did not stop" >&2
   finish 0 "no leader now$timer"
 }
 

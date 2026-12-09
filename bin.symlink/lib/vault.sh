@@ -101,6 +101,17 @@ vault_push() {
   return 1
 }
 
+# vault_usage on|off: the Alloy that pushes the Claude usage of the leader to
+# Grafana (system/claude-usage). Linux only: on macOS it does nothing yet.
+vault_usage() {
+  [ "$(vault_os)" = linux ] || return 0
+  if [ "$1" = on ]; then
+    systemctl --user enable --now claude-usage-alloy.service
+  else
+    systemctl --user disable --now claude-usage-alloy.service
+  fi
+}
+
 # vault_timer on|off: the timer of vault-sync (systemd on Linux, launchd on macOS).
 vault_timer() {
   if [ "$(vault_os)" = linux ]; then
@@ -136,11 +147,20 @@ vault_timer() {
   fi
 }
 
+# vault_change_list: the changes of the tree except .vault-leader, one line each, at most
+# 50 lines and a count of the rest. The body of a commit.
+vault_change_list() {
+  local n
+  n=$(git status --short | grep -vc ' \.vault-leader$' || true)
+  git status --short | grep -v ' \.vault-leader$' | head -n 50 || true
+  [ "$n" -le 50 ] || printf '... and %s more\n' "$((n - 50))"
+}
+
 # vault_sync_run: one run of vault-sync in the git copy (the current folder). Returns 1
 # on an error and sets VAULT_ERROR: gpg-locked, push-rejected, leader-moved, fetch-failed.
 # A commit failure for another reason returns 1 with no VAULT_ERROR.
 vault_sync_run() {
-  local host leader body n rc=0 c=0
+  local host leader n rc=0 c=0
   VAULT_ERROR=""
   host=$(vault_host)
   leader=$(vault_local_leader)
@@ -166,10 +186,7 @@ vault_sync_run() {
   if [ -n "$(git status --porcelain)" ]; then
     git add -A
     n=$(git status --short | wc -l | tr -d ' ')
-    body=$(git status --short | head -n 50)
-    [ "$n" -le 50 ] || body="$body
-... and $((n - 50)) more"
-    vault_commit "vault: auto-commit from $host" "$body" || c=$?
+    vault_commit "vault: auto-commit from $host" "$(vault_change_list)" || c=$?
     case $c in
       0) vault_log "committed $n changes" ;;
       3)

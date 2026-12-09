@@ -64,16 +64,106 @@ last_line() { printf '%s\n' "$output" | tail -n 1; }
   [ "$(last_line)" = "vault: pop-os is the leader" ]
 }
 
-@test "take refuses local changes and shows them" {
+@test "take after a release commits the notes that wait in the take commit" {
   make_remote none
   clone_vault
+  printf 'board\n' >"$VAULT/board.md"
+  printf 'changed\n' >"$VAULT/note.md"
+  run "$VL" take
+  [ "$status" -eq 0 ]
+  [ "$(remote_file .vault-leader)" = pop-os ]
+  [ "$(remote_file board.md)" = board ]
+  [ "$(remote_file note.md)" = changed ]
+  [ -z "$(git -C "$VAULT" status --porcelain)" ]
+  [ "$(git -C "$VAULT" log -1 --format=%s)" = "vault: pop-os takes the leader role" ]
+  body=$(git -C "$VAULT" log -1 --format=%b)
+  [[ "$body" == *"A  board.md"* ]]
+  [[ "$body" == *"M  note.md"* ]]
+  [[ "$body" != *".vault-leader"* ]]
+  git -C "$VAULT" cat-file commit HEAD | grep -q '^gpgsig '
+  [ "$(status_of pending_changes)" = 0 ]
+  [ "$(last_line)" = "vault: pop-os is the leader" ]
+}
+
+@test "the body of a take commit lists 50 changes and counts the rest" {
+  make_remote none
+  clone_vault
+  for i in $(seq 1 51); do printf 'n\n' >"$VAULT/n$i.md"; done
+  run "$VL" take
+  [ "$status" -eq 0 ]
+  body=$(git -C "$VAULT" log -1 --format=%b)
+  [ "$(printf '%s\n' "$body" | grep -c '^A  n[0-9]*\.md$')" -eq 50 ]
+  [ "$(printf '%s\n' "$body" | tail -n 1)" = "... and 1 more" ]
+  [[ "$body" != *".vault-leader"* ]]
+}
+
+@test "take refuses local changes when main differs from origin/main" {
+  make_remote none
+  clone_vault
+  remote_commit other.md other
   printf 'draft\n' >"$VAULT/draft.md"
   head=$(remote_head)
   run "$VL" take
   [ "$status" -eq 2 ]
   [[ "$output" == *"draft.md"* ]]
   [ "$(remote_head)" = "$head" ]
+  [ "$(cat "$VAULT/draft.md")" = draft ]
+  [ "$(last_line)" = "vault: refused, 1 local changes and main differs from origin/main" ]
+  run ! grep -q '^systemctl' "$FAKE_LOG"
+}
+
+@test "take --force refuses local changes and shows them" {
+  make_remote MBP-de-Awea
+  clone_vault
+  printf 'draft\n' >"$VAULT/draft.md"
+  head=$(remote_head)
+  run "$VL" take --force
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"draft.md"* ]]
+  [ "$(remote_head)" = "$head" ]
   [ "$(last_line)" = "vault: refused, 1 local changes" ]
+  run ! grep -q '^systemctl' "$FAKE_LOG"
+}
+
+@test "take when this host is the leader leaves the changes to vault-sync" {
+  make_remote pop-os
+  clone_vault
+  printf 'draft\n' >"$VAULT/draft.md"
+  head=$(remote_head)
+  run "$VL" take
+  [ "$status" -eq 0 ]
+  [ "$(remote_head)" = "$head" ]
+  [ "$(git -C "$VAULT" status --porcelain)" = "?? draft.md" ]
+  grep -q '^systemctl --user enable --now vault-sync.timer$' "$FAKE_LOG"
+  [ "$(status_of pending_changes)" = 1 ]
+  [ "$(last_line)" = "vault: pop-os is the leader" ]
+}
+
+@test "take with an empty gpg cache keeps the notes that wait in the tree" {
+  make_remote none
+  clone_vault
+  printf 'board\n' >"$VAULT/board.md"
+  touch "$FAKE_GPG_LOCKED"
+  run "$VL" take
+  [ "$status" -eq 1 ]
+  [ "$(cat "$VAULT/.vault-leader")" = none ]
+  [ "$(git -C "$VAULT" status --porcelain)" = "?? board.md" ]
+  [ "$(remote_file .vault-leader)" = none ]
+  [ "$(last_line)" = "vault: run gpg-unlock, then try again" ]
+}
+
+@test "a rejected take push keeps the notes that wait in the tree" {
+  make_remote none
+  clone_vault
+  printf 'board\n' >"$VAULT/board.md"
+  printf '#!/bin/sh\nexit 1\n' >"$REMOTE/hooks/pre-receive"
+  chmod +x "$REMOTE/hooks/pre-receive"
+  run "$VL" take
+  [ "$status" -eq 1 ]
+  [ "$(git -C "$VAULT" rev-parse HEAD)" = "$(remote_head)" ]
+  [ "$(cat "$VAULT/.vault-leader")" = none ]
+  [ "$(git -C "$VAULT" status --porcelain)" = "?? board.md" ]
+  [ "$(status_of error)" = push-rejected ]
 }
 
 @test "take refuses when ssh to GitHub fails" {
@@ -267,4 +357,40 @@ last_line() { printf '%s\n' "$output" | tail -n 1; }
   run "$VL" release
   [ "$status" -eq 0 ]
   [ "$(last_line)" = "vault: no leader now, but the timer did not stop" ]
+}
+
+# The Alloy of the Claude usage (system/claude-usage) follows the leader role.
+@test "take starts the Alloy of the Claude usage" {
+  make_remote none
+  run "$VL" take
+  [ "$status" -eq 0 ]
+  grep -q '^systemctl --user enable --now claude-usage-alloy.service$' "$FAKE_LOG"
+  [ "$(last_line)" = "vault: pop-os is the leader" ]
+}
+
+@test "take is still the leader when the Alloy of the Claude usage does not start" {
+  make_remote none
+  echo claude-usage-alloy >"$FAKE_ACTIVE_RUNS.unit-fails"
+  run "$VL" take
+  [ "$status" -eq 0 ]
+  [ "$(remote_file .vault-leader)" = pop-os ]
+  [ "$(last_line)" = "vault: pop-os is the leader" ]
+  [[ "$output" == *"claude-usage-alloy did not start: run make claude-usage-units"* ]]
+}
+
+@test "release stops the Alloy of the Claude usage" {
+  make_remote pop-os
+  clone_vault
+  run "$VL" release
+  [ "$status" -eq 0 ]
+  grep -q '^systemctl --user disable --now claude-usage-alloy.service$' "$FAKE_LOG"
+  [ "$(last_line)" = "vault: no leader now" ]
+}
+
+@test "take on macOS does not run systemctl for the Alloy of the Claude usage" {
+  export FAKE_OS=Darwin
+  make_remote none
+  run "$VL" take
+  [ "$status" -eq 0 ]
+  run ! grep -q 'claude-usage' "$FAKE_LOG"
 }
