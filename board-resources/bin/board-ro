@@ -2,10 +2,13 @@
 # Read the live data of the board of the current folder, with read-only access only.
 #   board-ro sql DB QUERY   run QUERY on the database DB of the board, print CSV
 #   board-ro list           print the board, its databases, its MCP servers, its notebooks
-#                           folder and its TzKT networks
+#                           folder, its TzKT networks and its Nomad address
 #   board-ro notebook TOPIC make a Livebook notebook for TOPIC, print its path
 #   board-ro tzkt NETWORK PATH
 #                           GET PATH on the TzKT API of NETWORK, print the body
+#   board-ro nomad PATH     GET PATH on the Nomad API of the board, print the JSON. PATH is a
+#                           read of the jobs, allocations, deployments, evaluations or
+#                           services, for example /v1/job/JOB or /v1/job/JOB/allocations
 #   board-ro check          check the MCP, database and TzKT logins of the board, print each
 #                           failure with its fix (exit 1)
 # BOARD_RESOURCES_BOARD=<board> gives the board, in place of the board of the folder.
@@ -17,7 +20,8 @@
 # host and the port from Nomad, keeps them for the next queries and tries again. The board
 # file nomad gives the Nomad address and namespace (lines "addr URL" and "namespace NS"),
 # else NOMAD_ADDR and NOMAD_NAMESPACE. NOMAD_TOKEN goes in a header, only to the address of
-# NOMAD_ADDR. The fallback needs a postgres:// URL in the pass entry.
+# NOMAD_ADDR. The fallback needs a postgres:// URL in the pass entry. board-ro nomad reads
+# the same Nomad.
 #
 # A line of the tzkt file: NETWORK SOURCE. A SOURCE is a public https:// URL, or a pass
 # entry whose line 1 is https://USER:PASSWORD@HOST. board-ro tries the sources of NETWORK
@@ -30,7 +34,7 @@ here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 source "$here/../lib.sh"
 
 usage() {
-  printf 'usage: board-ro sql DB QUERY | board-ro list | board-ro notebook TOPIC | board-ro tzkt NETWORK PATH | board-ro check\n' >&2
+  printf 'usage: board-ro sql DB QUERY | board-ro list | board-ro notebook TOPIC | board-ro tzkt NETWORK PATH | board-ro nomad PATH | board-ro check\n' >&2
   exit 2
 }
 
@@ -204,7 +208,7 @@ cmd_sql() {
 
 cmd_list() {
   [ $# -eq 0 ] || usage
-  local names nb f mcp="" nets
+  local names nb f mcp="" nets nomad
   need_board
   names=$(databases | awk '{print $1}' | paste -sd ' ' -)
   nb=$(board_notebooks "$board") || nb=none
@@ -213,8 +217,9 @@ cmd_list() {
       || mcp="? (mcp.json is not valid JSON: run board-ro check)"
   fi
   nets=$(tzkt_lines | awk '!seen[$1]++ {print $1}' | paste -sd ' ' -)
-  printf 'board: %s\ndatabases: %s\nmcp: %s\nnotebooks: %s\ntzkt: %s\n' \
-    "$board" "${names:-none}" "${mcp:-none}" "$nb" "${nets:-none}"
+  nomad=$(nomad_conf addr) || nomad=${NOMAD_ADDR:-}
+  printf 'board: %s\ndatabases: %s\nmcp: %s\nnotebooks: %s\ntzkt: %s\nnomad: %s\n' \
+    "$board" "${names:-none}" "${mcp:-none}" "$nb" "${nets:-none}" "${nomad:-none}"
 }
 
 cmd_notebook() {
@@ -320,6 +325,28 @@ cmd_tzkt() {
   [ -n "$found" ] || die "no TzKT network $net in the board $board (run board-ro list)"
   printf 'board-ro: tzkt %s: each source failed\n' "$net" >&2
   return 1
+}
+
+# nomad_path_ok PATH: exit 0 when PATH is a read of the jobs, allocations, deployments,
+# evaluations or services. The variables and the ACL hold secrets, and a client path reads
+# the files and the logs of a task. An ID can not start with a dot and holds no % or ?, so
+# no .. or encoded part takes the read to another path.
+nomad_path_ok() {
+  # In a UTF-8 locale, a range such as A-Z can also match a letter with an accent.
+  local LC_ALL=C
+  local id='[A-Za-z0-9_][A-Za-z0-9._-]*'
+  local list='^/v1/(jobs|allocations|deployments|evaluations|services)$'
+  local job="^/v1/job/$id(/(allocations|deployment|deployments|evaluations|summary|versions))?\$"
+  local one="^/v1/(allocation|deployment|evaluation|service)/$id\$"
+  [[ $1 =~ $list || $1 =~ $job || $1 =~ $one ]]
+}
+
+cmd_nomad() {
+  [ $# -eq 1 ] || usage
+  nomad_path_ok "$1" ||
+    die "the path is not a read of the jobs, allocations, deployments, evaluations or services: $1"
+  need_board
+  nomad_get "$1" || exit 1
 }
 
 # mcp_fix NAME STATUS CONFIG: the fix of the MCP server NAME with STATUS. CONFIG is the
@@ -502,6 +529,7 @@ case $cmd in
   list) cmd_list "$@" ;;
   notebook) cmd_notebook "$@" ;;
   tzkt) cmd_tzkt "$@" ;;
+  nomad) cmd_nomad "$@" ;;
   check) cmd_check "$@" ;;
   *) usage ;;
 esac

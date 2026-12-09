@@ -168,9 +168,18 @@ home_of() {
 }
 
 @test "the config is in the vault of OBSIDIAN_VAULT_PATH" {
+  mkdir -p "$BATS_TEST_TMPDIR/vault"
   run home_of HOME="$HOME" OBSIDIAN_VAULT_PATH="$BATS_TEST_TMPDIR/vault"
   [ "$status" -eq 0 ]
   [ "$output" = "$BATS_TEST_TMPDIR/vault/_board-resources" ]
+}
+
+@test "an OBSIDIAN_VAULT_PATH that is not a folder gives the vault of vault-path.sh" {
+  # A Claude keeps its env when the vault moves: its OBSIDIAN_VAULT_PATH names the old folder.
+  mkdir -p "$HOME/second-brain/.git"
+  run home_of HOME="$HOME" OBSIDIAN_VAULT_PATH="$BATS_TEST_TMPDIR/gone"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/second-brain/_board-resources" ]
 }
 
 @test "with no OBSIDIAN_VAULT_PATH the config is in the vault folder of this OS" {

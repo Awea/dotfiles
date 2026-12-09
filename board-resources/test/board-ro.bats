@@ -829,3 +829,94 @@ nomad_db() {
   [ "$status" -eq 1 ]
   [ "$(printf '%s\n' "$output" | grep '^tzkt ' | cut -d: -f1)" = $'tzkt mainnet alpha/tzkt/one\ntzkt mainnet alpha/tzkt/two\ntzkt shadownet alpha/tzkt/three' ]
 }
+
+@test "nomad GETs the path on the Nomad of the board and prints the JSON" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  run board-ro nomad /v1/job/web
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"ID":"/v1/job/web"}' ]
+  grep -qx 'curl -fsS -m 10 https://nomad.test/v1/job/web?namespace=ns1' "$FAKE_LOG"
+}
+
+@test "nomad reads the jobs, allocations, deployments, evaluations and services" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  local p
+  for p in /v1/jobs /v1/job/web/allocations /v1/job/web/deployment /v1/job/web/deployments \
+    /v1/job/web/evaluations /v1/job/web/summary /v1/job/web/versions /v1/allocations \
+    /v1/allocation/a2 /v1/deployments /v1/deployment/d-1 /v1/evaluations /v1/evaluation/e.1 \
+    /v1/services /v1/service/web-http; do
+    run board-ro nomad "$p"
+    [ "$status" -ne 2 ] || { echo "refused: $p"; return 1; }
+    grep -qF "https://nomad.test$p?namespace=ns1" "$FAKE_LOG" || { echo "not read: $p"; return 1; }
+  done
+}
+
+@test "nomad refuses the variables, ACL, client, operator and agent paths, and a path that can change" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  local p
+  for p in /v1/vars /v1/var/web/db/postgres /v1/acl/tokens /v1/client/fs/logs/a2 \
+    /v1/operator/raft/configuration /v1/agent/self /v1/job/web/../../var/x /v1/job/.. \
+    /v1/job/%2e%2e/x /v1/job/web?prefix=x /v1/job/web/ /v1/job//web v1/job/web \
+    '/v1/job/we b' /v1/job/web/scale /v1/job/web/plan; do
+    run board-ro nomad "$p"
+    [ "$status" -eq 2 ] || { echo "not refused: $p"; return 1; }
+    [[ "$output" == *"board-ro: the path is not a read of"* ]] || { echo "no reason: $p"; return 1; }
+  done
+  ! grep -q '^curl' "$FAKE_LOG"
+}
+
+@test "nomad sends NOMAD_TOKEN in a header, only to NOMAD_ADDR" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  NOMAD_ADDR=https://nomad.test NOMAD_TOKEN=tok123 run board-ro nomad /v1/job/web
+  [ "$status" -eq 0 ]
+  grep -qx 'header X-Nomad-Token: tok123' "$FAKE_LOG"
+  ! grep -q '^curl .*tok123' "$FAKE_LOG"
+  : >"$FAKE_LOG"
+  NOMAD_ADDR=https://other.test NOMAD_TOKEN=tok123 run board-ro nomad /v1/job/web
+  ! grep -q 'tok123' "$FAKE_LOG"
+}
+
+@test "nomad exits 1 and tells the error when the read fails" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  FAKE_NOMAD_FAIL=1 run board-ro nomad /v1/job/web
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Failed to connect to nomad.test"* ]]
+}
+
+@test "nomad with no Nomad address tells the fix" {
+  cd "$HOME/ws/alpha"
+  run board-ro nomad /v1/jobs
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'no address: add a line "addr URL"'* ]]
+}
+
+@test "nomad outside a board exits 2" {
+  cd "$HOME"
+  run board-ro nomad /v1/jobs
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"no board holds"* ]]
+}
+
+@test "nomad refuses an ID with a letter outside ASCII in a UTF-8 locale" {
+  nomad_db
+  cd "$HOME/ws/alpha"
+  loc=$(locale -a 2>/dev/null | grep -iE '^(en_US|fr_FR)\.utf-?8$' | head -n 1) || true
+  [ -n "$loc" ] || skip "no UTF-8 locale"
+  LC_ALL=$loc run board-ro nomad /v1/job/wéb
+  [ "$status" -eq 2 ]
+  ! grep -q '^curl' "$FAKE_LOG"
+}
+
+@test "list shows the Nomad address of the board, or none" {
+  cd "$HOME/ws/alpha"
+  run env -u NOMAD_ADDR board-ro list
+  [[ "$output" == *$'\nnomad: none'* ]]
+  nomad_db
+  run board-ro list
+  [[ "$output" == *$'\nnomad: https://nomad.test/'* ]]
+}

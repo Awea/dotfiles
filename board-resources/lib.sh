@@ -6,17 +6,21 @@
 # dotfiles must not add (git/hooks/pre-push).
 # The config names private projects, so it stays out of the dotfiles. It is in the vault,
 # which syncs it to each machine: $OBSIDIAN_VAULT_PATH/_board-resources. With no
-# OBSIDIAN_VAULT_PATH (a Claude or a key that Rex started), the vault is the vault folder
+# OBSIDIAN_VAULT_PATH (a Claude or a key that Rex started), or one that is not a folder
+# (the vault moved after the start of the Claude), the vault is the vault folder
 # of this OS from claude/vault-path.sh, when it exists. With no vault, the config is in
 # ~/.config/board-resources.
 
 # default_home: the config folder when BOARD_RESOURCES_HOME is not set.
 default_home() {
   local vault=${OBSIDIAN_VAULT_PATH:-} dir
+  # A Claude keeps the env of its start: after a move of the vault, its OBSIDIAN_VAULT_PATH
+  # names a folder that is gone.
+  [ -d "$vault" ] || vault=""
   if [ -z "$vault" ]; then
     dir=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)
     # shellcheck source=../claude/vault-path.sh source-path=SCRIPTDIR
-    vault=$(. "$dir/../claude/vault-path.sh" && printf '%s' "$OBSIDIAN_VAULT_PATH")
+    vault=$(OBSIDIAN_VAULT_PATH="" && . "$dir/../claude/vault-path.sh" && printf '%s' "$OBSIDIAN_VAULT_PATH")
     [ -d "$vault" ] || vault=""
   fi
   if [ -n "$vault" ]; then
