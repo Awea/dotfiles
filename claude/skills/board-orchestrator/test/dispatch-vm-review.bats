@@ -75,7 +75,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ "$(wc -l <<<"$allowed")" -eq 6 ]
   ! grep -qF "$WT/" <<<"$allowed"
   ! grep -q 'Bash(git' <<<"$allowed"
-  settings=$(arg_after --settings)
+  settings=$(worker_settings)
   [ "$(jq -r '.hooks // empty' <<<"$settings")" = "" ]
   # A deny of Bash would beat the allow of the tell rule.
   [ "$(jq -c '.permissions.deny' <<<"$settings")" = '["Write","NotebookEdit","WebFetch"]' ]

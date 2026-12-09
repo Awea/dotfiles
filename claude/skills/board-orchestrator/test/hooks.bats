@@ -572,8 +572,20 @@ logins() {
   jq -e '.hookSpecificOutput.additionalContext | contains("mcp aiven: Needs authentication. Fix: x")' <<<"$output"
   ctx=$(jq -r .hookSpecificOutput.additionalContext <<<"$output")
   # The worker tells a failure only when its work needs that login: the pane shows them all.
-  [[ "$ctx" == *"only when your work needs that login"* ]]
+  [[ "$ctx" == *"When your work needs one of these logins"* ]]
   [[ "$ctx" != *"first reply"* ]]
+}
+
+@test "logins tells the time of the check, and the worker checks again before it tells a failure" {
+  logins 1 'db x: gpg: decryption failed: No secret key. Fix: run gpg-unlock'
+  [ "$status" -eq 0 ]
+  jq -e '.systemMessage | test("at [0-9]{2}:[0-9]{2} UTC")' <<<"$output"
+  ctx=$(jq -r .hookSpecificOutput.additionalContext <<<"$output")
+  # The user can fix a login after the start: a failure of the start check can be old.
+  [[ "$ctx" == *"run board-ro check again"* ]]
+  LOGINS_MODE=auto logins 1 'db x: gpg: decryption failed: No secret key. Fix: run gpg-unlock'
+  ctx=$(jq -r .hookSpecificOutput.additionalContext <<<"$output")
+  [[ "$ctx" == *"run board-ro check again"* ]]
 }
 
 @test "logins says nothing outside a board" {

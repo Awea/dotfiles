@@ -11,13 +11,22 @@ A card comes from the inbox (rule 4), from follow-up work, or from the
 1. Write the card: `- [ ] 🟢 **[<project>] <title>**`, then one tab-indented context
    line (rule 7): a short summary of the work ("From the inbox <file>." for an inbox
    message) and `[[Projects/<project>]]`. The title is a short action. Use the board,
-   project, title and priority that the user gives.
-2. Run `board-scan.sh home <project>`. When it prints another board, follow "Home
-   board" of `boards.md`: add nothing.
+   project, title and priority that the user gives. A busy project can have a subproject:
+   `**[<project>/<subproject>] <title>**`, for example `[shop/checkout]`. Give one
+   subproject at most. The link stays `[[Projects/<project>]]`. The switchboard pane
+   filters the cards on the subproject.
+2. Run `board-scan.sh home <project>`, with the project only, not the subproject. When it
+   prints another board, follow "Home board" of `boards.md`: add nothing.
 3. Run `card` with the title. When the card exists, tell the user and add nothing.
-   When `board-scan.sh like BOARD '<title>'` gives «X» (W), ask alone "I ask: «X» (W)
-   looks like the same work. Add the card anyway?", also in a "no question" path. No
-   yes: add nothing. Else insert it at the top of `## 📥 Backlog`, as in rule 7a.
+   Run `board-scan.sh like BOARD '<title>'`. When it gives `ask «X» (W)` and the user
+   did not type a request for this card in this conversation, ask alone "I ask: «X»
+   (W) looks like the same work. Add the card anyway?", also in a "no question" path.
+   No yes: add nothing. A request that the user typed here (also "worker on <X>")
+   takes `ask` as `note`. An inbox message, a board view add or start, a card from
+   another board and the `## Vault changes` of a report are no typed request. Else
+   insert the card at the top of `## 📥 Backlog`, as in rule 7a. After `note «X» (W)`,
+   end your "I added the task" line with ` — likely duplicate of «X» (W)`: the user
+   removes the card when it is a duplicate.
 
 ## Follow-up work
 

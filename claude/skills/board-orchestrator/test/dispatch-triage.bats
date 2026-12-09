@@ -9,10 +9,14 @@ setup() {
   export OBSIDIAN_VAULT_PATH="$BATS_TEST_TMPDIR/vault"
   V="$OBSIDIAN_VAULT_PATH"
   mkdir -p "$V/Boards" "$V/Projects" "$V/Tasks"
+  fake_scan
 }
 
+teardown() { stop_scan; }
+
 # big_board N [FRONTMATTER]: the board alpha with N open cards in the Backlog, one
-# checked card in Waiting On and one Done card.
+# checked card in Waiting On and one Done card, and the cards answer of the fake
+# switchboard service for it.
 big_board() {
   local i
   {
@@ -20,6 +24,9 @@ big_board() {
     for ((i = 1; i <= $1; i++)); do printf -- '- [ ] 🟢 **[alpha] Card %d**\n\tState %d.\n' "$i" "$i"; done
     printf '\n## ⏳ Waiting On\n\n- [x] 🟢 **[alpha] Checked**\n\n## ✅ Done\n\n- [x] 🟡 **[alpha] Old** ✅ 2026-01-01\n'
   } >"$V/Boards/alpha.md"
+  jq -cn --argjson n "$1" 'range(1; $n + 1) | {column: "📥 Backlog", title: "[alpha] Card \(.)"}' >"$FAKE_SCAN_DIR/cards.out"
+  printf '%s\n' '{"column":"⏳ Waiting On","checked":true,"title":"[alpha] Checked"}' '{"done":1,"board":"alpha"}' \
+    >>"$FAKE_SCAN_DIR/cards.out"
 }
 
 check() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" triage-check "${1:-alpha}"; }
@@ -74,6 +81,8 @@ epoch_days_ago() { echo $(($(date +%s) - $1 * 86400)); }
 }
 
 @test "triage-check of a board that is not in the vault exits 2" {
+  printf 'board-scan: no board nothing in %s/Boards.\n' "$V" >"$FAKE_SCAN_DIR/cards.err"
+  echo 2 >"$FAKE_SCAN_DIR/cards.exit"
   check nothing
   [ "$status" -eq 2 ]
   [[ "$stderr" == *"no board nothing"* ]]
@@ -302,11 +311,24 @@ RO=block:01a1ef15-4833-735e-9530-226d79648a16
 # git repo, and board resources with MCP servers and rules.
 triage_setup() {
   rex_setup
+  # rex_setup unsets SWITCHBOARD_SOCKET: give back the socket of the fake service of setup.
+  export SWITCHBOARD_SOCKET="$SCAN_SOCK_DIR/s.sock"
   export OBSIDIAN_VAULT_PATH="$BATS_TEST_TMPDIR/vault"
   REPO="$BATS_TEST_TMPDIR/repo"
   git init -q "$REPO"
   printf -- '---\nrepo: %s\n---\n' "$REPO" >"$V/Projects/alpha.md"
   apply_board
+  # The card answer of the fake switchboard service: the 7 open cards of the board, then
+  # the summary line.
+  {
+    jq -cn --arg t "$SHIP" --arg c "$SHIP_CTX" '{column: "📥 Backlog", title_line: $t, context_line: $c}'
+    for c in "Old idea" Twin "Two lines" Twin Busy "No context"; do
+      jq -cn --arg t "- [ ] **[alpha] $c**" '{column: "📥 Backlog", title_line: $t}'
+    done
+    printf '{"done":2,"board":"alpha"}\n'
+  } >"$FAKE_SCAN_DIR/card.out"
+  # triage-check counts the open cards of the cards answer.
+  cp "$FAKE_SCAN_DIR/card.out" "$FAKE_SCAN_DIR/cards.out"
   export BOARD_RESOURCES_HOME="$BATS_TEST_TMPDIR/board-resources"
   mkdir -p "$BOARD_RESOURCES_HOME/alpha"
   printf '{"mcpServers":{"forgejo":{"command":"forgejo-mcp"},"cloudflare-api":{"command":"cf"}}}\n' \
@@ -340,6 +362,14 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ ! -e "$BATS_TEST_TMPDIR/repo-triage-alpha" ]
 }
 
+@test "a failed triage start leaves no prompt or settings file" {
+  triage_setup
+  export FAKE_REX_WINDOW_FAIL=1
+  triage
+  [ "$status" -eq 1 ]
+  [ -z "$(ls "$XDG_STATE_HOME/board-orchestrator-hc/prompts" 2>/dev/null)" ]
+}
+
 @test "the triage prompt has the brief, the board, the cards file, the repos and the report rules" {
   triage_setup
   triage
@@ -353,9 +383,11 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [[ "$prompt" == *"write your report to $report"* ]]
   [[ "$prompt" == *"dispatch.sh tell"*"report triage-alpha $report"* ]]
   [[ "$prompt" == *"close triage-alpha"* ]]
-  [[ "$prompt" == *"is a relayed close"* ]]
+  [[ "$prompt" == *"Some rules are in $HOME/.claude/skills/board-orchestrator/worker-rules.md."*"Relayed close, when the user tells you to close another worker"* ]]
+  [[ "$prompt" != *"Stacked PR,"* ]]
   has_arg "Bash(bash ~/.claude/skills/board-orchestrator/dispatch.sh left)"
   has_arg "Read(/$HOME/.claude/skills/ok/SKILL.md)"
+  has_arg "Read(/$HOME/.claude/skills/board-orchestrator/worker-rules.md)"
   [[ "$prompt" != *"Change only the repo of your card"* ]]
 }
 
@@ -388,7 +420,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   triage_setup
   triage
   wn_args
-  settings=$(arg_after --settings)
+  settings=$(worker_settings)
   for rule in 'Bash(git push*)' 'Bash(gh pr merge*)' 'Bash(gh pr comment*)' 'Bash(gh issue edit*)' \
     'Bash(gh api*)' 'Bash(board-ro*)' 'Bash(ssh*)' mcp__forgejo__create_issue_comment \
     'Bash(forge-pr*)' 'Bash(~/.bin/forge-pr*)' \
@@ -406,7 +438,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   triage_setup
   triage
   wn_args
-  ! jq -e '.hooks' <<<"$(arg_after --settings)"
+  ! jq -e '.hooks' <<<"$(worker_settings)"
 }
 
 @test "the triage worker gets only the forge MCP server of the board, found by the board name" {
@@ -431,7 +463,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   triage_setup
   triage
   wn_args
-  settings=$(arg_after --settings)
+  settings=$(worker_settings)
   jq -e '.permissions.deny | index("Bash(pass show *)")' <<<"$settings" >/dev/null
   jq -e '.permissions.allow | (index("mcp__cloudflare-api") or index("Bash(board-ro *)")) | not' <<<"$settings" >/dev/null
 }
@@ -450,7 +482,7 @@ read_setup() {
   read_setup
   triage
   wn_args
-  settings=$(arg_after --settings)
+  settings=$(worker_settings)
   jq -e '.permissions.allow | index("Bash(board-ro *)") and index("mcp__cloudflare-api__search")' <<<"$settings" >/dev/null
   jq -e '.permissions.allow | (index("Edit(/x/**)") or index("Write(/x/**)") or index("mcp__cloudflare-api")) | not' <<<"$settings" >/dev/null
   jq -e '.permissions.deny | index("mcp__cloudflare-api__execute") and index("Bash(pass show *)")' <<<"$settings" >/dev/null
@@ -472,7 +504,7 @@ read_setup() {
   read_setup
   triage
   wn_args
-  settings=$(arg_after --settings)
+  settings=$(worker_settings)
   jq -e '.env.BOARD_RESOURCES_BOARD == "alpha"' <<<"$settings"
   jq -e '.permissions.deny | index("Bash(board-ro notebook*)")' <<<"$settings" >/dev/null
 }
@@ -481,7 +513,7 @@ read_setup() {
 # a board with no settings.read.json.
 no_read_check() {
   wn_args
-  settings=$(arg_after --settings)
+  settings=$(worker_settings)
   jq -e '.permissions.deny | index("Bash(board-ro*)") and index("Bash(git push*)") and index("Bash(pass show *)")' <<<"$settings" >/dev/null
   jq -e '.permissions.allow | index("Bash(board-ro *)") | not' <<<"$settings" >/dev/null
   [ "$(jq -c '.mcpServers | keys' "$(arg_after --mcp-config)")" = '["forgejo"]' ]
@@ -546,7 +578,7 @@ bad_read() {
   triage_setup
   triage
   wn_args
-  settings=$(arg_after --settings)
+  settings=$(worker_settings)
   for rule in 'Bash(gh pr review*)' 'Bash(gh issue close*)' 'Bash(gh workflow*)' 'Bash(gh run*)' 'Bash(tea*)' \
     'Bash(git -C * branch -D*)' 'Bash(git -C * reset*)' 'Bash(git -C * checkout*)' 'Bash(git -C * clean*)' \
     'Bash(git -C * commit*)' 'Bash(git -C * worktree remove*)' 'Bash(git commit*)' 'Bash(git reset*)' \

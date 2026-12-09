@@ -434,24 +434,85 @@ switchboard_socket() {
   fi
 }
 
+# switchboard_ask REQUEST SECONDS: send the JSON line REQUEST to the switchboard service and
+# print its answer line. A missing socket, a refused connect, a close with no line, or a
+# time-out of SECONDS gives exit 1.
+switchboard_ask() {
+  perl -MIO::Socket::UNIX -e '
+    my ($path, $req, $wait) = @ARGV;
+    $SIG{ALRM} = sub { exit 1 };
+    alarm $wait;
+    my $s = IO::Socket::UNIX->new(Peer => $path, Timeout => $wait) or exit 1;
+    $s->timeout($wait);
+    print $s "$req\n";
+    my $line = <$s>;
+    exit 1 unless defined $line;
+    print $line;
+  ' "$(switchboard_socket)" "$1" "$2" 2>/dev/null
+}
+
 # switchboard_mailbox BOARD: exit 0 when the switchboard service runs the mailbox of
 # BOARD. The service delivers the outbox and makes the worker notices then. A missing
 # socket, a refused connect, a close with no line, or a time-out (1 s) gives exit 1.
 switchboard_mailbox() {
   local req reply
   req=$(jq -cn --arg s "$1" '{v:1, mailbox:$s}') || return 1
-  reply=$(perl -MIO::Socket::UNIX -e '
-    my ($path, $req) = @ARGV;
-    $SIG{ALRM} = sub { exit 1 };
-    alarm 1;
-    my $s = IO::Socket::UNIX->new(Peer => $path, Timeout => 1) or exit 1;
-    $s->timeout(1);
-    print $s "$req\n";
-    my $line = <$s>;
-    exit 1 unless defined $line;
-    print $line;
-  ' "$(switchboard_socket)" "$req" 2>/dev/null) || return 1
+  reply=$(switchboard_ask "$req" 1) || return 1
   jq -e '.mailbox == true' <<<"$reply" >/dev/null 2>&1
+}
+
+# switchboard_scan KIND BOARD [ARGS...]: the board scan KIND (cards, card, find, like, due or
+# start) of the switchboard service. The service owns the card parse, the due rule and the
+# duplicate score. Print the out and err text of the answer, and exit with its code. The
+# request gives now from BOARD_SCAN_NOW ("YYYY-MM-DD HH:MM"), else the local time, chain
+# false with BOARD_SCAN_CHAIN=off, and the inputs of start from the JSON file
+# BOARD_SCAN_INPUTS. No answer in BOARD_SCAN_WAIT seconds (default 15), a missing socket, a
+# refused connect, a close with no line or a bad answer give a stderr line and exit 2.
+switchboard_scan() {
+  local kind=$1 board=$2 now chain=true
+  shift 2
+  now=${BOARD_SCAN_NOW:-$(date '+%F %H:%M')}
+  [ "${BOARD_SCAN_CHAIN:-}" != off ] || chain=false
+  # perl builds the request: jq takes an argument that starts with - as an option.
+  perl -MIO::Socket::UNIX -MJSON::PP -MEncode=decode -e '
+    my ($path, $wait, $kind, $board, $now, $chain, $inputs, @args) = @ARGV;
+    $path = decode("UTF-8", $path);
+    binmode STDOUT, ":encoding(UTF-8)";
+    binmode STDERR, ":encoding(UTF-8)";
+    my $json = JSON::PP->new->utf8->canonical;
+    my %req = (v => 1, scan => decode("UTF-8", $kind), board => decode("UTF-8", $board),
+      args => [map { decode("UTF-8", $_) } @args], now => $now,
+      chain => $chain eq "true" ? JSON::PP::true : JSON::PP::false);
+    if ($inputs ne "") {
+      $req{inputs} = eval { open(my $fh, "<:raw", $inputs) or die; local $/; $json->decode(<$fh>) };
+      if (ref $req{inputs} ne "HASH") {
+        print STDERR "board-scan: no start inputs in ", decode("UTF-8", $inputs), ".\n";
+        exit 2;
+      }
+    }
+    my $gone = sub { print STDERR "board-scan: the switchboard service does not answer on $path.\n"; exit 2 };
+    $SIG{ALRM} = $gone;
+    $SIG{PIPE} = "IGNORE";
+    alarm $wait;
+    my $s = IO::Socket::UNIX->new(Peer => $path) or $gone->();
+    print $s $json->encode(\%req), "\n";
+    my $line = <$s>;
+    $gone->() unless defined $line && $line =~ /\S/;
+    alarm 0;
+    my $ans = eval { $json->decode($line) };
+    if (ref $ans eq "HASH" && defined $ans->{error}) {
+      print STDERR "board-scan: the switchboard service gives the error: $ans->{error}.\n";
+      exit 2;
+    }
+    my $code = ref $ans eq "HASH" ? $ans->{exit} : undef;
+    if (!defined $code || ref $code || $code !~ /^\d{1,3}$/ || $code > 255) {
+      print STDERR "board-scan: the switchboard service gives a bad answer on $path.\n";
+      exit 2;
+    }
+    print STDOUT $ans->{out} // "";
+    print STDERR $ans->{err} // "";
+    exit $code;
+  ' -- "$(switchboard_socket)" "${BOARD_SCAN_WAIT:-15}" "$kind" "$board" "$now" "$chain" "${BOARD_SCAN_INPUTS:-}" "$@"
 }
 
 # _rex_lock FILE and _rex_unlock FILE: a lock on FILE, as the folder FILE.lock with the pid

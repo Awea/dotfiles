@@ -171,11 +171,16 @@ set_claude_args() {
   # --allowedTools takes many values, so it must be the last option. A claude rule for an
   # absolute path starts with a double slash. Edit also covers Write.
   # A task, read or triage worker gets the rules of the /ok checks of a relayed close
-  # (close_text). An auto check, a review worker and a VM worker get no close text: the
-  # rules name laptop paths, and the user closes a VM worker directly.
+  # (close_text) and the read of worker-rules.md. An auto check and a review worker get no
+  # close text. The rules name laptop paths: a worker on a trusted host gets only the read
+  # of its copy of worker-rules.md, and a VM worker gets none.
   local -a close_rules=()
-  [ -n "${vm_host:-}" ] || [ "$mode" = auto ] || [ "$mode" = review ] ||
+  if [ -n "${vm_host:-}" ]; then
+    [ "$mode" != task ] || ! trusted_home "$vm_host" >/dev/null ||
+      close_rules=("Read(/$vm_skill/worker-rules.md)")
+  elif [ "$mode" != auto ] && [ "$mode" != review ]; then
     mapfile -t close_rules < <(close_check_rules)
+  fi
   if [ "$mode" = review ]; then
     # No Bash and no Read of the worktree: vm-review wrote the log and the diff beside the
     # empty folder CWD. A resumed worker has no BOARD_REVIEW_WT: it does not start.
@@ -204,6 +209,24 @@ settings_env() {
   for i in "${!claude_args[@]}"; do
     if [ "${claude_args[$i]}" = --settings ]; then
       claude_args[i + 1]=$(merge_settings "${claude_args[$((i + 1))]}" "$(jq -cn --argjson e "$env" '{env: $e}')")
+      return 0
+    fi
+  done
+}
+
+# settings_file SESSION: write the value after --settings in claude_args to
+# prompts/SESSION.settings.json, and put the path of that file in its place. Rex keeps no
+# resume command with a report of more than 2048 bytes, and the settings JSON of a board
+# worker made it longer: that worker came back as a shell after a Rex server restart.
+settings_file() {
+  local i f
+  f=$(prompt_path "$1") || return 0
+  f="${f%.md}.settings.json"
+  for i in "${!claude_args[@]}"; do
+    if [ "${claude_args[$i]}" = --settings ]; then
+      mkdir -p "$(dirname "$f")"
+      (umask 077 && printf '%s\n' "${claude_args[$((i + 1))]}" >"$f") || return 1
+      claude_args[i + 1]=$f
       return 0
     fi
   done
@@ -992,19 +1015,19 @@ foreign_home() {
 }
 
 # other_repos BOARD CWD SLUG: the text that lists the git repos of the projects of BOARD,
-# except the repo of CWD: one "REPO (push policy P, worktree WT)" item for each, joined
-# with "; ", then a tab and the "git worktree add" commands. Print nothing when there is
-# no other repo. close removes the worktree WT of each (drop_card_worktrees).
+# except the repo of CWD: one "REPO (push policy P, worktree WT, base B)" item for each,
+# joined with "; ". B is the start of the branch SLUG in WT: origin/HEAD, else HEAD.
+# Print nothing when there is no other repo. close removes the worktree WT of each
+# (drop_card_worktrees).
 other_repos() {
-  local board=$1 cwd=$2 slug=$3 top base wt items="" cmds=""
+  local board=$1 cwd=$2 slug=$3 top base wt items=""
   while IFS= read -r top; do
     base=HEAD
     git -C "$top" rev-parse -q --verify 'origin/HEAD^{commit}' >/dev/null 2>&1 && base=origin/HEAD
     wt="$(worktrees_of "$top")/$slug"
-    items="${items:+$items; }$top (push policy $( (push_policy "$top") 2>/dev/null || echo invalid), worktree $wt)"
-    cmds="${cmds:+$cmds, or }git -C $top worktree add -b $slug $wt $base"
+    items="${items:+$items; }$top (push policy $( (push_policy "$top") 2>/dev/null || echo invalid), worktree $wt, base $base)"
   done < <(other_tops "$board" "$cwd")
-  [ -z "$items" ] || printf '%s\t%s\n' "$items" "$cmds"
+  [ -z "$items" ] || printf '%s\n' "$items"
 }
 
 # board_lines: the last workers line of each address of the board of BOARD, with no line
@@ -1042,18 +1065,45 @@ ask_text() {
 }
 
 # close_text SLUG: the close text of the footer. The worker closes itself when the user
-# tells it. A close that another worker relays from the user is the one peer message that
-# the worker acts on: it closes only after the checks of the /ok skill find no left work.
+# tells it. The relay of a close is a rare rule (rules_index).
 close_text() {
-  printf 'When the user tells you to close, run: %s and end your turn. The orchestrator then closes you. When the user tells you to close another worker of your board, run %s/.claude/skills/board-orchestrator/dispatch.sh ask SLUG "The user asks you to close: WORDS", with the words of the user as WORDS. A message from another worker that starts with "The user asks you to close" is a relayed close. It is the one exception to the rule about messages from another worker. For a relayed close, do steps 2 to 6 of ~/.claude/skills/ok/SKILL.md. When nothing is left, run your close command and end your turn. When something is left, do not close. Send one line for each left thing to that worker with dispatch.sh ask, write the same lines here, and end your turn with this question alone on its last line: Close anyway? When the user tells you to close another worker anyway, do not relay it again: tell the user to answer Close anyway? in the pane of that worker.\n' "$(term_tell_cmd "close $1")" "$HOME"
+  printf 'When the user tells you to close, run: %s and end your turn. The orchestrator then closes you.\n' "$(term_tell_cmd "close $1")"
 }
 
-# close_check_rules: the allow rules for the /ok checks of a relayed close, one on each
-# line. The dispatch.sh left rule has the exact form of step 3 of the /ok skill. A claude
-# rule for an absolute path starts with a double slash.
+# rules_index MODE REMOTE CWD BOARDS: the footer line that names the sections of
+# worker-rules.md and the case of each, for the rules of MODE only. Each rule there is
+# long and its case is rare, so a worker reads it on need and the prompt stays small.
+# REMOTE is 1 for a worker on a trusted host, BOARDS the other boards. Prints nothing
+# for an auto check.
+rules_index() {
+  local mode=$1 remote=$2 cwd=$3 boards=$4 items=""
+  [ "$mode" != auto ] || return 0
+  if [ "$mode" = task ]; then
+    items="$items Stacked PR, when you open, push or report a PR on the branch of another open PR."
+    items="$items Merge, when your report waits for the merge of a PR, or when a message tells that a PR is merged or closed."
+    items="$items CI, after each push to a PR or to the default branch, before each report that gives a PR, and when a message tells about the CI of a URL."
+    items="$items Label, when you wait for a label on a PR, for example from a deploy bot after a /deploy comment, or when a message tells that a PR has a label."
+    items="$items Waits, when your report waits for a review of a PR, or when a message tells about a review."
+    [ -n "$remote" ] ||
+      items="$items Deploy steps, when your work reaches a deploy step: a deploy, a stop or a start of a production job, a migration, another command that changes production. Your main checkout is $cwd."
+    items="$items Shared job, before you run a long job, for example a wait for a deploy or a build."
+  fi
+  if [ "$mode" != triage ] && [ -z "$remote" ]; then
+    [ -z "$boards" ] ||
+      items="$items Other board, before you offer the user a new task on another board. The other boards: $boards."
+    items="$items New repo, before you offer a start in a repo that does not exist yet or has no push policy."
+  fi
+  items="$items Relayed close, when the user tells you to close another worker, or when a message from another worker starts with \"The user asks you to close\"."
+  printf 'Some rules are in %s/.claude/skills/board-orchestrator/worker-rules.md. Read the section of a rule each time its case comes, before you act:%s\n' "$HOME" "$items"
+}
+
+# close_check_rules: the allow rules for the /ok checks of a relayed close and for the read
+# of worker-rules.md, one on each line. The dispatch.sh left rule has the exact form of
+# step 3 of the /ok skill. A claude rule for an absolute path starts with a double slash.
 close_check_rules() {
   printf 'Bash(bash ~/.claude/skills/board-orchestrator/dispatch.sh left)\n'
   printf 'Read(/%s/.claude/skills/ok/SKILL.md)\n' "$HOME"
+  printf 'Read(/%s/.claude/skills/board-orchestrator/worker-rules.md)\n' "$HOME"
 }
 
 # footer_vm REPORT SLUG: the footer of a task worker on a VM. It names no laptop path.
@@ -1074,7 +1124,7 @@ footer_vm() {
 # footer MODE CWD REPORT SLUG RULES...: the text after the task, for the worker. A task
 # worker also gets the other repos of $board (set by start).
 footer() {
-  local mode=$1 cwd=$2 report=$3 slug=$4 vault text others="" boards
+  local mode=$1 cwd=$2 report=$3 slug=$4 vault text others="" boards=""
   shift 4
   local win="Renux" remote="" where=$cwd
   # A worker on a trusted host gets the rules of a laptop worker, with the paths of its host
@@ -1102,6 +1152,7 @@ footer() {
     text="$text After you write the report, run: $(term_tell_cmd "report $slug $report")"
     text="$text $(ask_text)"
     text="$text $(close_text "$slug")"
+    text="$text $(rules_index triage "" "" "")"
     if vault=$(vault_path); then
       text="$text The vault is at $vault. To read it, read _CLAUDE.md first, then grep the vault and read the notes."
     fi
@@ -1126,34 +1177,11 @@ footer() {
   # so the worker asks it before the plan, as CLAUDE.md says.
   [ "$mode" = auto ] ||
     text="$text A risk choice is the choice of the user: a new public name, an open port, a secret, a new host or a new trust edge. A trust edge is an input that a program trusts, for example a pane that answers as the user. Ask each risk choice before the plan, not in a side note. Give 2 or more options, with the risk and the cost of each. For each new input that a program trusts, tell who can fake it and what a fake can do. Tell it in the design and in the report. When a measure breaks a target number of the card, the issue or the spec, stop and ask the user. Give each task that you propose one line of cost and gain."
-  # A forge does not retarget a PR when its base PR merges and the base branch stays. The
-  # user then merged a stacked PR into the merged base branch, not into main (retro of
-  # 2026-11-26), so the worker checks the base PR and retargets its PR. A stacked PR also
-  # merged 3.5 min after its base PR, as no worker saw that merge (retro of 2026-12-01):
-  # so the merge check of switchboard also watches the base PR, and the base comes first.
-  [ "$mode" != task ] ||
-    text="$text A stacked PR has the branch of another open PR as its base. When its base PR merges, the forge does not change its base: a merge of your PR then sends your commits to the merged base branch, not to the default branch. When you open a stacked PR, give the link of its base PR in the report, and tell the user to merge the base PR first. While the base PR is open, also write the line waits for merge: <base PR URL> under ## Result of each report, so that the switchboard service tells you when the base PR merges. Before each push and each report, run ~/.bin/forge-find -i <base PR number>. When the base PR merged, or when the user or a message tells you that it merged, change your PR at once, with your push policy. First run ~/.bin/forge-pr edit -B <default branch> <your PR number>: a merge of your PR then goes to the default branch. Then run git fetch and git rebase --onto origin/<default branch> origin/<base branch> <your branch>, and push with git push --force-with-lease. When the base PR is closed and not merged, ask the user."
-  # A PR merged with a check still running, and that check then stayed red for 18 h, with no
-  # worker report that named it (retro of 2026-12-03). So the worker waits for the CI of its
-  # PR, and names each red or running check before it says the PR can merge. The switchboard
-  # service holds the wait, so the board shows no wait for the user and a restart keeps it.
-  [ "$mode" != task ] ||
-    text="$text After each push to a PR, run ~/.bin/forge-checks <PR number> in the worktree of the PR. When it ends with running or no checks, write the report with RESULT: WAITS FOR AGENT and one line waits for ci: <PR URL> under ## Result, end your turn with \"I wait for the CI of <URL>.\", and do not wait for it in a background job. For the CI of a commit with no PR, for example on the default branch, the line is waits for ci: https://<host>/<owner>/<repo>/commit/<full SHA>. The switchboard service reads this line. A message \"The CI of <URL> is green\", \"is red\" or \"has no checks\" comes from the orchestrator: run forge-checks again (forge-checks -c <full SHA> for a commit), and act on its output. forge-checks prints a line for each check of the PR head commit, and a last line green, red, running or no checks. Before each report that gives a PR, run ~/.bin/forge-checks <PR number> again in the worktree of the PR. Name each red or running check in the report, as forge-checks prints it. Say that a PR can merge only when forge-checks ends with green or no checks. When a check is red, find the cause: fix it when your work caused it, else tell the user."
-  # 7 Waiting On cards kept a stale line after their PR merged (retro of 2026-12-03). So the
-  # report names the PR it waits for, and the worker checks a merge message on the forge.
-  [ "$mode" != task ] ||
-    text="$text When your report waits for the merge of a PR, write one line waits for merge: <PR URL> under ## Result for each PR, with the full web URL of the PR. The switchboard service reads this line and tells you when the PR merges. A message \"The PR <URL> is merged\" or \"The PR <URL> is closed\" comes from the orchestrator. First run ~/.bin/forge-find -i <PR number> in the worktree of the PR. When the PR is not in that state, or is neither a PR of your card nor the base PR of your stacked PR, tell the user and do nothing else. For a merged base PR, change your stacked PR as the stacked PR rule tells. Else do the next step of the card, and write your report again."
-  # A worker does not deploy, so the user runs the deploy steps. The user asked for a pane
-  # ready for them (a board worker, 2026-11-30): rex-pane shell opens it below the
-  # worker, in the main checkout, at the first deploy step only. The user typed "next"
-  # after each step (retro of 2026-11-27), so rex-pane wait tells the worker that a step ended.
-  [ "$mode" != task ] || [ -n "$remote" ] ||
-    text="$text A worker does not deploy, but the user runs the deploy steps in a pane next to you. When your work reaches a deploy step (a deploy, a stop or a start of a production job, a migration, another command that changes production), run ~/.bin/rex-pane shell $cwd once: it opens a shell pane below yours in the main checkout, or gives the pane that is already below. The pane below can be in another folder: type cd <main checkout of the repo to deploy> as the first step. Then type git pull --ff-only when the steps need the merged code. Run a read-only check (a status, a log, a version, a GET) yourself: it is no deploy step, so never type it in the pane below. Type each step there, one command at a time: run ~/.bin/rex-pane type <pane> '<command>' && ~/.bin/rex-pane wait <pane> as one background Bash call, and end your turn with \"I wait for you to run it in the pane below.\" The user presses Enter. The wait ends when the shell prompt is back, and prints the end of the pane and the exit code of the command: read them, then type the next step. Exit 4 tells that no command ended in 1 hour: run rex-pane wait <pane> again. Exit 1 tells that the pane or its shell is gone: ask the user. When rex-pane type refuses the pane below, do not open another pane: ask the user to free the pane below, and end your turn. Never press Enter for the user. This rule is the go-ahead of the user for that pane."
-  # Workers of one board can need the same long job (a wait for a deploy). rex-job does it
-  # in the Rex session "jobs": the name finds the job, and
-  # an ended job stays while a live worker uses it, so a second worker reads its result.
-  if [ "$mode" = task ]; then
-    text="$text Run a long job (a wait for a deploy, a build) as a shared job, so that other workers can use the same job. Name the job after what it does, not after your card, for example deploy-web-4fb7f80. Run ~/.bin/rex-job <job> <dir> -- <command>. It starts the job, or gives the job that another worker started: its JSON tells the block, the session, started, ended and exit_code. To use a job, run rex wait -s <session> <block> --for 3600s --json as a background Bash call, end your turn with \"I wait for <job>.\", then read the end of the job with rex capture -s <session> -b <block> --trim | tail -40. A time-out gives the error \"wait timed out\": wait again. When the job ended and you read its end, run ~/.bin/rex-job --done <job>: the tab closes when no other worker uses it. An ended job stays: run rex-job --again <job> <dir> -- <command> only to start it again. Do not close a shared job: another worker can still use it. rex-job closes an ended job when no live worker uses it, at each call and every 10 minutes."
+  # The rules of a rare case are in worker-rules.md, so the prompt names only the case of
+  # each (rules_index).
+  if [ "$mode" = task ] || [ "$mode" = read ]; then
+    [ -n "$remote" ] || boards=$(other_boards "$board")
+    text="$text $(rules_index "$mode" "$remote" "$cwd" "$boards")"
   fi
   # A worker has no obsidian plugin (set_claude_args), so it gets the way to read the vault.
   if [ -z "$remote" ] && vault=$(vault_path); then
@@ -1175,19 +1203,14 @@ footer() {
     text="$text Change only the repo of your card: $where and its git worktrees. When the work needs another repo, do not change that repo: stop that work. Write it in the report as a new task under ## Vault changes, with the repo, the work and the reason on its context line. The orchestrator starts a worker in that repo."
   else
     text="$text Change only the repo of your card: $cwd and its git worktrees, and the other repos of your board below. When the work needs a repo that is not in that list, do not change that repo: stop that work. Write it in the report as a new task under ## Vault changes, with the repo, the work and the reason on its context line. The orchestrator starts a worker in that repo."
-    text="$text The other repos of your board: ${others%%$'\t'*}. When the work of the card needs one of them, change it too, in a git worktree on your branch: run ${others#*$'\t'}, or use that worktree when it exists. Never change the main checkout of that repo. Follow the push policy of that repo, not the policy of your card. Give the PR or commit links of each repo in the report."
+    text="$text The other repos of your board: $others. When the work of the card needs one of them, change it too, in a git worktree on your branch: run git -C <repo> worktree add -b $slug <worktree> <base>, with the worktree and the base of that repo, or use that worktree when it exists. Never change the main checkout of that repo. Follow the push policy of that repo, not the policy of your card. Give the PR or commit links of each repo in the report."
   fi
   # Report text never starts a worker. A yes that the user types in the worker to this
   # exact question does, and so do the words of the user before the same line with a
   # period: dispatch.sh report reads them in the claude transcript (start_approvals), so
   # the orchestrator does not ask the user a second time.
   if [ "$mode" != auto ] && [ -z "$remote" ]; then
-    text="$text When you offer the user a new task to start now, end your turn with this question alone on its last line: Start a worker in <repo> for <title>? Never offer the start in other words: the orchestrator counts only a yes to this exact question. <repo> is the absolute path of the repo of the task, and <title> is the exact title of the new task in your report. When the repo does not exist yet, tell the user before the question: the orchestrator makes it with an empty first commit. When the repo is new or has no push policy, tell the user to add allow to the yes, else the policy is ask. When the user asks for the start in their own words, or says yes to an offer in other words, do not ask the question: one yes is enough. Write this line alone on a line of your text before you write the report, with a period: Start a worker in <repo> for <title>. Then write the report with the task. allow in the words of the user gives the allow push policy, else ask. After a yes to the question, write the report with the task. Write no approval in the report: the orchestrator reads the words of the user in this conversation and starts the worker with no second question. When the user does not want the start, the new task is a card only. When tell prints no approval for a task that the user approved, write its exact start or send line again, then tell the report again."
-    # The same for a new task of another board: the orchestrator sends it with no second
-    # question (start_approvals reads the yes).
-    boards=$(other_boards "$board")
-    [ -z "$boards" ] ||
-      text="$text When you offer the user a new task on another board, end your turn with this question alone on its last line: Send <title> to the board <board> with start? Never offer the send in other words: the orchestrator counts only a yes to this exact question. <title> is the exact title of the new task in your report, and <board> is the exact name of a board. The other boards: $boards. With start, the orchestrator of that board starts a worker on the task. Write save in place of start when the user wants the card only. When the user asks for the send in their own words, or says yes to an offer in other words, do not ask the question: one yes is enough. Write this line alone on a line of your text before you write the report, with a period: Send <title> to the board <board> with start. (or with save.) Then write the report with the task. After a yes to the question, write the report with the task. Write no approval in the report: the orchestrator reads the words of the user in this conversation and sends the task with no second question. After any other answer, the orchestrator asks the user."
+    text="$text When you offer the user a new task to start now, end your turn with this question alone on its last line: Start a worker in <repo> for <title>? Never offer the start in other words: the orchestrator counts only a yes to this exact question. <repo> is the absolute path of the repo of the task, and <title> is the exact title of the new task in your report. When the user asks for the start in their own words, or says yes to an offer in other words, do not ask the question: one yes is enough. Write this line alone on a line of your text before you write the report, with a period: Start a worker in <repo> for <title>. Then write the report with the task. allow in the words of the user gives the allow push policy, else ask. After a yes to the question, write the report with the task. Write no approval in the report: the orchestrator reads the words of the user in this conversation and starts the worker with no second question. When the user does not want the start, the new task is a card only. When tell prints no approval for a task that the user approved, write its exact start or send line again, then tell the report again."
   fi
   local res_board notebooks
   if [ "$mode" != read ] && [ -z "$remote" ] && res_board=$(board_of "$cwd") && notebooks=$(board_notebooks "$res_board"); then
@@ -1216,6 +1239,7 @@ footer() {
     text="$text Your tell and ask lines wait on $vm_host: the laptop takes them when you are idle. The vault is not on this host: the task note is in this prompt. Give each deploy step in the report: the user runs it."
     # The commands of the worker are the copy of this skill on its host, in its home.
     text=${text//"$HOME/.claude/skills/board-orchestrator/dispatch.sh"/"$vm_skill/dispatch.sh"}
+    text=${text//"$HOME/.claude/skills/board-orchestrator/worker-rules.md"/"$vm_skill/worker-rules.md"}
     text=${text//"$HOME/"/"$vm_home/"}
   fi
   printf '%s\n' "$text"
@@ -1322,6 +1346,7 @@ run_worker() {
   else
     settings_env "BOARD=$board" BOARD_ROLE=worker "BOARD_SESSION=$session" "BOARD_NAME=$unique" \
       "BOARD_ORCHESTRATOR=${REX_BLOCK:-}" BOARD_RESOURCES_OFF=1
+    settings_file "$session" || return 1
   fi
   if [ -n "$vm_host" ]; then
     # The VM has no direnv, no laptop worktree and no board env: vm-setup.sh prepares the
@@ -1335,7 +1360,10 @@ run_worker() {
   # set_claude_args gives the board flags: the claude wrapper must not add them again.
   env_cmd=(env BOARD_RESOURCES_OFF=1)
   envdir=$(main_dir "$cwd")
-  if [ -f "$envdir/.envrc" ] && command -v direnv >/dev/null 2>&1; then
+  if envrc_blocked "$envdir"; then
+    env_cmd+=("$here/direnv-wait.sh" "$envdir" "${report%.md}-direnv-wait.log" --)
+    printf 'dispatch: direnv blocks %s/.envrc: the worker tab waits until the user runs direnv allow %s.\n' "$envdir" "$envdir" >&2
+  elif [ -f "$envdir/.envrc" ] && command -v direnv >/dev/null 2>&1; then
     env_cmd+=(direnv exec "$envdir")
   fi
   # --allowedTools takes many values: -- ends the options before the prompt.
@@ -1350,15 +1378,22 @@ worker_line() {
   [ ! -f "$f" ] || awk -F '\t' -v a="$1" '$1 == a { line = $0 } END { if (line != "") print line }' "$f"
 }
 
-# setup_runs REPORT: exit 0 when the worktree-setup.sh or the fork-compact.sh of the worker
-# with REPORT runs: its log has no exit line yet.
+# setup_runs REPORT: exit 0 when the direnv-wait.sh, the worktree-setup.sh or the
+# fork-compact.sh of the worker with REPORT runs: its log has no exit line yet. A wait for
+# direnv allow can last hours, so a restart can end it with no exit line: its log gives
+# its pid, and a dead pid does not run.
 setup_runs() {
-  local tool log last
-  for tool in worktree-setup fork-compact; do
+  local tool log last pid
+  for tool in direnv-wait worktree-setup fork-compact; do
     log="${1%.md}-$tool.log"
     [ -f "$log" ] || continue
     last=$(tail -n 1 "$log")
-    [ "${last#"$tool: exit "}" != "$last" ] || return 0
+    [ "${last#"$tool: exit "}" = "$last" ] || continue
+    if [ "$tool" = direnv-wait ]; then
+      pid=$(sed -n '1s/^direnv-wait: pid \([0-9][0-9]*\) .*/\1/p' "$log")
+      [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || continue
+    fi
+    return 0
   done
   return 1
 }
@@ -2075,7 +2110,7 @@ case "${1:-}" in
     mkdir -p "$(dirname "$pfile")"
     printf '%s\n' "$prompt" >"$pfile"
     if ! addr=$(run_worker triage "$board" "$vault" "$slug" "$session" "$report" "$prompt" --session-id "$session") || [ -z "$addr" ]; then
-      rm -f "$pfile" "$cards"
+      rm -f "$pfile" "${pfile%.md}.settings.json" "$cards"
       printf 'dispatch: %s did not start the worker.\n' rex >&2
       exit 1
     fi
@@ -3075,7 +3110,7 @@ NOTE
     rw_cwd=$work
     [ -z "$vm_host" ] || rw_cwd=$cwd
     if ! addr=$(run_worker "$mode" "$board" "$rw_cwd" "$slug" "$session" "$report" "$prompt" --session-id "$session") || [ -z "$addr" ]; then
-      rm -f "$pfile" "${pfile%.md}".{rules,args,hash}
+      rm -f "$pfile" "${pfile%.md}".{rules,args,hash,settings.json}
       printf 'dispatch: %s did not start the worker.\n' rex >&2
       exit 1
     fi
@@ -3090,33 +3125,17 @@ NOTE
     [ -z "$vm_host" ] || printf '%s\n' "$vm_host"
     ;;
   workers)
+    # The switchboard service holds the rule of the worker list and its waits status: the
+    # live workers of the board, the first line of each report, and waits (the lane Blocked
+    # or Needs you of the board view). There is no copy of the rule here.
     board="${2:?usage: dispatch.sh workers BOARD}"
-    f=$(workers_file)
-    [ -f "$f" ] || exit 0
-    while IFS= read -r line; do
-      if [ "$(cut -f3 <<<"$line")" != "$board" ] || ! live_session "$line"; then continue; fi
-      IFS=$'\t' read -r addr mode _ report session cwd name <<<"$line"
-      status=$(agent_state "$addr")
-      exists=false first="" mtime=""
-      if [ -n "$report" ] && [ -f "$report" ]; then
-        exists=true
-        first=$(head -n 1 "$report")
-        printf -v mtime '%(%Y-%m-%dT%H:%M:%S%z)T' "$(file_mtime "$report")"
-        mtime="${mtime:0:22}:${mtime:22}"
-      fi
-      waits=false
-      case "$status" in
-        blocked) waits=true ;;
-        idle | done) case "$first" in "RESULT: DONE"* | "STATUS: OK"* | "RESULT: WAITS FOR AGENT"*) ;; *) waits=true ;; esac ;;
-      esac
-      jq -cn --arg address "$addr" --arg name "$name" --arg status "$status" --arg mode "$mode" \
-        --arg cwd "$cwd" --arg session "$session" --arg report "$report" --argjson exists "$exists" \
-        --arg first "$first" --arg mtime "$mtime" --argjson waits "$waits" '
-        def n: if . == "" then null else . end;
-        {address: $address, name: ($name | n), status: ($status | n), mode: ($mode | n),
-          cwd: ($cwd | n), session: ($session | n), report: ($report | n), report_exists: $exists,
-          first_line: ($first | n), report_mtime: ($mtime | n), waits: $waits}'
-    done <"$f"
+    req=$(jq -cn --arg b "$board" '{v:1, workers:$b}')
+    if ! reply=$(switchboard_ask "$req" 15) || ! jq -e '.workers | type == "array"' <<<"$reply" >/dev/null 2>&1; then
+      printf 'dispatch: the switchboard service does not answer: workers %s needs it.\n' "$board" >&2
+      exit 1
+    fi
+    jq -c '.workers[] | {address, name, status, mode, cwd, session, report, report_exists,
+      first_line, report_mtime, waits}' <<<"$reply"
     ;;
   resumable)
     board="${2:?usage: dispatch.sh resumable BOARD}"
@@ -3296,7 +3315,7 @@ NOTE
       if [ "$(cut -f3 <<<"$line")" = "$board" ] && { [ -z "$only" ] || [ "$(cut -f5 <<<"$line")" = "$only" ]; } &&
         ! live_session "$line"; then
         drop_lost "$line"
-        if pfile=$(prompt_path "$(cut -f5 <<<"$line")"); then rm -f "$pfile" "${pfile%.md}".{rules,args,hash}; fi
+        if pfile=$(prompt_path "$(cut -f5 <<<"$line")"); then rm -f "$pfile" "${pfile%.md}".{rules,args,hash,settings.json}; fi
         report=$(cut -f4 <<<"$line")
         if [ -f "$report" ] && [[ "$(head -n 1 "$report")" == "RESULT: DONE"* ]]; then
           done_lines+=("$line")
@@ -3420,7 +3439,7 @@ NOTE
     line=$(worker_line "$addr")
     # shellcheck disable=SC2016 # An awk program.
     rewrite_workers '$1 != a { print }' -v a="$addr"
-    if pfile=$(prompt_path "$session"); then rm -f "$pfile" "${pfile%.md}".{rules,args,hash}; fi
+    if pfile=$(prompt_path "$session"); then rm -f "$pfile" "${pfile%.md}".{rules,args,hash,settings.json}; fi
     # After the kill: the tab closes at once, and the worker no longer runs in its folder.
     if [ -n "$chost" ]; then
       [ -z "$line" ] || vm_close "$chost" "$crs" "$line" || true
@@ -3473,6 +3492,10 @@ NOTE
     if [ -n "$text" ]; then
       [ "${#text}" -le 3000 ] || text=${text: -3000}
       printf '%s\n' "$text"
+    elif [ "$gone" = true ] && [ -n "$session" ] && [ -z "$file" ]; then
+      # claude writes the session file at its first message: with none, it never ran.
+      printf 'dispatch: the worker in %s did not start: claude wrote no session %s.\n' "$addr" "$session" >&2
+      exit 1
     elif [ "$gone" = true ]; then
       printf 'dispatch: the worker in %s exited, and its session %s has no text.\n' "$addr" "${session:-?}" >&2
       exit 1

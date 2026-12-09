@@ -37,11 +37,13 @@ text() { sed -n "${1}p" "$OUTBOX" | jq -r .text; }
   [[ "$output" =~ ^[0-9a-f]{12}$ ]]
 }
 
-@test "skill_hash changes with SKILL.md and a part, not with README.md" {
+@test "skill_hash changes with SKILL.md and a part, not with README.md or worker-rules.md" {
   cp -R "$SKILL_DIR" "$BATS_TEST_TMPDIR/skill"
   h() { bash -c 'source "$1/lib.sh"; skill_hash' _ "$BATS_TEST_TMPDIR/skill"; }
   a=$(h)
   printf 'x\n' >>"$BATS_TEST_TMPDIR/skill/README.md"
+  [ "$(h)" = "$a" ]
+  printf 'x\n' >>"$BATS_TEST_TMPDIR/skill/worker-rules.md"
   [ "$(h)" = "$a" ]
   printf 'x\n' >>"$BATS_TEST_TMPDIR/skill/view.md"
   b=$(h)
@@ -66,6 +68,35 @@ text() { sed -n "${1}p" "$OUTBOX" | jq -r .text; }
   [ "$(wc -l <"$OUTBOX")" -eq 3 ]
 }
 
+@test "a changed part gives a notice that names only the changed files" {
+  cp -R "$SKILL_DIR" "$BATS_TEST_TMPDIR/skill"
+  t() { run --separate-stderr bash -c 'source "$1/lib.sh"; "${@:2}"' _ "$BATS_TEST_TMPDIR/skill" "$@"; }
+  t skill_seen garden
+  [ "$status" -eq 0 ]
+  printf 'x\n' >>"$BATS_TEST_TMPDIR/skill/cards.md"
+  printf 'x\n' >"$BATS_TEST_TMPDIR/skill/new-part.md"
+  t skill_notice garden
+  [ "$status" -eq 0 ]
+  one_tag "$output"
+  [[ "$output" == '<rex from="dispatch">The board-orchestrator skill changed since you read it (skill '* ]]
+  [[ "$output" == *"Read these files again now: ~/.claude/skills/board-orchestrator/cards.md ~/.claude/skills/board-orchestrator/new-part.md.</rex>" ]]
+  [[ "$output" != *SKILL.md* ]]
+  [[ "$output" != *"before you use it"* ]]
+  printf 'x\n' >>"$BATS_TEST_TMPDIR/skill/SKILL.md"
+  t skill_notice garden
+  [[ "$output" == *"Read these files again now: ~/.claude/skills/board-orchestrator/SKILL.md ~/.claude/skills/board-orchestrator/cards.md ~/.claude/skills/board-orchestrator/new-part.md.</rex>" ]]
+}
+
+@test "a removed part gives a notice that names SKILL.md" {
+  cp -R "$SKILL_DIR" "$BATS_TEST_TMPDIR/skill"
+  t() { run --separate-stderr bash -c 'source "$1/lib.sh"; "${@:2}"' _ "$BATS_TEST_TMPDIR/skill" "$@"; }
+  t skill_seen garden
+  rm "$BATS_TEST_TMPDIR/skill/words.md"
+  t skill_notice garden
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Read these files again now: ~/.claude/skills/board-orchestrator/SKILL.md.</rex>" ]]
+}
+
 @test "a changed CLAUDE.md gives the orchestrator a notice that names only CLAUDE.md" {
   mkdir -p "$STATE/skill"
   printf '%s 000000000000\n' "$(bash -c 'source "$1/lib.sh"; skill_hash' _ "$SKILL_DIR")" >"$STATE/skill/garden"
@@ -79,7 +110,9 @@ text() { sed -n "${1}p" "$OUTBOX" | jq -r .text; }
   tell_as_worker
   [ "$status" -eq 0 ]
   [ "$(wc -l <"$OUTBOX")" -eq 1 ]
-  [[ "$(cat "$STATE/skill/garden")" =~ ^[0-9a-f]{12}\ [0-9a-f]{12}$ ]]
+  [[ "$(head -1 "$STATE/skill/garden")" =~ ^[0-9a-f]{12}\ [0-9a-f]{12}$ ]]
+  grep -qE '^cards\.md [0-9a-f]{12}$' "$STATE/skill/garden"
+  ! grep -q '^README\.md ' "$STATE/skill/garden"
 }
 
 @test "a skill folder with no SKILL.md gives no notice and the tell still sends" {
@@ -99,8 +132,8 @@ text() { sed -n "${1}p" "$OUTBOX" | jq -r .text; }
   printf '000000000000 111111111111\n' >"$STATE/skill/garden"
   lib skill_seen garden skill
   [ "$status" -eq 0 ]
-  [[ "$(cat "$STATE/skill/garden")" =~ ^[0-9a-f]{12}\ 111111111111$ ]]
-  [[ "$(cat "$STATE/skill/garden")" != 000000000000* ]]
+  [[ "$(head -1 "$STATE/skill/garden")" =~ ^[0-9a-f]{12}\ 111111111111$ ]]
+  [[ "$(head -1 "$STATE/skill/garden")" != 000000000000* ]]
 }
 
 @test "the compact hook of an orchestrator writes the skill hash and keeps the CLAUDE.md hash" {
@@ -108,7 +141,7 @@ text() { sed -n "${1}p" "$OUTBOX" | jq -r .text; }
   printf '000000000000 111111111111\n' >"$STATE/skill/garden"
   REX_BLOCK=b1 BOARD=garden BOARD_ROLE=orchestrator run bash "$SKILL_DIR/hooks/compact.sh" <<<'{"source":"compact"}'
   [ "$status" -eq 0 ]
-  [ "$(cat "$STATE/skill/garden")" = "$(bash -c 'source "$1/lib.sh"; skill_hash' _ "$SKILL_DIR") 111111111111" ]
+  [ "$(head -1 "$STATE/skill/garden")" = "$(bash -c 'source "$1/lib.sh"; skill_hash' _ "$SKILL_DIR") 111111111111" ]
 }
 
 @test "board.sh open of a new orchestrator writes the hashes of its board" {
@@ -118,7 +151,7 @@ text() { sed -n "${1}p" "$OUTBOX" | jq -r .text; }
   export REX_BLOCK=block:00000000-0000-0000-0000-000000000001 REX_SESSION=session:fake-0 REX_CLIENT=client:c1
   run bash "$SKILL_DIR/board.sh" open home
   [ "$status" -eq 0 ]
-  [ "$(cat "$STATE/skill/home")" = "$(bash -c 'source "$1/lib.sh"; printf "%s %s" "$(skill_hash)" "$(claude_hash)"' _ "$SKILL_DIR")" ]
+  [ "$(head -1 "$STATE/skill/home")" = "$(bash -c 'source "$1/lib.sh"; printf "%s %s" "$(skill_hash)" "$(claude_hash)"' _ "$SKILL_DIR")" ]
 }
 
 @test "board.sh open of an orchestrator shell writes the hashes again" {
@@ -134,7 +167,7 @@ text() { sed -n "${1}p" "$OUTBOX" | jq -r .text; }
   run bash "$SKILL_DIR/board.sh" open home
   [ "$status" -eq 0 ]
   [ -n "$(calls '^rex send ')" ]
-  [[ "$(cat "$STATE/skill/home")" != 000000000000* ]]
+  [[ "$(head -1 "$STATE/skill/home")" != 000000000000* ]]
 }
 
 @test "an unknown dispatch command tells to read SKILL.md again" {

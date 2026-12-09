@@ -1,7 +1,9 @@
 #!/usr/bin/env bats
 
 bats_require_minimum_version 1.5.0
-# Tests for board-scan.sh ci. A fake vault and a fake forge-checks in the test folder.
+# Tests for board-scan.sh ci. A fake vault, a fake switchboard service and a fake
+# forge-checks in the test folder.
+load helper
 
 setup() {
   PLUGIN_DIR="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
@@ -47,19 +49,19 @@ FAKE
   printf '#!/usr/bin/env bash\necho "find $*" >>"$FAKE_FORGE/calls.log"\nexit 1\n' >"$FORGE_FIND_BIN"
   chmod +x "$FORGE_FIND_BIN"
   unset GH_TOKEN FORGEJO_ACCESS_TOKEN BOARD_SCAN_FORGE_TOKENS_ONLY
+  fake_scan
+  : >"$FAKE_SCAN_DIR/card.out"
 }
+
+teardown() { stop_scan; }
 
 SHA=0123456789abcdef0123456789abcdef01234567
 
-# Write the board main with the Waiting On cards given as "title|context" pairs.
+# The card answer of the fake switchboard service: the Waiting On cards given as
+# "title|context" pairs.
 make_board() {
-  {
-    printf -- '---\nkanban-plugin: board\n---\n\n## ⏳ Waiting On\n\n'
-    local c
-    for c in "$@"; do
-      printf -- '- [ ] 🟢 **[alpha] %s**\n\t%s\n' "${c%%|*}" "${c#*|}"
-    done
-  } >"$V/Boards/main.md"
+  local c
+  for c in "$@"; do fake_card "⏳ Waiting On" "[alpha] ${c%%|*}" "${c#*|}"; done
 }
 
 state() { printf "%s" "$5" >"$FAKE_FORGE/$1_$2_$3_$4"; }

@@ -142,11 +142,14 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   rex_orchestrator "$RO" garden
   start
   wn_args
-  [[ "${RUN_ARGS[-1]}" == *"When the user tells you to close another worker of your board, run $HOME/.claude/skills/board-orchestrator/dispatch.sh ask SLUG \"The user asks you to close: WORDS\""* ]]
-  [[ "${RUN_ARGS[-1]}" == *"A message from another worker that starts with \"The user asks you to close\" is a relayed close"* ]]
-  [[ "${RUN_ARGS[-1]}" == *"do steps 2 to 6 of ~/.claude/skills/ok/SKILL.md"* ]]
-  [[ "${RUN_ARGS[-1]}" == *"Close anyway?"* ]]
-  [[ "${RUN_ARGS[-1]}" == *"When the user tells you to close another worker anyway, do not relay it again: tell the user to answer Close anyway? in the pane of that worker."* ]]
+  [[ "${RUN_ARGS[-1]}" == *"Some rules are in $HOME/.claude/skills/board-orchestrator/worker-rules.md. Read the section of a rule"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"Relayed close, when the user tells you to close another worker, or when a message from another worker starts with \"The user asks you to close\"."* ]]
+  rules=$(worker_rules "Relayed close")
+  [[ "$rules" == *"When the user tells you to close another worker of your board, run dispatch.sh ask SLUG \"The user asks you to close: WORDS\""* ]]
+  [[ "$rules" == *"A message from another worker that starts with \"The user asks you to close\" is a relayed close"* ]]
+  [[ "$rules" == *"do steps 2 to 6 of ~/.claude/skills/ok/SKILL.md"* ]]
+  [[ "$rules" == *"When nothing is left, run your close command and end your turn."* ]]
+  [[ "$rules" == *"When the user tells you to close another worker anyway, do not relay it again: tell the user to answer Close anyway? in the pane of that worker."* ]]
 }
 
 @test "start gives a task worker the allow rules of the close check (Rex)" {
@@ -156,6 +159,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   wn_args
   has_arg "Bash(bash ~/.claude/skills/board-orchestrator/dispatch.sh left)"
   has_arg "Read(/$HOME/.claude/skills/ok/SKILL.md)"
+  has_arg "Read(/$HOME/.claude/skills/board-orchestrator/worker-rules.md)"
 }
 
 @test "start footer gives an auto worker no close line (Rex)" {
@@ -166,8 +170,10 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   wn_args
   [[ "${RUN_ARGS[-1]}" != *"When the user tells you to close"* ]]
   [[ "${RUN_ARGS[-1]}" != *"relayed close"* ]]
+  [[ "${RUN_ARGS[-1]}" != *"worker-rules.md"* ]]
   ! has_arg "Bash(bash ~/.claude/skills/board-orchestrator/dispatch.sh left)" || false
   ! has_arg "Read(/$HOME/.claude/skills/ok/SKILL.md)" || false
+  ! has_arg "Read(/$HOME/.claude/skills/board-orchestrator/worker-rules.md)" || false
   [[ "${RUN_ARGS[-1]}" != *"dispatch.sh left"* ]]
 }
 
@@ -177,7 +183,9 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   start
   wn_args
   [[ "${RUN_ARGS[-1]}" == *"end your turn with this question alone on its last line: Start a worker in <repo> for <title>?"* ]]
-  [[ "${RUN_ARGS[-1]}" == *"tell the user to add allow to the yes, else the policy is ask."* ]]
+  [[ "${RUN_ARGS[-1]}" == *"New repo, before you offer a start in a repo that does not exist yet or has no push policy."* ]]
+  [[ "$(worker_rules "New repo")" == *"the orchestrator makes it with an empty first commit."*"tell the user to add allow to the yes, else the policy is ask."* ]]
+  [[ "${RUN_ARGS[-1]}" != *"the orchestrator makes it with an empty first commit"* ]]
   [[ "${RUN_ARGS[-1]}" == *"allow in the words of the user gives the allow push policy, else ask."* ]]
   [[ "${RUN_ARGS[-1]}" != *"branch to the yes"* ]]
   [[ "${RUN_ARGS[-1]}" == *"Never offer the start in other words"* ]]
@@ -187,6 +195,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   start auto
   wn_args 2
   [[ "${RUN_ARGS[-1]}" != *"Start a worker in <repo>"* ]]
+  [[ "${RUN_ARGS[-1]}" != *"New repo,"* ]]
 }
 
 @test "start footer gives a task worker the send question and the other boards with no conflict copy, and an auto worker not (Rex)" {
@@ -201,13 +210,15 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   printf -- '---\nkanban-plugin: board\n---\n' >"$OBSIDIAN_VAULT_PATH/Boards/acme.sync-conflict-20261204-101010-ABCDEFG.md"
   start
   wn_args
-  [[ "${RUN_ARGS[-1]}" == *"end your turn with this question alone on its last line: Send <title> to the board <board> with start? Never offer the send in other words"* ]]
-  [[ "${RUN_ARGS[-1]}" == *"The other boards: acme, work notes."* ]]
-  [[ "${RUN_ARGS[-1]}" == *"with a period: Send <title> to the board <board> with start. (or with save.)"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"Other board, before you offer the user a new task on another board. The other boards: acme, work notes."* ]]
+  [[ "${RUN_ARGS[-1]}" != *"Send <title> to the board"* ]]
+  rules=$(worker_rules "Other board")
+  [[ "$rules" == *"end your turn with this question alone on its last line: Send <title> to the board <board> with start? Never offer the send in other words"* ]]
+  [[ "$rules" == *"with a period: Send <title> to the board <board> with start. (or with save.)"* ]]
   auto_policy
   start auto
   wn_args 2
-  [[ "${RUN_ARGS[-1]}" != *"Send <title> to the board"* ]]
+  [[ "${RUN_ARGS[-1]}" != *"Other board,"* ]]
 }
 
 @test "start footer gives no send question when there is no other board (Rex)" {
@@ -218,7 +229,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   printf -- '---\nkanban-plugin: board\n---\n' >"$OBSIDIAN_VAULT_PATH/Boards/garden.md"
   start
   wn_args
-  [[ "${RUN_ARGS[-1]}" != *"Send <title> to the board"* ]]
+  [[ "${RUN_ARGS[-1]}" != *"Other board,"* ]]
 }
 
 @test "start footer lets a task worker start agents for an independent review (Rex)" {
@@ -240,7 +251,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ "$status" -eq 0 ]
   wn_args
   [[ "${RUN_ARGS[-1]}" != *"--outlive-parent"* ]]
-  [[ "${RUN_ARGS[-1]}" != *"Run a long job"* ]]
+  [[ "${RUN_ARGS[-1]}" != *"Shared job,"* ]]
 }
 
 @test "start footer gives a task worker the order of the sources of truth (Rex)" {
@@ -261,11 +272,24 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ "$status" -eq 0 ]
   wn_args
   prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"Stacked PR, when you open, push or report a PR on the branch of another open PR."* ]]
+  prompt=$(worker_rules "Stacked PR")
   [[ "$prompt" == *"A stacked PR has the branch of another open PR as its base."*"tell the user to merge the base PR first"* ]]
   [[ "$prompt" == *"Before each push and each report, run ~/.bin/forge-find -i <base PR number>."* ]]
   [[ "$prompt" == *"also write the line waits for merge: <base PR URL> under ## Result"*"tells you when the base PR merges"* ]]
   [[ "$prompt" == *"when the user or a message tells you that it merged, change your PR at once"* ]]
   [[ "$prompt" == *"First run ~/.bin/forge-pr edit -B <default branch> <your PR number>"*"git rebase --onto origin/<default branch> origin/<base branch> <your branch>"*"git push --force-with-lease"*"closed and not merged, ask the user"* ]]
+}
+
+@test "start footer keeps the board rules of a task worker at most 8500 bytes (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  pfile=$(ls "$XDG_STATE_HOME"/board-orchestrator-hc/prompts/*.rules)
+  size=$(wc -c <"$pfile")
+  echo "board rules: $size bytes"
+  [ "$size" -le 8500 ]
 }
 
 @test "start footer gives an automatic worker no stacked PR rule (Rex)" {
@@ -276,6 +300,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ "$status" -eq 0 ]
   wn_args
   [[ "${RUN_ARGS[-1]}" != *"stacked PR"* ]]
+  [[ "${RUN_ARGS[-1]}" != *"Stacked PR,"* ]]
 }
 
 @test "start footer tells a task worker to report its CI wait and to check the CI before it says the PR can merge (Rex)" {
@@ -285,8 +310,11 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ "$status" -eq 0 ]
   wn_args
   prompt=${RUN_ARGS[-1]}
-  [[ "$prompt" == *"After each push to a PR, run ~/.bin/forge-checks <PR number> in the worktree of the PR."* ]]
   [[ "$prompt" == *"RESULT: WAITS FOR AGENT when you wait for another worker or for CI"* ]]
+  [[ "$prompt" == *"CI, after each push to a PR or to the default branch, before each report that gives a PR, and when a message tells about the CI of a URL."* ]]
+  [[ "$prompt" != *"forge-checks"* ]]
+  prompt=$(worker_rules CI)
+  [[ "$prompt" == *"After each push to a PR, run ~/.bin/forge-checks <PR number> in the worktree of the PR."* ]]
   [[ "$prompt" == *"waits for ci: <PR URL>"* ]]
   [[ "$prompt" == *"https://<host>/<owner>/<repo>/commit/<full SHA>"* ]]
   [[ "$prompt" == *'"The CI of <URL> is green"'* ]]
@@ -533,7 +561,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ "$status" -eq 0 ]
   wn_args
   [ "$(arg_after --mcp-config)" = "$BOARD_RESOURCES_HOME/alpha/mcp.json" ]
-  settings=$(arg_after --settings)
+  settings=$(worker_settings)
   jq -e '.permissions.allow == ["Bash(board-ro *)","mcp__appsignal"]' <<<"$settings"
   jq -e '.permissions.deny | index("Bash(pass show beta/*)") != null' <<<"$settings"
   jq -e '.enabledPlugins["obsidian-second-brain@obsidian-second-brain"] == false' <<<"$settings"
@@ -546,7 +574,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   start auto
   [ "$status" -eq 0 ]
   wn_args
-  jq -e '.permissions.allow == ["Bash(make test)","Bash(board-ro *)","mcp__appsignal"]' <<<"$(arg_after --settings)"
+  jq -e '.permissions.allow == ["Bash(make test)","Bash(board-ro *)","mcp__appsignal"]' <<<"$(worker_settings)"
   [[ "${RUN_ARGS[-1]}" == *"Bash(board-ro *)"* ]]
 }
 
@@ -571,7 +599,7 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ "$status" -eq 0 ]
   wn_args
   ! has_arg --mcp-config || false
-  ! jq -e '.permissions' <<<"$(arg_after --settings)"
+  ! jq -e '.permissions' <<<"$(worker_settings)"
   [[ "${RUN_ARGS[-1]}" != *"notebooks"* ]]
 }
 
@@ -585,7 +613,7 @@ login_hook() { jq -c '.hooks.SessionStart[]? | select(.hooks[0].command | endswi
   start
   [ "$status" -eq 0 ]
   wn_args
-  settings=$(arg_after --settings)
+  settings=$(worker_settings)
   hook=$(login_hook "$settings")
   jq -e '.matcher == "startup|resume" and .hooks[0].type == "command" and .hooks[0].timeout == 30' <<<"$hook"
   [ "$(jq -r '.hooks[0].command' <<<"$hook")" = "bash '$SKILL_DIR/hooks/logins.sh'" ]
@@ -599,7 +627,7 @@ login_hook() { jq -c '.hooks.SessionStart[]? | select(.hooks[0].command | endswi
   start auto
   [ "$status" -eq 0 ]
   wn_args
-  [ "$(jq -c '.hooks.SessionStart[0].hooks[0].command' <<<"$(arg_after --settings)")" = "$(jq -cn --arg c "bash '$SKILL_DIR/hooks/logins.sh' auto" '$c')" ]
+  [ "$(jq -c '.hooks.SessionStart[0].hooks[0].command' <<<"$(worker_settings)")" = "$(jq -cn --arg c "bash '$SKILL_DIR/hooks/logins.sh' auto" '$c')" ]
 }
 
 @test "start gives a worker outside a board no login hook (Rex)" {
@@ -611,7 +639,7 @@ login_hook() { jq -c '.hooks.SessionStart[]? | select(.hooks[0].command | endswi
   start
   [ "$status" -eq 0 ]
   wn_args
-  ! jq -e '.hooks' <<<"$(arg_after --settings)"
+  ! jq -e '.hooks' <<<"$(worker_settings)"
 }
 
 @test "start runs the worker claude with BOARD_RESOURCES_OFF=1 (Rex)" {
@@ -641,7 +669,10 @@ login_hook() { jq -c '.hooks.SessionStart[]? | select(.hooks[0].command | endswi
   [ "$status" -eq 0 ]
   wn_args
   prompt=${RUN_ARGS[-1]}
-  [[ "$prompt" == *"When your work reaches a deploy step"*"run ~/.bin/rex-pane shell $REPO once"* ]]
+  [[ "$prompt" == *"Deploy steps, when your work reaches a deploy step: a deploy, a stop or a start of a production job, a migration, another command that changes production. Your main checkout is $REPO."* ]]
+  [[ "$prompt" != *"rex-pane shell"* ]]
+  prompt=$(worker_rules "Deploy steps")
+  [[ "$prompt" == *"When your work reaches a deploy step"*"run ~/.bin/rex-pane shell <main checkout> once, with the main checkout that your prompt gives"* ]]
   [[ "$prompt" == *"Type each step there, one command at a time"* ]]
   [[ "$prompt" == *"end your turn with \"I wait for you to run it in the pane below.\""* ]]
   [[ "$prompt" == *"run ~/.bin/rex-pane type <pane> '<command>' && ~/.bin/rex-pane wait <pane> as one background Bash call"* ]]
@@ -656,7 +687,7 @@ login_hook() { jq -c '.hooks.SessionStart[]? | select(.hooks[0].command | endswi
   start
   [ "$status" -eq 0 ]
   wn_args
-  prompt=${RUN_ARGS[-1]}
+  prompt=$(worker_rules "Deploy steps")
   [[ "$prompt" == *"The pane below can be in another folder: type cd <main checkout of the repo to deploy> as the first step. Then type git pull --ff-only when the steps need the merged code."* ]]
 }
 
@@ -666,7 +697,7 @@ login_hook() { jq -c '.hooks.SessionStart[]? | select(.hooks[0].command | endswi
   start
   [ "$status" -eq 0 ]
   wn_args
-  prompt=${RUN_ARGS[-1]}
+  prompt=$(worker_rules "Deploy steps")
   [[ "$prompt" == *"Run a read-only check (a status, a log, a version, a GET) yourself: it is no deploy step, so never type it in the pane below."* ]]
 }
 
@@ -676,7 +707,7 @@ login_hook() { jq -c '.hooks.SessionStart[]? | select(.hooks[0].command | endswi
   start
   [ "$status" -eq 0 ]
   wn_args
-  prompt=${RUN_ARGS[-1]}
+  prompt=$(worker_rules "Deploy steps")
   [[ "$prompt" == *"When rex-pane type refuses the pane below, do not open another pane: ask the user to free the pane below, and end your turn."* ]]
 }
 
@@ -687,7 +718,7 @@ login_hook() { jq -c '.hooks.SessionStart[]? | select(.hooks[0].command | endswi
   [ "$status" -eq 0 ]
   wn_args
   [[ "${RUN_ARGS[-1]}" == *"You read only"* ]]
-  [[ "${RUN_ARGS[-1]}" != *"rex-pane shell"* ]]
+  [[ "${RUN_ARGS[-1]}" != *"Deploy steps,"* ]]
   auto_policy
   start auto
   [ "$status" -eq 0 ]
@@ -702,11 +733,51 @@ login_hook() { jq -c '.hooks.SessionStart[]? | select(.hooks[0].command | endswi
   [ "$status" -eq 0 ]
   wn_args
   prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"Merge, when your report waits for the merge of a PR, or when a message tells that a PR is merged or closed."* ]]
+  prompt=$(worker_rules Merge)
   [[ "$prompt" == *"When your report waits for the merge of a PR, write one line waits for merge: <PR URL> under ## Result"* ]]
   [[ "$prompt" == *"The switchboard service reads this line and tells you when the PR merges."* ]]
   [[ "$prompt" == *'A message "The PR <URL> is merged" or "The PR <URL> is closed" comes from the orchestrator.'* ]]
   [[ "$prompt" == *"First run ~/.bin/forge-find -i <PR number>"*"tell the user and do nothing else"* ]]
-  [[ "$prompt" == *"nor the base PR of your stacked PR, tell the user"*"For a merged base PR, change your stacked PR as the stacked PR rule tells."* ]]
+  [[ "$prompt" == *"nor the base PR of your stacked PR, tell the user"*"For a merged base PR, change your stacked PR as the section Stacked PR tells."* ]]
+}
+
+@test "start footer tells a task worker to write the label wait line and to check the live result (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  wn_args
+  prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"Label, when you wait for a label on a PR, for example from a deploy bot after a /deploy comment, or when a message tells that a PR has a label."* ]]
+  prompt=$(worker_rules Label)
+  [[ "$prompt" == *"When your report waits for a label on a PR, write one line waits for label: <PR URL> <label> under ## Result"* ]]
+  [[ "$prompt" == *'A message "The PR <URL> has the label <label>" comes from the orchestrator.'* ]]
+  [[ "$prompt" == *"run ~/.bin/forge-find -i <PR number> -l"*"check the live result"* ]]
+  [[ "$prompt" == *"When the label is there but the live result is not, start the report with RESULT: WAITS FOR USER and name the missing result: no new message comes while the label stays."* ]]
+}
+
+@test "start footer tells a task worker to write the review wait line and to change no code before the user agrees (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  start
+  [ "$status" -eq 0 ]
+  wn_args
+  prompt=${RUN_ARGS[-1]}
+  [[ "$prompt" == *"Waits, when your report waits for a review of a PR, or when a message tells about a review."* ]]
+  prompt=$(worker_rules Waits)
+  [[ "$prompt" == *"When your report waits for a review of a PR, write one line waits for review: <PR URL> under ## Result"* ]]
+  [[ "$prompt" == *"change no code before the user agrees"* ]]
+}
+
+@test "start footer gives an automatic worker no label wait rule (Rex)" {
+  rex_start_setup
+  rex_orchestrator "$RO" garden
+  auto_policy
+  start auto
+  [ "$status" -eq 0 ]
+  wn_args
+  [[ "${RUN_ARGS[-1]}" != *"Label,"* ]]
 }
 
 @test "start footer gives an automatic worker no merge wait rule (Rex)" {
@@ -716,5 +787,5 @@ login_hook() { jq -c '.hooks.SessionStart[]? | select(.hooks[0].command | endswi
   start auto
   [ "$status" -eq 0 ]
   wn_args
-  [[ "${RUN_ARGS[-1]}" != *"waits for merge:"* ]]
+  [[ "${RUN_ARGS[-1]}" != *"Merge,"* ]]
 }

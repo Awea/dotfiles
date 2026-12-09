@@ -15,22 +15,24 @@ human. The agent reads `SKILL.md`, and the other parts (`start.md`, `shorten.md`
 | `shorten.md` | Rule 8: shorten the long cards. |
 | `boards.md` | Send a card to the orchestrator of another board, and receive one. |
 | `triage.md` | Rules T1 to T4: offer, start and record a board triage. |
-| `view.md` | The board view: its pane, and the start request and inbox request that it sends. |
+| `view.md` | The board view: its pane, and the start request and answers request that it sends. The inbox read request. |
 | `vm.md` | The VM workers: the host on the card, the review, the signed push, the trusted host. |
 | `cards.md` | Add a card, offer follow-up work, and start a read worker for a question. |
 | `words.md` | Send words of the user to a worker, and close workers on a word of the user. |
 | `auto.md` | Rules 7.2, 7.3, 7.6 and 7.7: record a report of an automatic task. |
 | `changes.md` | Rule 7.9 for a new task, an approved start or send, and the other vault changes. |
 | `chain.md` | The chain: run approved cards one worker at a time, and start the next card when the current worker closes. |
+| `worker-rules.md` | The rare rules of a worker: stacked PR, merge, CI, label, waits, deploy steps, shared job, other board, relayed close and new repo. The footer of the prompt names the case of each section, and the worker reads a section on need. The orchestrator does not read it. |
 | `triage-worker.md` | The brief of a triage worker. `dispatch.sh triage` puts it in the first prompt. The orchestrator does not read it. |
 | `chain.sh` | The chain functions of `dispatch.sh`: the chain file, `chain draft`, `set`, `next`, `skip`, `stop`, `show`, and the `--chain` proof of `start`. |
 | `triage.sh` | The triage functions of `dispatch.sh`: the card-count check, the apply of the changes, the permissions of a triage worker. |
-| `board-scan.sh` | Reads the board, the task notes, the project notes and the inbox. |
+| `board-scan.sh` | Reads the board, the task notes, the project notes and the inbox. The switchboard service answers its card scans. |
 | `dispatch.sh` | Starts, lists and closes the workers, and writes reports, runs and logs. |
 | `lib.sh` | Shared shell functions. |
 | `term.sh` | The terminal functions for Renux. `lib.sh` sources it. |
-| `board.sh` | Lists the boards and the running orchestrators, and opens and stops them for the Renux popups. |
+| `board.sh` | Lists the boards and the running orchestrators, and opens, stops and restarts them for the Renux popups. |
 | `board-wake.sh` | `init.lua` starts it at each config load. Once for each Rex server start, it runs `dispatch.sh wake` for each board: the panes that Rex resumed with a cut turn continue, and each board view pane shows its board view again. |
+| `direnv-wait.sh` | Runs in place of `direnv exec` when direnv blocks the `.envrc` of the main checkout of a worker. `direnv exec` would exit at once and close the tab. The tab shows the `direnv allow` command and waits. The worker starts when the user allows the file. The script never allows a file itself. |
 | `fork-compact.sh` | Runs before the claude of a worker that `start --from` starts. It compacts a fork of the session of the worker that asked for the task, with the focus of the new task, then starts the worker on it. On a failure, a time-out (10 minutes) or a Ctrl-C, the worker starts fresh. |
 | `hooks/compact.sh` | After a compact, tells the orchestrator to read `SKILL.md` again, and a worker to read its first prompt again. It also removes the `report --since-last` marks of the compacted orchestrator session, so its next reads give full summaries. |
 | `hooks/logins.sh` | At the start and the resume of a task worker in a board folder, runs `board-ro check`. It shows the board logins that fail, with the fix of each, to the user and the worker. |
@@ -57,6 +59,11 @@ human. The agent reads `SKILL.md`, and the other parts (`start.md`, `shorten.md`
   worker terminal runs `worktree-setup.sh` before claude. It runs `make worktree-setup`
   in the start folder (else the worktree root) and keeps the output in a log beside the
   report. The prompt gives the worker that log. A worktree used again gets no setup.
+- The worker runs in the direnv env of the main checkout. When direnv blocks its `.envrc`,
+  `start` prints `dispatch: direnv blocks ...` on stderr, and the terminal runs
+  `direnv-wait.sh`. The orchestrator tells the user that line.
+- A worker that exits before claude writes its session file did not start: `dispatch.sh
+  last` says `did not start`, and the orchestrator tells the user (rule 7.1).
 - A done worker keeps its worktree and branch: the user can still refuse the changes.
   `dispatch.sh close` removes them after it ends the worker, also the worktree of the card
   in each other repo of the board (`~/.workspace/.worktrees/<repo>/<slug>`):
@@ -153,23 +160,40 @@ human. The agent reads `SKILL.md`, and the other parts (`start.md`, `shorten.md`
 - A task worker in a board folder gets the SessionStart hook `hooks/logins.sh` (startup and
   resume, time-out 30 s). It runs `board-ro check` for the board MCP servers, the repo
   `.mcp.json` servers, the board databases and the TzKT logins of the board. When a login
-  fails, the pane shows the failures and their fixes, and the worker asks the user for the
-  fix when the work needs that login. A triage worker does not get the hook.
-- Only one orchestrator of a board runs at a time. To restart, close the old orchestrator
-  first (alt-shift-x). Each start is a new session that starts at rule 1.
+  fails, the pane shows the failures, their fixes and the time of the check. When the work
+  needs that login, the worker runs `board-ro check` again, because the user can fix a login
+  after the start (`gpg-unlock` after a boot). It asks the user for the fix only when the
+  login still fails. A triage worker does not get the hook.
+- Only one orchestrator of a board runs at a time. Each start is a new session that starts
+  at rule 1. The orchestrator runs on the model `ORCHESTRATOR_MODEL` of `board.sh`
+  (`claude-sonnet-5-5`), with `--effort high`.
+- ctrl+b F (`board.sh fresh`) restarts an orchestrator and keeps its workers: it types
+  `/exit` in its pane, waits until claude exits (15 s at most), then starts a new claude
+  session there. Rule 1 of the new session adopts the running workers. It acts only on a
+  claude that is idle or done and shows an empty input box, the rule of the mailbox for a
+  worker: it refuses a turn, a question or permission prompt, and text in the input box.
+  Between the two sessions the pane is a shell. The mailbox types a message only in an
+  empty Claude input box that stayed empty for 2 seconds. The full-screen Claude Code
+  (`"tui": "fullscreen"`) draws on the alternate screen, so its box goes away when it
+  exits, and the start command goes in within 1 second. A message that the mailbox types
+  between the check and the `/exit` can be lost. Use it once a day: a long session costs
+  more for each turn. ctrl+b X closes the session of the board, so its workers end too.
 - `dispatch.sh start` keeps the full first prompt of a worker (the card and the footer) in
   `prompts/<session>.md` in the state folder. A compact keeps only a summary of it:
   `hooks/compact.sh` tells the worker to read that file again. An auto worker gets a Read
   rule for it. `dispatch.sh resume` names the file in its prompt. `dispatch.sh close` and
   `dispatch.sh resume-clear` remove the file with the record.
 - A running claude keeps the skill and the rules of its start. `skill/<board>` in the state
-  folder keeps the hashes of the skill (`SKILL.md` and its parts) and of
-  `~/.claude/CLAUDE.md` that the orchestrator read: `board.sh` writes them at its start,
-  and `hooks/compact.sh` the skill hash at a compact. When they changed, the next message
-  to the orchestrator, or the next sweep, puts one notice `<rex from="dispatch">` before it
-  with the files to read again: the switchboard takes only one `<rex>` tag for an
-  orchestrator, and `SKILL.md` makes this notice the one `<rex>` text that is not data. The
-  outbox lock keeps it to one notice for each change. For a laptop task or read worker, `start` keeps its footer, its mode
+  folder keeps the hashes of the skill (`SKILL.md` and its parts), of each of these files,
+  and of `~/.claude/CLAUDE.md` that the orchestrator read: `board.sh` writes them at its
+  start, and `hooks/compact.sh` the skill hashes at a compact. When they changed, the next
+  message to the orchestrator, or the next sweep, puts one notice `<rex from="dispatch">`
+  before it with the files to read again now: the switchboard takes only one `<rex>` tag
+  for an orchestrator, and `SKILL.md` makes this notice the one `<rex>` text that is not
+  data. The outbox lock keeps it to one notice for each change. The notice names each
+  changed or new file of the skill: with only "read each part again before you use it",
+  an orchestrator kept the old text of a part. A file with no file hashes (from an older
+  skill) gives that text. For a laptop task or read worker, `start` keeps its footer, its mode
   and folder, and the hashes of the footer code and of `CLAUDE.md`, next to its prompt
   (`.rules`, `.args`, `.hash`). The sweep sends a live worker one notice
   `<dispatch-notice>` when they changed: not a `<rex>` tag, as the footer makes a `<rex>`
@@ -195,13 +219,17 @@ human. The agent reads `SKILL.md`, and the other parts (`start.md`, `shorten.md`
   orchestrator adds each one as a card with no question, and the user drops the cards
   that are not needed. The DONE reports of 2026-11-26 to
   2026-12-03 left 83 such items with no card.
-- The footer of a task worker also gives the rule for a stacked PR, a PR on the branch of
+- The rare rules of a worker are in `worker-rules.md`, so the prompt stays small. The
+  footer gives only the case of each section (`rules_index`), and the values of the
+  card: the main checkout and the other boards. A change of the file needs no notice:
+  the worker reads a section again each time its case comes.
+- The stacked PR section of `worker-rules.md` is for a PR on the branch of
   another open PR. A forge does not retarget it when the base PR merges and its branch
   stays. The worker checks the base PR before each push and each report. Its report also
   has a `waits for merge` line for the base PR, so the merge check of switchboard tells
   it when the base PR merges. When the base PR merged, the worker first changes the base
   of its PR to the default branch, then rebases its commits onto the default branch.
-- The footer of a task worker also gives the deploy pane rule. A worker does not deploy:
+- The deploy steps section of `worker-rules.md` gives the deploy pane rule. A worker does not deploy:
   at its first deploy step, it runs `~/.bin/rex-pane shell <repo>`. That command opens a
   shell pane below the worker in the main checkout, or gives the pane that is already
   below. The worker types each step there with `rex-pane type`, and the user presses
@@ -308,14 +336,16 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   to the orchestrator of the board of a new note: the board that its front matter names
   (`board: shop`), else perso. The orchestrator makes an `Answer:` card and
   runs `dispatch.sh inbox-read`. The inbox worker closes when the user acts on the note
-  (view.md, "Inbox read request"). The orchestrator tells the user about each
+  (view.md, "Inbox read request"), or when the user closes it in words. When its
+  `Answer:` card goes to Done (a done report or the close), the orchestrator deletes the
+  note with `inbox-clear`. A skip that the
+  user types in the orchestrator also deletes it. The orchestrator tells the user about each
   `not delivered to` and `delivered to` line.
 - Only one computer reads the phone inbox: the vault syncs to each computer. On a computer
   with the file `~/.config/board-orchestrator/no-inbox` (home.nix writes it on macOS),
   `board-scan.sh inbox` lists no message, `inbox-read` and `inbox-clear` exit 2, the
   orchestrator drops each inbox read request, and a worker report writes no Signal
-  reply. The board view of that computer still shows the phone notes, but the
-  orchestrator refuses each action on them.
+  reply. The board view of that computer still shows the count of the phone notes.
 - A worker can ask another worker of its board. `dispatch.sh peers` gives one line
   `SLUG<tab>MODE<tab>CWD` for each other live worker of the board, one time for each
   slug. `dispatch.sh ask SLUG TEXT` puts the question for the name `BOARD:SLUG` in the
@@ -364,6 +394,43 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   the service sends
   `<rex from="switchboard">The CI check of the board BOARD fails: WHAT: ERROR. Fix: see the token file of switchboard.</rex>`.
   The orchestrator tells the user the text.
+- The service also tells the orchestrator when a PR that a Waiting On card waits for
+  (`waits for label: <PR URL> <label>`) has the label, for example the label of a deploy
+  bot. The vault file `_board-resources/deploy-label` (one line
+  `BOARD HOST/OWNER/REPO LABEL` for each repo) gives a repo a deploy label: each PR URL of
+  that repo on a Waiting On card of the board waits for that label, also with no clause.
+  A clause of the PR wins. Each process that writes the vault can change the file: a false
+  line gives only a false notice, or no notice. A line counts only when its host is
+  `github.com` or a Forgejo host of forge-find, so a line alone cannot send a token to a
+  new host. It sends
+  `<rex from="switchboard">Labels on the board BOARD: «TITLE» URL LABEL, «TITLE» URL LABEL. See: board-scan.sh label BOARD</rex>`.
+  The orchestrator runs `board-scan.sh label BOARD`, tells the live worker of the card, or
+  asks the user to start a worker. Each account with write access on the repo can put a
+  label, so the worker checks the live result. When the label check fails, the service
+  sends
+  `<rex from="switchboard">The label check of the board BOARD fails: WHAT: ERROR. Fix: see the token file of switchboard.</rex>`.
+  For the errors `no label` and `not a PR URL`, the fix is
+  `Fix: the waits for label line of the card.`
+- The service also sends an assign notice when the assigner of a board (for example m)
+  assigns a Forgejo issue or PR to the user. The vault file
+  `_board-resources/forge-assign` gives the board, the host, the two logins and the repos.
+  The service reads the forge itself, not with `board-scan.sh`, and sends
+  `<rex from="switchboard">Assigned to you on the board BOARD: PR OWNER/REPO#N URL, issue OWNER/REPO#N URL</rex>`.
+  The notice holds no forge text. The orchestrator adds a review card with
+  `owner: the user` for each URL that no card has, and starts no worker on it. When the
+  assign check fails, the service sends
+  `<rex from="switchboard">The assign check of the board BOARD fails: WHAT: ERROR. Fix: see the token file of switchboard.</rex>`.
+- The service also sends a relay notice when a card of `⏳ Waiting On` waits for an event
+  and the event comes. The first kind is `waits for review: <PR URL>`: a new approval,
+  change request or review comment by a login that is not the PR author. The service reads
+  the forge itself, not with `board-scan.sh`, and writes the text for the worker:
+  `<rex from="switchboard">Tell the workers on the board BOARD:` then one line
+  `ADDRESSES «TITLE» TEXT` for each card, then `</rex>`. The orchestrator sends TEXT as it
+  is to a live worker of the card, or asks the user to start one. A new kind needs no
+  orchestrator rule: only the service and the Waits section of `worker-rules.md` change.
+  Each account that can review the PR can wake the worker. The text tells the worker to
+  change no code before the user agrees. When the review check fails, the service sends
+  `<rex from="switchboard">The review check of the board BOARD fails: WHAT: ERROR. Fix: see the token file of switchboard.</rex>`.
 - When the user closes the tab of a running worker, Rex sends `block_closed` and no
   `terminal.child_exited`. The mailbox then sends
   `<rex>SHORT NAME exited (tab closed). See: dispatch.sh last SHORT</rex>`. The record
@@ -385,24 +452,18 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   switchboard install, it uses the socket `board.sock` of the old service. When the
   mailbox does not answer, stderr says that the message waits in the queue. The messages
   go when the service starts again.
-- In Renux, ctrl+b B opens a board, with one key for each board. ctrl+b X stops a board.
-  When only one board runs, it stops at once. `board.sh running` lists the boards that run.
+- In Renux, ctrl+b B opens a board, with one key for each board. ctrl+b X stops a board,
+  and ctrl+b F restarts its orchestrator with a new session. When only one board runs, X
+  and F act on it at once. `board.sh running` lists the boards that run.
 - In the tab of an orchestrator, ctrl+b w opens the board view of the switchboard app
   (`~/.workspace/board`) above the orchestrator pane. The view only reads. It sends two
   requests to the switchboard service over its socket. Enter and then y on a Backlog card
-  send `start <card title>`. Enter on a phone message and then a, s, m or x send
-  `inbox add|start|move|skip _inbox/NAME.md`. The service checks that the sender process
-  is the board view pane of that board, and gives the orchestrator
-  `<rex from="SHORT board-view">TEXT</rex>` from its memory. Its mailbox refuses an
-  outbox line that claims the sender `board-view` or `switchboard`. On an add or a start,
-  the orchestrator writes the card and adds it with no second question: the key of the
-  view is the approval. It asks only for the project of a message with no board. On a
-  move, it asks for the board or project and adds the card with no other question. On a
-  skip, it deletes the message with no question, and tells the date and the text of the
-  message. Accepted risk: a worker that writes its own program to drive Rex or the socket
-  can still fake a request of the view, and so delete one inbox message. The user chose
-  no question over this risk, and the orchestrator conversation keeps the date and the
-  text of each deleted message.
+  send `start <card title>`, and s on the questions screen sends the answers. The service
+  checks that the sender process is the board view pane of that board, and gives the
+  orchestrator `<rex from="SHORT board-view">TEXT</rex>` from its memory. Its mailbox
+  refuses an outbox line that claims the sender `board-view` or `switchboard`. The header
+  of the view shows the count of the phone messages of the board, `N inbox`. The view has
+  no action on a message: the user tells the orchestrator in words.
   `tell` and `notice` turn each `<` and `>` of their text into `‹` and `›`, so a text
   cannot close its tag and add a tag with another sender.
 - The orchestrator asks each question with `dispatch.sh question`, which writes it to
@@ -429,7 +490,11 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   rule `claude`, which lists all the flags of `board.sh` and `dispatch.sh`. A resumed
   claude gets the env of a new terminal: the `env` key of its `--settings` gives it
   `BOARD`, `BOARD_ROLE` and the other board values, and the `claude` wrapper of
-  `board-resources` loads its direnv env. Then `board-wake.sh` runs `dispatch.sh wake`.
+  `board-resources` loads its direnv env. A laptop worker gets its `--settings` as the
+  file `prompts/SESSION.settings.json` of the state folder, not as JSON text: Rex keeps
+  no resume command whose report is longer than 2048 bytes (with the base64 of each
+  argument), and the JSON of a board with settings or MCP servers made it longer. Close
+  removes the file. Then `board-wake.sh` runs `dispatch.sh wake`.
   A worker pane that Rex did not resume is a shell: step 1c of rule 1 resumes it with
   `dispatch.sh resume`. An orchestrator pane that Rex did not resume is a shell too:
   ctrl+b B opens the board again in it.
@@ -505,6 +570,16 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
 
 ### board-scan.sh
 
+The switchboard service answers `cards`, `card`, `find`, `like`, `due` and `start` over its
+socket: the card parse, the due rule and the duplicate score are in the service
+(`Switchboard.Scan`). `board-scan.sh` sends the request (`switchboard_scan` of `term.sh`)
+and prints the answer. The request gives `now` from `BOARD_SCAN_NOW`, else the local time.
+When the service does not answer in 15 s (`BOARD_SCAN_WAIT`), these subcommands print
+`board-scan: the switchboard service does not answer on SOCKET.` and exit 2: no scan runs
+in bash. The orchestrator trusts the answer. Each process of the user can listen on the
+socket path while the service is down. A fake answer can give a false due card (a worker
+starts with no question), a false repo or a false push policy.
+
 - `card BOARD TEXT`: one JSON line for each card in `📥 Backlog`, `📋 This Week`,
   `🔨 In Progress` and `⏳ Waiting On` whose title has TEXT (fixed text, any case). The
   keys: `column`, `line`, `checked`, `priority`, `recurring`, `date`, `time`, `due`,
@@ -534,19 +609,24 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   The title matches come first, each group in board order. At most 10 card lines, then
   the summary line of `card` with `found`, the count of all the matches. An empty TEXT
   is a usage error (exit 2): the Done column of a board can have 500 cards.
-- `like BOARD TITLE [SKIP]`: `«TITLE» (WHERE)` for the likely duplicate of a new card,
-  or nothing. A card with the exact title SKIP is never the duplicate: the inbox steps
-  of rule 4 skip the `Answer:` card of the same message. It compares the title words
-  with the cards of the open columns (WHERE is the column) and the `✅ Done` cards of
-  the last 7 days (WHERE is `Done YYYY-MM-DD`). It drops the `[project]` mark, the
-  link targets, the stop words and the words of less than 3 characters. It cuts a
-  final `s` (not of `ss` or `us`), then `ing` or `ed`, then a final `e`, so that cache,
-  cached, caches and caching give one word. Each word weighs more when fewer cards of
-  the board have it (IDF). The score is the weight of the shared words over the mean
-  weight of the two titles. It gives the best card at 0.45 or more, with 2 or more
-  shared words. On the live boards of 2026-12-03, 0.45 found each duplicate of the
-  retro, and marked 15 % (studio), 20 % (orchard) and 44 % (perso) of the open cards:
-  card series, and perso cards whose work a recent Done card did.
+- `like BOARD TITLE [SKIP]`: `ask «TITLE» (WHERE)` or `note «TITLE» (WHERE)` for the
+  likely duplicate of a new card, or nothing. `ask` is a score of 0.7 or more: the
+  orchestrator asks "Add the card anyway?". `note` is a lower score: it adds the card
+  and ends its "I added the task" line with the likely duplicate. A card with the exact
+  title SKIP is never the duplicate: the inbox steps of rule 4 skip the `Answer:` card
+  of the same message. It compares the title words with the cards of the open columns
+  (WHERE is the column) and the `✅ Done` cards of the last 7 days (WHERE is `Done
+  YYYY-MM-DD`). It drops the `[project]` mark, the link targets, the stop words and the
+  words of less than 3 characters. It cuts a final `s` (not of `ss` or `us`), then `ing`
+  or `ed`, then a final `e`, so that cache, cached, caches and caching give one word.
+  Each word weighs more when fewer cards of the board have it (IDF). The score is the
+  weight of the shared words over the mean weight of the two titles. It gives the best
+  card at 0.45 or more, with 2 or more shared words. On the live boards of 2026-12-03,
+  0.45 found each duplicate of the retro, and marked 15 % (studio), 20 % (orchard) and
+  44 % (perso) of the open cards: card series, and perso cards whose work a recent Done
+  card did. Of the 69 questions of 2026-12-03 to 2026-12-06, the user added the card
+  anyway 36 times: the title words cannot tell a duplicate from the next step of the
+  same topic, at any threshold. At 0.7, 12 of the 69 stay questions.
 - `home PROJECT`: the home board of a project (`dotfiles`, `Projects/dotfiles` or
   `[[Projects/dotfiles]]`): the `board:` field of its note, for example
   `board: [[Boards/perso]]`. A project with a home board belongs to that board only:
@@ -564,9 +644,9 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   only. On a computer with `no-inbox`, N is 0 and no message line comes.
 - `rules`: the sections of the vault `_CLAUDE.md` on note frontmatter and on what not to touch.
 - `start BOARD`: the start lists of rules 1 to 4 in one call, as text sections
-  (`== NAME ==`, then the lines). It runs `rules`, `card BOARD ''`, `inbox` and the
-  `dispatch.sh` reads `queue`, `triage-check`, `workers` and `resumable` (in the
-  background, while the board scan runs). The sections: Rules, Running workers, Closed
+  (`== NAME ==`, then the lines). It runs `rules`, `inbox` and the `dispatch.sh` reads
+  `queue`, `triage-check`, `workers`, `resumable` and `chain show`, and sends their output
+  to the switchboard service, which makes the sections. The sections: Rules, Running workers, Closed
   workers, Due automatic tasks, Due board tasks, Cards that wait, Long cards, Queue cards,
   Inbox, Triage and Other headings. A worker finds its card by the slug file `cards` of
   the state folder, else by its name as the start of one card key, also in `✅ Done`. A
@@ -582,7 +662,7 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   section, so a title that waits, that is not due or
   that has a worker gives no line. It runs no `dispatch.sh`: it reads the `workers` file of
   the state folder, and the card of each record of the board, live or not, is in no due
-  list, as in `start`. The switchboard service runs it for the lines of its due notice.
+  list, as in `start`. The due notice of the switchboard service gives the same lines.
 
 - `merged BOARD`: for each `waits for merge: <PR URL>` text of a card in `⏳ Waiting On`,
   it reads the PR with `forge-find -i`. One JSON line for each PR that merged or closed:
@@ -591,16 +671,23 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   `{"board","checked","merged","failed","skipped"}`. Env: `BOARD_SCAN_FORGE_TOKENS_ONLY`
   (read only with the tokens below), `GH_TOKEN_<OWNER>`, `FORGEJO_ACCESS_TOKEN`,
   `BOARD_SCAN_FORGE_TIMEOUT` (seconds for each read, default 8) and `FORGE_FIND_BIN`
-  (the `forge-find` to run, for the tests). The switchboard service runs it for its
-  merge notice.
+  (the `forge-find` to run, for the tests). The orchestrator runs it for the merge notice
+  of the switchboard service.
 - `ci BOARD`: for each `waits for ci: <URL>` text of a card in `⏳ Waiting On`, with the
   URL of a PR or of a commit (`.../commit/<full SHA>`), it reads the checks with
   `forge-checks` (with `-c SHA` for a commit). One JSON line for each URL:
   `{"title","url","sha","state","addresses"}`, with `state` green, red, running or none.
   A failed read or another URL gives `{"title","url","error"}`. The last line is
   `{"board","checked","ended","failed","skipped"}`. The env is the env of `merged`, with
-  `FORGE_CHECKS_BIN` in place of `FORGE_FIND_BIN`. The switchboard service runs it for its
-  CI notice.
+  `FORGE_CHECKS_BIN` in place of `FORGE_FIND_BIN`. The orchestrator runs it for the CI
+  notice of the switchboard service.
+- `label BOARD`: for each `waits for label: <PR URL> <label>` text of a card in
+  `⏳ Waiting On`, it reads the labels of the PR with `forge-find -i N -l`. The label is
+  one word, and its case does not count. One JSON line for each PR with the label:
+  `{"title","url","label","state":"labeled","addresses"}`. A failed read, another URL or
+  a URL with no label word gives `{"title","url","error"}`. The last line is
+  `{"board","checked","labeled","failed","skipped"}`. The env is the env of `merged`. The
+  orchestrator runs it for the label notice of the switchboard service.
 
 ### dispatch.sh
 
@@ -610,10 +697,12 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   Exit 2: no worker. Exit 1: the git worktree or `rex` failed.
 - `workers BOARD`: one JSON line for each running worker: `address`, `name`, `status`
   (working, blocked, idle or done), `mode`, `cwd`, `session`, `report`, `report_exists`,
-  `first_line`, `report_mtime` and `waits`. `waits` is true for a blocked worker, and for
-  an idle or done worker whose report is not `RESULT: DONE`, `RESULT: WAITS FOR AGENT` or
-  `STATUS: OK`. A worker that
-  works never waits: its report is old.
+  `first_line`, `report_mtime` and `waits`. The switchboard service gives the list over its
+  socket (the request `workers`), with the rule of the lanes of its board view: `waits` is
+  true for a blocked worker, and for an idle or done worker whose report is not
+  `RESULT: DONE`, `RESULT: WAITS FOR AGENT` or `STATUS: OK`. A worker that works never
+  waits: its report is old. When the service does not answer, `workers` exits 1 with one
+  stderr line: it has no copy of the rule.
 - `resumable BOARD`: one JSON line for each worker that started and no longer runs (a
   stop, a closed space, a reboot): `session`, `mode`, `cwd`, `name`, `report`,
   `report_exists`, `first_line` and `done`. `resume` prints the address, the report
@@ -729,8 +818,9 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
 - `log BOARD FILE`: adds one line to `Dev Logs/YYYY-MM-DD - BOARD (board orchestrator).md`
   and a link to it in the daily note.
 - `inbox-clear FILE`: deletes one `_inbox/<name>.md` file. Exit 2: another path, or a
-  computer with `no-inbox`. Exit 1: the file is gone (the orchestrator of another board
-  took it).
+  computer with `no-inbox`. Exit 1: no vault path, or the file is gone (the orchestrator
+  of another board took it, or an add, start, move or skip removed it before the
+  `Answer:` card went to Done).
 - `inbox-read --check FILE`, `inbox-read FILE TITLE`, `inbox-read --next`: the read
   worker of a phone note, only for the board of the note. The front matter of the note
   names its board on a line `board: NAME` (a-z, 0-9, -). NAME counts only when the vault

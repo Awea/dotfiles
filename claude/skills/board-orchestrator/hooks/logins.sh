@@ -15,15 +15,18 @@ else
   code=1
 fi
 [ "$code" -eq 1 ] || exit 0
-text="The start check of the board logins found these failures:
+# The user can fix a login after the start (gpg-unlock after a boot), so a failure here can
+# be old when the work needs the login.
+at=$(date -u +%H:%M)
+text="The start check of the board logins at $at UTC found these failures:
 $lines
-The user sees them in the pane: do not tell them again. Tell a failure only when your work needs that login: then give its fix in one line, ask the user to fix it, and end your turn. Do the work that does not need these logins."
+The user sees them in the pane: do not tell them again. The user can fix a login after this check. When your work needs one of these logins, run board-ro check again (or the read itself). Tell a failure only when it still fails: then give its fix in one line, ask the user to fix it, and end your turn. Do the work that does not need these logins."
 if [ "$mode" = auto ]; then
-  text="The start check of the board logins found these failures:
+  text="The start check of the board logins at $at UTC found these failures:
 $lines
-You run with no user: do not wait for one. Do the work that does not need these logins. When the work needs one, stop and write your report with STATUS: STOP, and one line for each login that you need, with its fix."
+You run with no user: do not wait for one. Do the work that does not need these logins. When the work needs one, run board-ro check again. When it still fails, stop and write your report with STATUS: STOP, and one line for each login that you need, with its fix."
 fi
-jq -n --arg m "Board logins fail:
+jq -n --arg m "Board logins fail at $at UTC:
 $lines" --arg t "$text" \
   '{systemMessage: $m, hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $t}}'
 exit 0

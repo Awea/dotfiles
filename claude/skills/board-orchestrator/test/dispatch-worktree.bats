@@ -165,7 +165,8 @@ PAGE="Fix login bug in the signup page"
   start task "$REPO" "$PAGE"
   [ "$status" -eq 0 ]
   rex_args window-new 2
-  [[ "${RUN_ARGS[-1]}" == *"worktree add -b fix-login-bug-in-the-signup-2 $WTS/api/fix-login-bug-in-the-signup-2 origin/HEAD,"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"(push policy ask, worktree $WTS/api/fix-login-bug-in-the-signup-2, base origin/HEAD)"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"worktree add -b fix-login-bug-in-the-signup-2 <worktree> <base>,"* ]]
 }
 
 @test "start task takes another folder when the name is used by something else" {
@@ -208,14 +209,29 @@ PAGE="Fix login bug in the signup page"
 
 @test "start task loads the direnv environment of the main checkout" {
   printf 'use flake\n' >"$REPO/.envrc"
-  mkdir -p "$BATS_TEST_TMPDIR/bin"
-  printf '#!/bin/sh\n' >"$BATS_TEST_TMPDIR/bin/direnv"
-  chmod +x "$BATS_TEST_TMPDIR/bin/direnv"
-  PATH="$BATS_TEST_TMPDIR/bin:$PATH" start
+  # lib.sh puts ~/.local/bin before /usr/bin: the fake goes there. It gives no status.
+  mkdir -p "$HOME/.local/bin"
+  printf '#!/bin/sh\n' >"$HOME/.local/bin/direnv"
+  chmod +x "$HOME/.local/bin/direnv"
+  start
   [ "$status" -eq 0 ]
   rex_args window-new
   [ "$(arg_after direnv)" = exec ]
   [ "$(arg_after exec)" = "$REPO" ]
+}
+
+@test "start task waits in the worker tab when direnv blocks the .envrc of the main checkout" {
+  printf 'use flake\n' >"$REPO/.envrc"
+  mkdir -p "$HOME/.local/bin"
+  printf '#!/bin/sh\n[ "$1" != status ] || echo "Found RC allowed false"\n' >"$HOME/.local/bin/direnv"
+  chmod +x "$HOME/.local/bin/direnv"
+  start
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"dispatch: direnv blocks $REPO/.envrc: the worker tab waits until the user runs direnv allow $REPO."* ]]
+  rex_args window-new
+  [ "$(arg_after "$SKILL_DIR/direnv-wait.sh")" = "$REPO" ]
+  [[ "$(arg_after "$REPO")" == "$XDG_STATE_HOME"/board-orchestrator-hc/fix-login-*-direnv-wait.log ]]
+  [[ " ${RUN_ARGS[*]} " != *" exec "* ]]
 }
 
 @test "start task fails and starts nothing when git cannot make the worktree" {
@@ -254,11 +270,11 @@ board_vault() {
   rex_args window-new
   prompt=${RUN_ARGS[-1]}
   [[ "$prompt" == *"Change only the repo of your card: $REPO and its git worktrees, and the other repos of your board below. When the work needs a repo that is not in that list, do not change that repo: stop that work."* ]]
-  [[ "$prompt" == *"The other repos of your board: $OTHER (push policy ask, worktree $WTS/api/fix-login)."* ]]
-  [[ "$prompt" == *"run git -C $OTHER worktree add -b fix-login $WTS/api/fix-login origin/HEAD, or use that worktree when it exists."* ]]
+  [[ "$prompt" == *"The other repos of your board: $OTHER (push policy ask, worktree $WTS/api/fix-login, base origin/HEAD)."* ]]
+  [[ "$prompt" == *"run git -C <repo> worktree add -b fix-login <worktree> <base>, with the worktree and the base of that repo, or use that worktree when it exists."* ]]
   [[ "$prompt" == *"Follow the push policy of that repo, not the policy of your card. Give the PR"* ]]
   [[ "$prompt" == *"Each push policy: allow, push and open a PR; ask, push, open, close or edit a PR only when the user asks, and never write a comment or a review on the forge; deny, missing or invalid, do not push"* ]]
-  [ "$(grep -o "$OTHER " <<<"$prompt" | wc -l)" -eq 2 ]
+  [ "$(grep -o "$OTHER " <<<"$prompt" | wc -l)" -eq 1 ]
   [[ "$prompt" != *"$BATS_TEST_TMPDIR/notes"* ]]
   [[ "$prompt" != *"$BATS_TEST_TMPDIR/gone"* ]]
   [[ "$prompt" != *"$BATS_TEST_TMPDIR/work"* ]]
@@ -271,7 +287,7 @@ board_vault() {
   start
   [ "$status" -eq 0 ]
   rex_args window-new
-  [[ "${RUN_ARGS[-1]}" == *"worktree add -b fix-login $WTS/api/fix-login HEAD,"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"(push policy ask, worktree $WTS/api/fix-login, base HEAD)"* ]]
 }
 
 @test "start task from a linked worktree does not list the card repo as another repo" {

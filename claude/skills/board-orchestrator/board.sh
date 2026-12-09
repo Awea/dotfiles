@@ -5,6 +5,8 @@
 #   board.sh running       JSON [board] of the boards whose orchestrator runs
 #   board.sh open BOARD    show the orchestrator of BOARD, start it when it does not run
 #   board.sh stop BOARD    close the session of the orchestrator of BOARD
+#   board.sh fresh BOARD   exit the idle orchestrator of BOARD and start a new claude
+#                          session in its pane: the workers keep running
 #
 # A board is a file Boards/*.md in the vault with the line "kanban-plugin: board", and
 # not a Syncthing conflict copy (sync_conflict). The orchestrator is a claude in the session "BOARD orchestrator", and a record file of
@@ -18,6 +20,7 @@ here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 source "$here/lib.sh"
 
 ORCHESTRATOR_AUTOCOMPACT=200k
+ORCHESTRATOR_MODEL=claude-sonnet-5-5
 
 fail() {
   printf 'board.sh: %s\n' "$1" >&2
@@ -34,8 +37,8 @@ claude_command() {
   # One shell word in single quotes: easier to read in the pane than the %q form.
   settings=$(jq -cn --arg b "$1" '{env: {BOARD: $b, BOARD_ROLE: "orchestrator"}}')
   settings="'${settings//\'/\'\\\'\'}'"
-  printf '%sclaude --effort high --autocompact %s -n %s-orchestrator --settings %s -- %s\n' \
-    "$prefix" "$ORCHESTRATOR_AUTOCOMPACT" "$(board_slug "$1")" "$settings" "$args"
+  printf '%sclaude --model %s --effort high --autocompact %s -n %s-orchestrator --settings %s -- %s\n' \
+    "$prefix" "$ORCHESTRATOR_MODEL" "$ORCHESTRATOR_AUTOCOMPACT" "$(board_slug "$1")" "$settings" "$args"
 }
 
 # space_text WHAT: the error text for a session. WHAT is open, none or close.
@@ -58,15 +61,15 @@ boards() {
   done
 }
 
-# with_lock BOARD COMMAND...: run COMMAND while no other open or stop of BOARD runs. A
-# lock folder, not flock: a Mac has no flock without Homebrew.
+# with_lock BOARD COMMAND...: run COMMAND while no other open, stop or fresh of BOARD runs.
+# A lock folder, not flock: a Mac has no flock without Homebrew.
 with_lock() {
   local lock tries=50
   lock="$(state_dir)/board-$(board_slug "$1").lock"
   shift
   until mkdir "$lock" 2>/dev/null; do
     tries=$((tries - 1))
-    [ "$tries" -gt 0 ] || fail "another start or stop of this board runs ($lock)"
+    [ "$tries" -gt 0 ] || fail "another start, stop or fresh of this board runs ($lock)"
     sleep 0.1
   done
   # The path goes into the trap text: the local variable is gone when the trap runs.
@@ -92,10 +95,68 @@ start_in() {
     [ $((now - ${typed#* })) -lt "$TYPED_SECONDS" ]; then
     return 0
   fi
-  term_label "$addr" "board.typed=$pid $now" || fail "rex did not label $addr"
+  type_start "$addr" "$board" "$pid"
+}
+
+# type_start ADDR BOARD PID: type the start command of the orchestrator of BOARD in the
+# shell PID of ADDR, and keep "PID EPOCH" in the label board.typed.
+type_start() {
+  term_label "$1" "board.typed=$3 $(date +%s)" || fail "rex did not label $1"
   # The new claude reads the skill and CLAUDE.md: a later change gives it a notice.
-  skill_seen "$board" || true
-  term_send "$addr" "$(claude_command "$board" "$addr")" || fail "rex did not start claude in $addr"
+  skill_seen "$2" || true
+  term_send "$1" "$(claude_command "$2" "$1")" || fail "rex did not start claude in $1"
+}
+
+# fresh_ready ADDR BOARD: fail unless the claude of ADDR is idle or done and shows an empty
+# input box: the rule of the mailbox for a worker. An Enter in a permission prompt or a
+# question can pick an option.
+fresh_ready() {
+  local json state prompt
+  json=$(term_get "$1") || fail "rex gives no terminal $1"
+  state=$(jq -r '.status.state // empty' <<<"$json")
+  case "$state" in
+    idle | done) ;;
+    working) fail "the orchestrator of $2 works: try again at the end of its turn" ;;
+    blocked) fail "the orchestrator of $2 waits for an answer in its pane: answer it first" ;;
+    *) fail "the orchestrator of $2 has no agent status: see its pane" ;;
+  esac
+  prompt=$(term_prompt_state "$1")
+  case "$prompt" in
+    empty) ;;
+    typed) fail "the orchestrator of $2 has text in the input box: send or clear it first" ;;
+    *) fail "the orchestrator of $2 shows no input box: see its pane" ;;
+  esac
+}
+
+# EXIT_SECONDS: the time that fresh gives the old claude to exit after /exit.
+EXIT_SECONDS=${BOARD_EXIT_SECONDS:-15}
+
+# fresh_board BOARD: a new claude session for the orchestrator of BOARD, in the same pane.
+# The workers are windows of the session of that pane, so they keep running, and rule 1
+# of the new session adopts them. Only an idle claude with an empty input box exits: a
+# turn or a text of the user is not cut.
+fresh_board() {
+  local board=$1 addr json start
+  addr=$(orchestrator_of "$board") || fail "no orchestrator of the board $board runs"
+  json=$(term_get "$addr") || fail "rex gives no terminal $addr"
+  if [ "$(jq -r '.foreground.name // empty' <<<"$json")" != claude ]; then
+    term_focus_pane "$addr" || fail "Renux did not show $addr"
+    start_in "$addr" "$board" "$json"
+    return 0
+  fi
+  # The pane first: the key shows a result at once. The checks come after it, just before
+  # the send, as the mailbox can type a message in the meantime.
+  term_focus_pane "$addr" || fail "Renux did not show $addr"
+  fresh_ready "$addr" "$board"
+  term_send "$addr" /exit || fail "rex did not send /exit to $addr"
+  start=$SECONDS
+  while json=$(term_get "$addr") && [ "$(jq -r '.foreground.name // empty' <<<"$json")" = claude ]; do
+    [ $((SECONDS - start)) -lt "$EXIT_SECONDS" ] || fail "claude did not exit in $addr: see its pane"
+    sleep "${BOARD_REX_POLL:-0.5}"
+  done
+  [ -n "$json" ] || fail "rex gives no terminal $addr"
+  # No TYPED_SECONDS check: claude ran in this shell, so no start command waits in it.
+  type_start "$addr" "$board" "$(jq -r '.pid // empty' <<<"$json")"
 }
 
 open_board() {
@@ -160,7 +221,7 @@ case "${1:-}" in
       ! orchestrator_of "$board" >/dev/null || printf '%s\n' "$board"
     done | jq -Rn '[inputs]'
     ;;
-  open | stop)
+  open | stop | fresh)
     board="${2:-}"
     [ -n "$board" ] || { printf 'usage: board.sh %s BOARD\n' "$1" >&2; exit 2; }
     err=$(term_ping 2>&1) || fail "${err%%$'\n'*}"
@@ -168,12 +229,14 @@ case "${1:-}" in
       # No grep -q in a pipe: it stops early, boards gets SIGPIPE, and pipefail fails.
       grep -qxF -- "$board" <<<"$(boards)" || fail "no board $board in the vault"
       with_lock "$board" open_board "$board"
+    elif [ "$1" = fresh ]; then
+      with_lock "$board" fresh_board "$board"
     else
       with_lock "$board" stop_board "$board"
     fi
     ;;
   *)
-    printf 'usage: board.sh boards|running|open BOARD|stop BOARD\n' >&2
+    printf 'usage: board.sh boards|running|open BOARD|stop BOARD|fresh BOARD\n' >&2
     exit 2
     ;;
 esac

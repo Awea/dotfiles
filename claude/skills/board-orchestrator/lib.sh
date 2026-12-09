@@ -142,12 +142,14 @@ board_lib_dir=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # vault_path: the vault folder, from OBSIDIAN_VAULT_PATH, else the vault folder of this OS
 # (claude/vault-path.sh) when it exists. A hook of Claude Code or a Rex key can run with no
-# OBSIDIAN_VAULT_PATH.
+# OBSIDIAN_VAULT_PATH. A Claude keeps the env of its start: after a move of the vault, its
+# OBSIDIAN_VAULT_PATH names a folder that is gone.
 vault_path() {
   local path=${OBSIDIAN_VAULT_PATH:-}
+  [ -d "$path" ] || path=""
   if [ -z "$path" ]; then
     # shellcheck source=../../vault-path.sh source-path=SCRIPTDIR
-    path=$(. "$board_lib_dir/../../vault-path.sh" && printf '%s' "$OBSIDIAN_VAULT_PATH")
+    path=$(OBSIDIAN_VAULT_PATH="" && . "$board_lib_dir/../../vault-path.sh" && printf '%s' "$OBSIDIAN_VAULT_PATH")
     [ -d "$path" ] || path=""
   fi
   [ -n "$path" ] || return 1
@@ -263,6 +265,17 @@ push_policy() {
     done
   done
   printf 'missing\n'
+}
+
+# envrc_blocked DIR: exit 0 when direnv does not allow the .envrc of DIR. direnv exec then
+# exits at once with an error. The "Found RC allowed" value of direnv status is false in
+# old direnv, 1 (not allowed) or 2 (denied) since direnv 2.33. An unknown status is not
+# blocked.
+envrc_blocked() {
+  local allowed
+  [ -f "$1/.envrc" ] && command -v direnv >/dev/null 2>&1 || return 1
+  allowed=$(cd -- "$1" && direnv status 2>/dev/null | sed -n 's/^Found RC allowed //p' | head -n 1)
+  case $allowed in false | 1 | 2) return 0 ;; *) return 1 ;; esac
 }
 
 # claude_dir: the config folder of Claude Code.
@@ -491,15 +504,32 @@ text_hash() {
 # and its parts, each *.md of the skill folder but README.md and triage-worker.md. Exit 1
 # when the folder has no SKILL.md.
 skill_hash() {
-  local dir f h
-  dir=$board_lib_dir
-  [ -f "$dir/SKILL.md" ] || return 1
-  h=$(for f in "$dir"/*.md; do
-    case "${f##*/}" in README.md | triage-worker.md) continue ;; esac
+  local f h
+  [ -f "$board_lib_dir/SKILL.md" ] || return 1
+  h=$(skill_files | while IFS= read -r f; do
     printf '%s\n' "${f##*/}"
     cat "$f"
   done | text_hash) || return 1
   printf '%s\n' "${h:0:12}"
+}
+
+# skill_files: the path of each file of skill_hash, one on each line.
+skill_files() {
+  local f
+  for f in "$board_lib_dir"/*.md; do
+    case "${f##*/}" in README.md | triage-worker.md | worker-rules.md) continue ;; esac
+    printf '%s\n' "$f"
+  done
+}
+
+# skill_parts: one line "NAME HASH" for each file of skill_hash, HASH 12 hex characters of
+# its text, so that a notice can name the files that changed.
+skill_parts() {
+  local f h
+  skill_files | while IFS= read -r f; do
+    h=$(text_hash <"$f") || return 1
+    printf '%s %s\n' "${f##*/}" "${h:0:12}"
+  done
 }
 
 # claude_hash: 12 hex characters of the text of ~/.claude/CLAUDE.md, the rules of each claude.
@@ -511,12 +541,13 @@ claude_hash() {
 }
 
 # rules_hash: 12 hex characters of the code that writes the board rules of a worker prompt:
-# the functions footer, ask_text and close_text of dispatch.sh and rex_tell_cmd of term.sh,
-# with no comment line.
+# the functions footer, ask_text, close_text and rules_index of dispatch.sh and
+# rex_tell_cmd of term.sh, with no comment line. A worker reads worker-rules.md on need, so
+# a change of that file needs no notice.
 rules_hash() {
   local dir h
   dir=$board_lib_dir
-  h=$(awk '/^(footer|ask_text|close_text|rex_tell_cmd)\(\) \{/ { on = 1 }
+  h=$(awk '/^(footer|ask_text|close_text|rules_index|rex_tell_cmd)\(\) \{/ { on = 1 }
     on && $0 !~ /^[[:space:]]*#/ { print }
     on && /^}/ { on = 0 }
     /^rex_tell_cmd\(\) \{.*\}$/ { on = 0 }' "$dir/dispatch.sh" "$dir/term.sh" | text_hash) || return 1
@@ -524,22 +555,22 @@ rules_hash() {
 }
 
 # skill_file BOARD: the file "SKILL_HASH CLAUDE_HASH" of the skill and the CLAUDE.md that
-# the orchestrator of BOARD read.
+# the orchestrator of BOARD read, then the lines of skill_parts.
 skill_file() { printf '%s/skill/%s\n' "$(state_dir)" "$(board_slug "$1")"; }
 
 # skill_seen BOARD [skill]: the orchestrator of BOARD read the skill and CLAUDE.md now: write
 # their hashes. With skill, it read only the skill: keep the CLAUDE.md hash of the file.
 skill_seen() {
-  local f s c old_s="" old_c=""
+  local f s c p old_s="" old_c=""
   f=$(skill_file "$1")
-  s=$(skill_hash) && c=$(claude_hash) || return 1
+  s=$(skill_hash) && c=$(claude_hash) && p=$(skill_parts) || return 1
   if [ "${2:-}" = skill ] && [ -f "$f" ]; then
     read -r old_s old_c <"$f" || true
     c=${old_c:-$c}
   fi
   mkdir -p "${f%/*}"
   # A new file and a mv: a reader never sees a half-written file.
-  printf '%s %s\n' "$s" "$c" >"$f.$$" && mv -f "$f.$$" "$f"
+  printf '%s %s\n%s\n' "$s" "$c" "$p" >"$f.$$" && mv -f "$f.$$" "$f"
 }
 
 # skill_notice BOARD: when the skill or CLAUDE.md changed since the orchestrator of BOARD read
@@ -547,7 +578,7 @@ skill_seen() {
 # hashes with skill_seen once the notice is queued. With no file, the time of the read is
 # not known: write the hashes and print nothing.
 skill_notice() {
-  local f s c old_s="" old_c="" text=""
+  local f s c old_s="" old_c="" text="" names
   f=$(skill_file "$1")
   s=$(skill_hash) && c=$(claude_hash) || return 1
   if [ ! -f "$f" ]; then
@@ -555,8 +586,23 @@ skill_notice() {
     return 1
   fi
   read -r old_s old_c <"$f" || true
-  [ "$old_s" = "$s" ] ||
-    text="The board-orchestrator skill changed since you read it (skill $old_s to $s). Read ~/.claude/skills/board-orchestrator/SKILL.md again now, and read each part again before you use it."
+  if [ "$old_s" != "$s" ]; then
+    text="The board-orchestrator skill changed since you read it (skill $old_s to $s)."
+    # An orchestrator reads a part again only when the notice names it: with "read each
+    # part again before you use it", it keeps the old text of a part.
+    names=""
+    if [ -n "$(sed -n 2p "$f")" ]; then
+      names=$(skill_parts | awk 'NR == FNR { if (FNR > 1) old[$1] = $2; next } old[$1] != $2 { print $1 }' "$f" - |
+        LC_ALL=C sort | sed 's|^|~/.claude/skills/board-orchestrator/|' | paste -s -d ' ' -)
+      # Only a removed part: SKILL.md tells which parts are left.
+      names=${names:-"~/.claude/skills/board-orchestrator/SKILL.md"}
+    fi
+    if [ -n "$names" ]; then
+      text="$text Read these files again now: $names."
+    else
+      text="$text Read ~/.claude/skills/board-orchestrator/SKILL.md again now, and read each part again before you use it."
+    fi
+  fi
   [ "$old_c" = "$c" ] ||
     text="$text${text:+ }~/.claude/CLAUDE.md changed since your start (CLAUDE.md $old_c to $c). Read it again now."
   [ -n "$text" ] || return 1

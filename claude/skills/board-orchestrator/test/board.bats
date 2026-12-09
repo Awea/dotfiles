@@ -105,7 +105,7 @@ rex_term() {
 @test "restart is no command: Rex resumes the orchestrator" {
   board restart home block:00000000-0000-0000-0000-000000000007
   [ "$status" -eq 2 ]
-  [[ "$output" == "usage: board.sh boards|running|open BOARD|stop BOARD" ]]
+  [[ "$output" == "usage: board.sh boards|running|open BOARD|stop BOARD|fresh BOARD" ]]
 }
 
 @test "open only shows the shell when open typed the command there a moment ago (Rex)" {

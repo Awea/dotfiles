@@ -35,6 +35,45 @@ base_setup() {
 
 setup() { base_setup; }
 
+# fake_socket REPLY: start the fake switchboard service on SWITCHBOARD_SOCKET in the
+# background. It answers REPLY to each client. The caller kills SOCK_PID.
+fake_socket() {
+  "$SKILL_DIR/test/fake-switchboard-socket" "$SWITCHBOARD_SOCKET" "$1" &
+  SOCK_PID=$!
+  local i
+  for i in $(seq 50); do [ -S "$SWITCHBOARD_SOCKET" ] && return 0; sleep 0.1; done
+  return 1
+}
+
+# fake_scan: start the fake scan socket of the switchboard service (fake-switchboard.pl) in
+# the background, on SWITCHBOARD_SOCKET in a short folder: a Unix socket path has at most
+# about 104 bytes. The test writes the answers in FAKE_SCAN_DIR. stop_scan stops it.
+fake_scan() {
+  SCAN_SOCK_DIR=$(mktemp -d /tmp/bs.XXXX)
+  export SWITCHBOARD_SOCKET="$SCAN_SOCK_DIR/s.sock" FAKE_SCAN_DIR="$BATS_TEST_TMPDIR/scan"
+  mkdir -p "$FAKE_SCAN_DIR"
+  "$SKILL_DIR/test/fake-switchboard.pl" 3>&- &
+  SCAN_PID=$!
+  local i
+  for i in $(seq 50); do [ -S "$SWITCHBOARD_SOCKET" ] && return 0; sleep 0.1; done
+  return 1
+}
+
+stop_scan() {
+  [ -z "${SCAN_PID:-}" ] || kill "$SCAN_PID" 2>/dev/null || true
+  [ -z "${SCAN_SOCK_DIR:-}" ] || rm -rf "$SCAN_SOCK_DIR"
+}
+
+# fake_card COLUMN TITLE CONTEXT: add a card line to the card answer of the fake scan
+# socket, with the fields that merged, ci and label read.
+fake_card() {
+  jq -cn --arg col "$1" --arg t "$2" --arg c "$3" \
+    '{column: $col, title: $t, title_line: "- [ ] **\($t)**", context_line: "\t\($c)"}' >>"$FAKE_SCAN_DIR/card.out"
+}
+
+# scan_requests: the requests of the fake scan socket, one JSON line each.
+scan_requests() { cat "$FAKE_SCAN_DIR/requests.log" 2>/dev/null || true; }
+
 # calls PATTERN: the logged calls that match PATTERN (grep -E).
 calls() { grep -E -- "$1" "$FAKE_LOG" || true; }
 
@@ -45,6 +84,12 @@ has_arg() {
   return 1
 }
 
+# worker_rules SECTION: the text of SECTION of worker-rules.md on one line, from its
+# heading to the next heading.
+worker_rules() {
+  awk -v h="## $1" '/^## / { on = ($0 == h) } on' "$SKILL_DIR/worker-rules.md" | tr '\n' ' ' | tr -s ' '
+}
+
 # arg_after FLAG: the element after the first FLAG in RUN_ARGS.
 arg_after() {
   local i
@@ -52,6 +97,14 @@ arg_after() {
     [ "${RUN_ARGS[$i]}" != "$1" ] || { printf '%s\n' "${RUN_ARGS[$((i + 1))]}"; return 0; }
   done
   return 1
+}
+
+# worker_settings: the settings of the worker in RUN_ARGS. A laptop worker gets them as a
+# file (settings_file), a VM worker as the JSON text.
+worker_settings() {
+  local v
+  v=$(arg_after --settings) || return 1
+  if [ -f "$v" ]; then cat "$v"; else printf '%s\n' "$v"; fi
 }
 
 # repo_with_push_policy DIR: a repo folder with an allow push policy.

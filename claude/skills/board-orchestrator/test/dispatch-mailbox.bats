@@ -26,15 +26,6 @@ teardown() {
 
 dispatch() { run bash "$SKILL_DIR/dispatch.sh" "$@"; }
 
-# fake_socket REPLY: start the fake service socket in the background.
-fake_socket() {
-  "$SKILL_DIR/test/fake-switchboard-socket" "$SWITCHBOARD_SOCKET" "$1" &
-  SOCK_PID=$!
-  local i
-  for i in $(seq 50); do [ -S "$SWITCHBOARD_SOCKET" ] && return 0; sleep 0.1; done
-  return 1
-}
-
 mailbox() { bash -c 'source "$1/term.sh"; switchboard_mailbox "$2"' _ "$SKILL_DIR" "$1"; }
 
 @test "switchboard_mailbox is true when the service says true" {

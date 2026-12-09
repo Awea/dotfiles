@@ -158,7 +158,7 @@ vm_board() {
   run ! grep -qE -e '--mcp-config|logins\.sh|BOARD_ORCHESTRATOR|BOARD_RESOURCES|SECRET|board-ro|board-resources' <<<"$all"
   run ! grep -qF "$HOME/.claude/skills" <<<"$all"
   run ! grep -qE 'The vault is at|rex-pane|rex-job|push policy|other repos' <<<"$all"
-  settings=$(arg_after --settings)
+  settings=$(worker_settings)
   [ "$(jq -r '.env.BOARD_VM' <<<"$settings")" = 1 ]
   [ "$(jq -r '.env.BOARD_SLUG' <<<"$settings")" = fix-login ]
   grep -qF 'Bash(/home/awea/.local/share/board-orchestrator-skill/dispatch.sh tell *)' <<<"$all"
@@ -425,13 +425,6 @@ vm_started() {
   [ "$(grep -c 'vm-teardown:' "$log")" -eq 3 ]
 }
 
-@test "workers lists a live VM worker" {
-  vm_started
-  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" workers garden
-  [ "$status" -eq 0 ]
-  [ "$(jq -r .address <<<"$output")" = "$ADDR" ]
-}
-
 @test "resume restarts a VM worker on its host" {
   vm_started
   sess=$(cut -f5 "$XDG_STATE_HOME/board-orchestrator-hc/workers")
@@ -640,15 +633,25 @@ start_mac() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" start task "$R
   [ "$status" -eq 0 ]
   p=$(cat "$MACROOT"/Users/awea/.local/share/board-orchestrator-skill/prompts/*.md)
   grep -qF 'The push policy of your card repo is allow.' <<<"$p"
-  grep -qF 'waits for merge: <PR URL>' <<<"$p"
-  grep -qF 'forge-checks' <<<"$p"
+  grep -qF 'Some rules are in /Users/awea/.local/share/board-orchestrator-skill/worker-rules.md.' <<<"$p"
+  grep -qF 'Merge, when your report waits for the merge of a PR' <<<"$p"
+  grep -qF 'CI, after each push to a PR' <<<"$p"
+  grep -qF 'Relayed close, when the user tells you to close another worker' <<<"$p"
+  grep -qF 'Stacked PR, when you open' <<<"$p"
+  grep -qF 'Label, when you wait for a label' <<<"$p"
+  grep -qF 'Waits, when your report waits for a review of a PR' <<<"$p"
+  grep -qF 'Shared job, before you run a long job' <<<"$p"
+  mapfile -d '' RUN_ARGS <"$FAKE_DIR/host-mac/rex-window-new-1.args"
+  has_arg "Read(//Users/awea/.local/share/board-orchestrator-skill/worker-rules.md)"
+  ! has_arg "Read(/$HOME/.claude/skills/ok/SKILL.md)" || false
+  [ -f "$MACROOT/Users/awea/.local/share/board-orchestrator-skill/worker-rules.md" ]
   grep -qF 'Change only the repo of your card: /Users/awea/.workspace/app and its git worktrees.' <<<"$p"
   grep -qF '/Users/awea/.local/share/board-orchestrator-skill/dispatch.sh tell "report fix-login /Users/awea/.local/state/board-orchestrator-hc/fix-login-' <<<"$p"
   grep -qF '/Users/awea/.local/share/board-orchestrator-skill/dispatch.sh tell "close fix-login"' <<<"$p"
   grep -qF 'Fix the login bug.' <<<"$p"
   # vm-teardown.sh reads the branch from the worktree: a rename is safe.
   grep -qF 'Rename the branch with git branch -m when the repo wants another name.' <<<"$p"
-  run ! grep -qE 'sandbox-vm\.md|Never push|sandbox-handoff|The vault is at|/home/awea|Start a worker in' <<<"$p"
+  run ! grep -qE 'sandbox-vm\.md|Never push|sandbox-handoff|The vault is at|/home/awea|Start a worker in|Deploy steps,|Other board,|New repo,' <<<"$p"
   run ! grep -qF "$HOME/" <<<"$p"
 }
 
@@ -657,7 +660,7 @@ start_mac() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" start task "$R
   start_mac
   [ "$status" -eq 0 ]
   mapfile -d '' RUN_ARGS <"$FAKE_DIR/host-mac/rex-window-new-1.args"
-  settings=$(arg_after --settings)
+  settings=$(worker_settings)
   deny=$(jq -r '.permissions.deny[]' <<<"$settings")
   grep -qxF 'Edit(//Users/awea/.local/state/board-orchestrator-hc/rex/**)' <<<"$deny"
   grep -qxF 'Edit(//Users/awea/.local/state/board-orchestrator-hc/workers)' <<<"$deny"
@@ -672,7 +675,7 @@ start_mac() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" start task "$R
   start_mac
   [ "$status" -eq 0 ]
   mapfile -d '' RUN_ARGS <"$FAKE_DIR/host-mac/rex-window-new-1.args"
-  settings=$(arg_after --settings)
+  settings=$(worker_settings)
   [ "$(jq -r '.env.BOARD_VM' <<<"$settings")" = 1 ]
   [ "$(jq -r '.env.BOARD_VM_TRUSTED' <<<"$settings")" = 1 ]
   printf -- '---\nkanban-plugin: board\nvm-workers: true\n---\n\n## 🔨 In Progress\n\n' >"$OBSIDIAN_VAULT_PATH/Boards/garden.md"
@@ -680,7 +683,7 @@ start_mac() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" start task "$R
   [ "${lines[3]}" = sandbox-demo-01 ]
   [ "$status" -eq 0 ]
   mapfile -d '' RUN_ARGS <"$FAKE_DIR/host-sandbox-demo-01/rex-window-new-1.args"
-  settings=$(arg_after --settings)
+  settings=$(worker_settings)
   [ "$(jq -r '.env.BOARD_VM_TRUSTED // "none"' <<<"$settings")" = none ]
 }
 
@@ -824,7 +827,7 @@ mac_started() {
   grep -q 'vm-setup.sh https://github.com/me/app.git app fix-login master /Users/awea/.local/state/board-orchestrator-hc/fix-login-resume-vm-setup.log' "$FAKE_LOG"
   [ "$(printf '%s\n' "$output" | sed -n 4p)" = mac ]
   mapfile -d '' RUN_ARGS <"$(ls "$FAKE_DIR"/host-mac/rex-window-new-*.args | tail -1)"
-  [ "$(jq -r '.env.BOARD_VM_TRUSTED' <<<"$(arg_after --settings)")" = 1 ]
+  [ "$(jq -r '.env.BOARD_VM_TRUSTED' <<<"$(worker_settings)")" = 1 ]
 }
 
 @test "close of a trusted worker runs vm-teardown.sh on its worktree in the home of the host" {

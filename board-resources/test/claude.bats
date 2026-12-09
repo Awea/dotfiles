@@ -216,4 +216,11 @@ SH
   : >"$FAKE_LOG"
   run claude --resume x --settings '{"env":{"BOARD_RESOURCES_OFF":"1"}}'
   [ -z "$(grep -- "--mcp-config" "$FAKE_LOG")" ]
+  # A laptop worker gets its settings as a file: its resume command stays short for Rex.
+  printf '{"env":{"BOARD_RESOURCES_OFF":"1"}}\n' >"$BATS_TEST_TMPDIR/s.json"
+  : >"$FAKE_LOG"
+  run claude --resume x --settings "$BATS_TEST_TMPDIR/s.json" --mcp-config /x/r-mcp.json
+  [ -z "$(grep -- "alpha/mcp.json" "$FAKE_LOG")" ]
+  [ -z "$(grep -- "alpha/settings.json" "$FAKE_LOG")" ]
+  grep -qx /x/r-mcp.json "$FAKE_LOG"
 }

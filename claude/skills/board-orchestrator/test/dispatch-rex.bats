@@ -68,6 +68,8 @@ queued_to() { tail -n 1 "$OUTBOX" | jq -r .to; }
   report=$(sed -n 2p <<<"$output")
   [[ "$prompt" == *"run: $HOME/.claude/skills/board-orchestrator/dispatch.sh tell \"report fix-login $report\""* ]]
   [[ "$prompt" == *"dispatch.sh tell \"close fix-login\""* ]]
+  [[ "$prompt" == *"Shared job, before you run a long job, for example a wait for a deploy or a build."* ]]
+  prompt=$(worker_rules "Shared job")
   [[ "$prompt" == *"Run a long job"* ]]
   [[ "$prompt" == *"~/.bin/rex-job <job> <dir> -- <command>"* ]]
   [[ "$prompt" == *"rex wait -s <session> <block> --for 3600s --json"* ]]
@@ -86,12 +88,37 @@ queued_to() { tail -n 1 "$OUTBOX" | jq -r .to; }
   report=$(sed -n 2p <<<"$output")
   session=$(awk -F '\t' 'END { print $5 }' "$STATE/workers")
   rex_args window-new
-  env=$(arg_after --settings | jq -c .env)
+  env=$(worker_settings | jq -c .env)
   expected=$(jq -cn --arg s "$session" --arg o "$O" \
     '{BOARD: "garden", BOARD_ROLE: "worker", BOARD_SESSION: $s, BOARD_NAME: "fix-login",
       BOARD_ORCHESTRATOR: $o, BOARD_RESOURCES_OFF: "1"}')
   [ "$env" = "$expected" ]
   [ -n "$report" ]
+}
+
+@test "start gives the settings as a file, so that Rex keeps the resume command" {
+  # Rex drops a resume report of more than 2048 bytes, with the base64 of each argument:
+  # the worker then comes back as a shell after a server restart.
+  rex_orchestrator "$O" garden
+  export REX_BLOCK="$O"
+  start
+  [ "$status" -eq 0 ]
+  session=$(awk -F '\t' 'END { print $5 }' "$STATE/workers")
+  rex_args window-new
+  f=$(arg_after --settings)
+  [ "$f" = "$STATE/prompts/$session.settings.json" ]
+  [ "$(jq -r .env.BOARD_ROLE "$f")" = worker ]
+  jq -e '.permissions.deny | length > 0' "$f"
+  # The command that the claude hook reports: from claude to the -- before the prompt.
+  bytes=0 on=""
+  for a in "${RUN_ARGS[@]}"; do
+    [ "$a" != claude ] || on=1
+    [ -n "$on" ] || continue
+    [ "$a" != -- ] || break
+    bytes=$((bytes + $(printf '%s' "$a" | base64 -w0 | wc -c) + 1))
+  done
+  [ "$bytes" -gt 0 ]
+  [ $((bytes + 120)) -lt 2048 ]
 }
 
 @test "start gives the worker the deny rules of the state files" {
@@ -106,7 +133,7 @@ queued_to() { tail -n 1 "$OUTBOX" | jq -r .to; }
     '["Edit(/\($s)/rex/**)", "Edit(/\($s)/questions-*)", "Edit(/\($s)/queue/**)", "Edit(/\($s)/orchestrator-*)",
       "Edit(/\($s)/workers)", "Edit(/\($s)/approved/**)", "Edit(/\($s)/prompts/**)",
       "Edit(/\($c)/projects/*/*.jsonl)", "Edit(/\($v)/_inbox/**)"]')
-  got=$(arg_after --settings | jq -c '.permissions.deny')
+  got=$(worker_settings | jq -c '.permissions.deny')
   [ "$(jq -c --argjson e "$expected" '. as $g | $e | all(. as $r | $g | index($r) != null)' <<<"$got")" = true ]
 }
 
@@ -120,7 +147,7 @@ queued_to() { tail -n 1 "$OUTBOX" | jq -r .to; }
   start auto
   [ "$status" -eq 0 ]
   rex_args window-new
-  got=$(arg_after --settings | jq -c '.permissions.deny')
+  got=$(worker_settings | jq -c '.permissions.deny')
   jq -e --arg r "Edit(/$HOME/.claude/projects/*/*.jsonl)" 'index($r) != null' <<<"$got"
   jq -e 'map(select(test("_inbox"))) | length == 0' <<<"$got"
 }
@@ -131,7 +158,7 @@ queued_to() { tail -n 1 "$OUTBOX" | jq -r .to; }
   start
   [ "$status" -eq 0 ]
   rex_args window-new
-  got=$(arg_after --settings | jq -c '.permissions.deny')
+  got=$(worker_settings | jq -c '.permissions.deny')
   jq -e --arg r "Edit(/$CLAUDE_CONFIG_DIR/projects/*/*.jsonl)" 'index($r) != null' <<<"$got"
 }
 
@@ -416,6 +443,17 @@ tell_worker() {
   [ -f "$f2" ]
 }
 
+@test "close removes the settings file of the worker" {
+  rex_orchestrator "$O" garden
+  rex_worker "$W" garden s1
+  rex_status "$W" idle
+  f=$(prompt_file s1 'Fix the login bug.')
+  printf '{}\n' >"${f%.md}.settings.json"
+  dispatch close "$W"
+  [ "$status" -eq 0 ]
+  [ ! -e "${f%.md}.settings.json" ]
+}
+
 @test "close sweeps the ended jobs and the unused resources in the background" {
   rex_orchestrator "$O" garden
   rex_worker "$W" garden s1
@@ -551,6 +589,17 @@ compose" ]
   dispatch last "$W"
   [ "$status" -eq 0 ]
   [ "$output" = "Done, see the PR." ]
+}
+
+@test "last of an exited worker with no session file says that it did not start" {
+  rex_orchestrator "$O" garden
+  rex_worker "$W" garden s1
+  grep -v -F "\"block_id\":\"$W\"" "$FAKE_DIR/rex/blocks.jsonl" >"$FAKE_DIR/rex/b.tmp"
+  mv "$FAKE_DIR/rex/b.tmp" "$FAKE_DIR/rex/blocks.jsonl"
+  rm "$STATE/rex/$W.json"
+  dispatch last "${W: -8}"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"did not start: claude wrote no session s1"* ]]
 }
 
 @test "last of a block with no workers line says no agent" {
@@ -703,16 +752,36 @@ setup_runs() {
   [ -f "$STATE/rex/$W.json" ]
 }
 
-@test "workers lists a worker while its worktree-setup runs" {
-  setup_runs
-  dispatch workers garden
-  [ "$status" -eq 0 ]
-  [ "$(jq -r .address <<<"$output")" = "$W" ]
-}
-
 @test "resumable drops a worker block whose worktree-setup ended and left a shell" {
   setup_runs
   printf 'worktree-setup: exit 0\n' >>"$STATE/fix-login-1-worktree-setup.log"
+  dispatch resumable garden
+  [ "$status" -eq 0 ]
+  [ -n "$(calls 'api call block.close')" ]
+}
+
+@test "resumable keeps a worker block while its direnv-wait waits, and drops it after" {
+  rex_orchestrator "$O" garden
+  rex_worker "$W" garden s1
+  cp "$SKILL_DIR/test/fixtures/rex/process-setup.json" "$FAKE_DIR/rex/process-$W.json"
+  printf 'direnv-wait: pid %s wait for direnv allow /x\n' "$$" >"$STATE/fix-login-1-direnv-wait.log"
+  dispatch resumable garden
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ -z "$(calls 'api call block.close')" ]
+  printf 'direnv-wait: exit 0\n' >>"$STATE/fix-login-1-direnv-wait.log"
+  dispatch resumable garden
+  [ "$status" -eq 0 ]
+  [ -n "$(calls 'api call block.close')" ]
+}
+
+@test "resumable drops a worker block whose direnv-wait died with no exit line" {
+  rex_orchestrator "$O" garden
+  rex_worker "$W" garden s1
+  cp "$SKILL_DIR/test/fixtures/rex/process-setup.json" "$FAKE_DIR/rex/process-$W.json"
+  # A pid that ended: the pid of a finished child shell.
+  pid=$(bash -c 'echo $$')
+  printf 'direnv-wait: pid %s wait for direnv allow /x\n' "$pid" >"$STATE/fix-login-1-direnv-wait.log"
   dispatch resumable garden
   [ "$status" -eq 0 ]
   [ -n "$(calls 'api call block.close')" ]

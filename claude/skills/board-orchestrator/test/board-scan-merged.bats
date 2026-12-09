@@ -1,7 +1,9 @@
 #!/usr/bin/env bats
 
 bats_require_minimum_version 1.5.0
-# Tests for board-scan.sh merged. A fake vault and a fake forge-find in the test folder.
+# Tests for board-scan.sh merged. A fake vault, a fake switchboard service and a fake
+# forge-find in the test folder.
+load helper
 
 setup() {
   PLUGIN_DIR="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
@@ -33,17 +35,17 @@ fi
 FAKE
   chmod +x "$FORGE_FIND_BIN"
   unset GH_TOKEN FORGEJO_ACCESS_TOKEN BOARD_SCAN_FORGE_TOKENS_ONLY
+  fake_scan
+  : >"$FAKE_SCAN_DIR/card.out"
 }
 
-# Write the board main with the Waiting On cards given as "title|context" pairs.
+teardown() { stop_scan; }
+
+# The card answer of the fake switchboard service: the Waiting On cards given as
+# "title|context" pairs.
 make_board() {
-  {
-    printf -- '---\nkanban-plugin: board\n---\n\n## ⏳ Waiting On\n\n'
-    local c
-    for c in "$@"; do
-      printf -- '- [ ] 🟢 **[alpha] %s**\n\t%s\n' "${c%%|*}" "${c#*|}"
-    done
-  } >"$V/Boards/main.md"
+  local c
+  for c in "$@"; do fake_card "⏳ Waiting On" "[alpha] ${c%%|*}" "${c#*|}"; done
 }
 
 state() { printf "%s" "$5" >"$FAKE_FORGE/$1_$2_$3_$4"; }
@@ -68,7 +70,7 @@ scan() { "$PLUGIN_DIR/board-scan.sh" merged main; }
 
 @test "merged ignores a PR link with no fixed text and a fixed text outside Waiting On" {
   make_board "One|[PR #5](https://github.com/Awea/x/pull/5) merged."
-  printf '\n## 📥 Backlog\n\n- [ ] **[alpha] Six**\n\twaits for merge: https://github.com/Awea/x/pull/6\n' >>"$V/Boards/main.md"
+  fake_card "📥 Backlog" "[alpha] Six" "waits for merge: https://github.com/Awea/x/pull/6"
   run scan
   [ "$status" -eq 0 ]
   [ "${#lines[@]}" -eq 1 ]

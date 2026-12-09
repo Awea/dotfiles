@@ -18,10 +18,19 @@ setup() {
 vault() { run bash -c 'source "$1/lib.sh" && vault_path' _ "$PLUGIN_DIR"; }
 
 @test "vault_path prints OBSIDIAN_VAULT_PATH when it is set" {
-  export OBSIDIAN_VAULT_PATH=/x/vault
+  export OBSIDIAN_VAULT_PATH="$BATS_TEST_TMPDIR/vault"
+  mkdir -p "$OBSIDIAN_VAULT_PATH"
   vault
   [ "$status" -eq 0 ]
-  [ "$output" = /x/vault ]
+  [ "$output" = "$BATS_TEST_TMPDIR/vault" ]
+}
+
+@test "vault_path prints the vault of this OS when OBSIDIAN_VAULT_PATH is not a folder" {
+  mkdir -p "$HOME/second-brain/.git"
+  export OBSIDIAN_VAULT_PATH="$BATS_TEST_TMPDIR/gone"
+  vault
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/second-brain" ]
 }
 
 @test "vault_path prints the vault folder of this OS when the variable is not set" {

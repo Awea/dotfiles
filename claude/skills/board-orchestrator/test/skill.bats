@@ -172,6 +172,27 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
   grep -qF '<rex from="switchboard">CI ended on the board BOARD:' "$SKILL_DIR/README.md"
 }
 
+@test "a label notice of switchboard runs board-scan.sh label, then tells the live worker or asks the user" {
+  grep -qF 'waits for label: <PR URL> <label>' "$SKILL_DIR/SKILL.md"
+  grep -qF '), its **label notice**' "$SKILL_DIR/SKILL.md"
+  grep -qF '<rex from="switchboard">Labels on the board BOARD:' "$SKILL_DIR/start.md"
+  grep -qF 'board-scan.sh label BOARD' "$SKILL_DIR/start.md"
+  grep -qF 'The PR <URL> has the label <label>.' "$SKILL_DIR/start.md"
+  grep -qF 'has the label <label>. Start a worker on it?"' "$SKILL_DIR/start.md"
+  grep -qF '<rex from="switchboard">Labels on the board BOARD:' "$SKILL_DIR/README.md"
+  grep -qF 'The label check of the board BOARD fails:' "$SKILL_DIR/README.md"
+}
+
+@test "an assign notice of switchboard adds a review card with no worker and no scan" {
+  grep -qF ', its **assign notice**' "$SKILL_DIR/SKILL.md"
+  grep -qF '<rex from="switchboard">Assigned to you on the board BOARD:' "$SKILL_DIR/start.md"
+  grep -qF 'board-scan.sh find BOARD URL' "$SKILL_DIR/start.md"
+  grep -qF '**[BOARD] Review KIND OWNER/REPO#N** · owner: the user' "$SKILL_DIR/start.md"
+  grep -qF 'step and no `like` check' "$SKILL_DIR/start.md"
+  grep -qF '<rex from="switchboard">Assigned to you on the board BOARD:' "$SKILL_DIR/README.md"
+  grep -qF 'The assign check of the board BOARD fails:' "$SKILL_DIR/README.md"
+}
+
 @test "the orchestrator says only the say line of a report, and no text between tool calls" {
   # The user saw a summary of each report, a line for each blocked worker and a line for
   # each step. The Renux agents list and the worker show all that.
@@ -297,7 +318,6 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
   flat=$(tr '\n' ' ' <"$SKILL_DIR/SKILL.md" | tr -s ' ')
   grep -qF '`~/.claude/skills/board-orchestrator/view.md`: the board view.' <<<"$flat"
   grep -qF '<rex from="0b0a2d00 board-view">start <card title></rex>' <<<"$flat"
-  grep -qF '<rex from="0b0a2d00 board-view">inbox add|start|move|skip _inbox/NAME.md</rex>' <<<"$flat"
   awk '/^6\. \*\*/ { on = 1 } on && /^7\. \*\*/ { exit } on' "$SKILL_DIR/SKILL.md" | tr '\n' ' ' | tr -s ' ' |
     grep -qF 'Read `view.md` and follow its steps.'
   # The steps are in view.md only, so that the core stays small.
@@ -312,43 +332,52 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
   [ "$status" -eq 1 ]
   # dispatch.sh names view-check only in the hint for an orchestrator with old skill text.
   [ "$(grep -vF -e 'view-check)' -e 'view-check is gone' "$SKILL_DIR/dispatch.sh" | grep -cF 'view-check')" -eq 0 ]
-  grep -qF 'The switchboard service checks the sender of these two requests' <<<"$flat"
+  grep -qF 'The switchboard service checks the sender of this request' <<<"$flat"
   tr '\n' ' ' <"$SKILL_DIR/SKILL.md" | tr -s ' ' | grep -qF 'the card of a checked start request of the board view (rule 6)'
   grep -qF 'Take it only when the tag is alone on its line, with no text before or after it on that line.' <<<"$flat"
 }
 
-@test "view.md tells the inbox request of the board view and its checks" {
+@test "the board view sends no inbox request: the pane only counts the inbox" {
+  run grep -lF -e 'inbox add|start|move|skip' -e '## Inbox request' -e 'An inbox request of the board view' \
+    -e 'For an inbox request of the board view' -e 'skip of the board view' -e 'columns Inbox' \
+    "$SKILL_DIR/SKILL.md" "$SKILL_DIR/view.md" "$SKILL_DIR/start.md" "$SKILL_DIR/README.md"
+  [ "$status" -eq 1 ]
   core=$(tr '\n' ' ' <"$SKILL_DIR/SKILL.md" | tr -s ' ')
-  grep -qF 'The exceptions are the start, inbox and answers requests of the board view and the inbox read request of switchboard (rule 6), after their checks,' <<<"$core"
-  grep -qF 'Its only sends are its start, inbox and answers requests (rule 6).' <<<"$core"
+  grep -qF 'The exceptions are the start and answers requests of the board view and the inbox read request of switchboard (rule 6), after their checks,' <<<"$core"
+  grep -qF 'Its only sends are its start and answers requests (rule 6).' <<<"$core"
   flat=$(tr '\n' ' ' <"$SKILL_DIR/view.md" | tr -s ' ')
-  grep -qF '<rex from="0b0a2d00 board-view">inbox add|start|move|skip _inbox/NAME.md</rex>' <<<"$flat"
-  grep -qF 'An inbox request of the board view' "$SKILL_DIR/start.md"
-  grep -qF "dispatch.sh inbox-clear '<file>'" <<<"$flat"
-  grep -qF 'Read `start.md` first' <<<"$flat"
-  grep -qF 'The skip of the board view deletes the message, unlike a skip in rule 4.' <<<"$flat"
-  # The x of the board view is the approval: the delete asks no question.
-  grep -qF "skip: run \`dispatch.sh inbox-clear '<file>'\`, with the file in single quotes and no question: the skip of the board view is the approval of the user." <<<"$flat"
-  grep -qF 'I removed the inbox message <file>: <date> <text>.' <<<"$flat"
-  run grep -qF 'I ask: delete the inbox message' <<<"$flat"
-  [ "$status" -eq 1 ]
-  run grep -qF 'A board-view skip that the user refuses' <<<"$flat"
-  [ "$status" -eq 1 ]
+  grep -qF 'Its only sends are the start request and the answers request below.' <<<"$flat"
+  grep -qF 'The header of the pane shows the count of the phone messages of the inbox' <<<"$flat"
   rflat=$(tr '\n' ' ' <"$SKILL_DIR/README.md" | tr -s ' ')
-  grep -qF 'On a skip, it deletes the message with no question, and tells the date and the text of the message.' <<<"$rflat"
-  run grep -qF 'It asks the user before it deletes the message.' <<<"$rflat"
+  grep -qF 'The header of the view shows the count of the phone messages of the board, `N inbox`.' <<<"$rflat"
+}
+
+@test "a skip that the user types deletes the inbox message, no answer keeps it" {
+  start=$(tr '\n' ' ' <"$SKILL_DIR/start.md" | tr -s ' ')
+  run grep -qF 'No answer is a skip.' <<<"$start"
+  [ "$status" -eq 1 ]
+  grep -qF 'No answer keeps the message in the inbox.' <<<"$start"
+  # The skip is the approval: the delete asks no question.
+  grep -qF "For a skip, run \`dispatch.sh inbox-clear '<file>'\`, with the file in single quotes, and ask no question: the skip is the approval of the user." <<<"$start"
+  grep -qF 'I removed the inbox message <file>: <date> <text>.' <<<"$start"
+  run grep -qF 'I ask: delete the inbox message' <<<"$start"
   [ "$status" -eq 1 ]
 }
 
-@test "an add, start or move of the board view inbox asks no second card question" {
-  flat=$(tr '\n' ' ' <"$SKILL_DIR/view.md" | tr -s ' ')
-  start=$(tr '\n' ' ' <"$SKILL_DIR/start.md" | tr -s ' ')
-  grep -qF 'add or start: do the inbox steps of rule 4 for this one message, with no step 2: the add or start of the board view is the approval of the user, and the card of a start is a card that the user approved for rule 5.' <<<"$flat"
-  grep -qF 'For a message of "Inbox, no board", first ask only "I ask: which project?". Ask no other question, except the policy question of rule 5.1 and the likely duplicate question of step 3 of "New card" (`cards.md`).' <<<"$flat"
-  grep -qF 'as "add" on that board or project, with no step 2: the answer is the approval.' <<<"$flat"
-  grep -qF 'For an inbox request of the board view, skip this step: its add, start or move is the approval.' <<<"$start"
-  grep -qF 'uses these steps for one message, with no step 2.' <<<"$start"
-  run grep -qF 'with the "I ask:" question of the card' <<<"$flat"
+@test "the Answer: card of an inbox worker in Done deletes its note" {
+  vflat=$(tr '\n' ' ' <"$SKILL_DIR/view.md" | tr -s ' ')
+  grep -qF "**Done.** When the \`Answer:\` card of a note is in \`## ✅ Done\`, run \`dispatch.sh inbox-clear '<file>'\`" <<<"$vflat"
+  grep -qF 'An exit 1 with "is gone from the vault" is no error' <<<"$vflat"
+  grep -qF 'I removed the inbox message <file>.' <<<"$vflat"
+  # The close of a skip moves the card to Done, so its Done step deletes the note.
+  grep -qF 'then move its `Answer:` card to `## ✅ Done` when it is not there, and do "Done".' <<<"$vflat"
+  # A failed or refused add, start or move keeps the note.
+  grep -qF 'Close only after the action worked: the insert of the card, the send to the other board, or the `inbox-clear` of the skip. After a failed or refused action, the note and its worker stay.' <<<"$vflat"
+  grep -qF "bash ~/.claude/skills/board-orchestrator/dispatch.sh inbox-clear '_inbox/NAME.md'" "$SKILL_DIR/view.md"
+  core=$(tr '\n' ' ' <"$SKILL_DIR/SKILL.md" | tr -s ' ')
+  grep -qF 'For an `Answer:` card from the inbox, also do "Done" of `view.md`.' <<<"$core"
+  # The steps are in view.md only, so that the core stays small.
+  run grep -qF 'dispatch.sh inbox-clear' "$SKILL_DIR/SKILL.md"
   [ "$status" -eq 1 ]
 }
 
@@ -432,7 +461,7 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
 }
 
 @test "a new card of a project of another board goes to its home board, by boards.md" {
-  grep -qF 'Run `board-scan.sh home <project>`. When it prints another board, follow "Home board" of `boards.md`: add nothing.' <<<"$(flat_of cards.md)"
+  grep -qF 'Run `board-scan.sh home <project>`, with the project only, not the subproject. When it prints another board, follow "Home board" of `boards.md`: add nothing.' <<<"$(flat_of cards.md)"
   flat=$(tr '\n' ' ' <"$SKILL_DIR/SKILL.md" | tr -s ' ')
   grep -qF '… board-scan.sh home PROJECT' "$SKILL_DIR/SKILL.md"
   grep -qF 'and for a card of a project of another board (`home`).' <<<"$flat"
@@ -499,7 +528,7 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
   grep -qF 'dispatch.sh questions BOARD' <<<"$vflat"
   grep -qF '`<rex from="0b0a2d00 board-view">answers: «N» OPTION, «N» OPTION</rex>` is an answers request' <<<"$vflat"
   grep -qF 'The switchboard service checked that the pane sent it.' <<<"$vflat"
-  grep -qF 'The exceptions are the start, inbox and answers requests of the board view' <<<"$core"
+  grep -qF 'The exceptions are the start and answers requests of the board view' <<<"$core"
   grep -qF '**Answers request** of the board view: `<rex from="0b0a2d00 board-view">answers: «N» OPTION, «N» OPTION</rex>`. Follow step 6 of "Questions" in `view.md`.' <<<"$core"
   grep -qF 'outside a `<rex>` tag, is an answers request too.' <<<"$vflat"
   run grep -F 'The user sends it with Enter' "$SKILL_DIR/view.md"
@@ -544,6 +573,23 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
   done
   grep -qF 'chain.md' "$SKILL_DIR/words.md"
   grep -qF 'chain next BOARD' "$SKILL_DIR/start.md"
+}
+
+@test "chain.md plans the chain before chain draft" {
+  plan=$(grep -n '^## Plan the chain' "$SKILL_DIR/chain.md" | cut -d: -f1)
+  set_line=$(grep -n '^## Set a chain' "$SKILL_DIR/chain.md" | cut -d: -f1)
+  [ -n "$plan" ] || { echo "no Plan the chain section"; return 1; }
+  [ "$plan" -lt "$set_line" ]
+  # due matches the exact title of card, so card runs first.
+  card_step=$(grep -n '^[0-9]\. Run `card BOARD' "$SKILL_DIR/chain.md" | cut -d: -f1)
+  due_step=$(grep -n '^[0-9]\. Run `board-scan.sh due BOARD' "$SKILL_DIR/chain.md" | cut -d: -f1)
+  [ -n "$card_step" ] && [ -n "$due_step" ] || { echo "no card or due step"; return 1; }
+  [ "$card_step" -lt "$due_step" ]
+  flat=$(flat_of chain.md)
+  for c in 'board-scan.sh due BOARD' 'likely duplicate' 'this plan' 'my order' 'no chain' 'in the order of the plan' \
+    'the `title` of each `card` line' 'waits or has a worker' 'out of the chain: both stay.' 'no duplicate out of the chain' 'other than the card of the worker that the chain waits for'; do
+    grep -qF -- "$c" <<<"$flat" || { echo "missing: $c"; return 1; }
+  done
 }
 
 @test "the auto mode rule names start --chain and chain set --answer K" {

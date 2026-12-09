@@ -45,7 +45,7 @@ rex_orch() {
   [ -n "$(calls '^rex -C client:c1 do session.select')" ]
   [ "$(line_of 'do session.select')" -lt "$(line_of '^rex send ')" ]
   rex_args send
-  [ "${RUN_ARGS[4]}" = 'BOARD=my\ board BOARD_ROLE=orchestrator claude --effort high --autocompact 200k -n my-board-orchestrator --settings '\''{"env":{"BOARD":"my board","BOARD_ROLE":"orchestrator"}}'\'' -- /board-orchestrator\ my\ board' ]
+  [ "${RUN_ARGS[4]}" = 'BOARD=my\ board BOARD_ROLE=orchestrator claude --model claude-sonnet-5-5 --effort high --autocompact 200k -n my-board-orchestrator --settings '\''{"env":{"BOARD":"my board","BOARD_ROLE":"orchestrator"}}'\'' -- /board-orchestrator\ my\ board' ]
   [ "$(cut -f1 "$STATE/orchestrator-my-board")" = "block:00000000-0000-0000-0000-000000000001" ]
   [ "$(cut -f2 "$STATE/orchestrator-my-board")" = "my board" ]
 }
@@ -66,7 +66,7 @@ rex_orch() {
   [ -z "$(calls '^rex new ')" ]
   rex_args send
   [ "${RUN_ARGS[3]}" = "$O" ]
-  [[ "${RUN_ARGS[4]}" == "BOARD=home BOARD_ROLE=orchestrator claude --effort high"* ]]
+  [[ "${RUN_ARGS[4]}" == "BOARD=home BOARD_ROLE=orchestrator claude --model claude-sonnet-5-5 --effort high"* ]]
   [[ "$(jq -r .typed "$STATE/rex/$O.json")" =~ ^[0-9]+\ [0-9]+$ ]]
 }
 
@@ -130,6 +130,115 @@ rex_orch() {
   board open home
   [ "$status" -eq 0 ]
   [ -z "$(calls '^rex new ')" ]
+}
+
+# exit_on_send: a rex whose send of /exit turns the claude of $O into a shell.
+exit_on_send() {
+  cat >"$BATS_TEST_TMPDIR/rex-exit" <<EOS
+#!/usr/bin/env bash
+"$SKILL_DIR/test/fake-rex" "\$@" || exit
+a=("\$@"); [ "\${a[0]:-}" != --autostart=false ] || a=("\${a[@]:1}")
+if [ "\${a[0]:-}" = send ] && [ "\${a[-1]}" = /exit ]; then
+  cp "$SKILL_DIR/test/fixtures/rex/process-shell.json" "$FAKE_DIR/rex/process-$O.json"
+fi
+EOS
+  chmod +x "$BATS_TEST_TMPDIR/rex-exit"
+  export REX_BIN="$BATS_TEST_TMPDIR/rex-exit"
+}
+
+@test "fresh on Rex shows the orchestrator, exits its idle claude, then types a new claude" {
+  rex_orch home claude
+  rex_status "$O" idle
+  screen "$PROMPT"
+  exit_on_send
+  board fresh home
+  [ "$status" -eq 0 ]
+  [ -z "$(calls '^rex new ')" ]
+  [ -z "$(calls '^rex kill ')" ]
+  [ "$(line_of 'do session.select')" -lt "$(line_of '^rex send ')" ]
+  rex_args send 1
+  [ "${RUN_ARGS[3]}" = "$O" ]
+  [ "${RUN_ARGS[4]}" = /exit ]
+  rex_args send 2
+  [ "${RUN_ARGS[3]}" = "$O" ]
+  [[ "${RUN_ARGS[4]}" == "BOARD=home BOARD_ROLE=orchestrator claude "*" -- /board-orchestrator\ home" ]]
+}
+
+@test "fresh on Rex types a new claude also when the old one started a short time ago" {
+  rex_orch home claude
+  rex_status "$O" idle
+  rex_record_file "$O" "$(jq -cn --arg t "$(jq -r .child.pid "$SKILL_DIR/test/fixtures/rex/process-shell.json") $(date +%s)" \
+    '{board:"home", role:"orchestrator", rex_session:"session:fake-1", window:"window:fake-1", typed:$t}')"
+  screen "$PROMPT"
+  exit_on_send
+  board fresh home
+  [ "$status" -eq 0 ]
+  rex_args send 2
+  [[ "${RUN_ARGS[4]}" == "BOARD=home BOARD_ROLE=orchestrator claude "* ]]
+}
+
+@test "fresh on Rex starts claude in a shell pane, as open does" {
+  rex_orch home shell
+  board fresh home
+  [ "$status" -eq 0 ]
+  rex_args send 1
+  [[ "${RUN_ARGS[4]}" == "BOARD=home BOARD_ROLE=orchestrator claude "* ]]
+  [ -z "$(calls '^rex send .* /exit$')" ]
+}
+
+@test "fresh on Rex refuses an orchestrator in a turn and sends nothing" {
+  rex_orch home claude
+  rex_status "$O" working
+  board fresh home
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the orchestrator of home works"* ]]
+  [ -z "$(calls '^rex send ')" ]
+}
+
+@test "fresh on Rex refuses an orchestrator that waits for an answer, and sends no Enter" {
+  rex_orch home claude
+  rex_status "$O" blocked "Allow Bash?"
+  screen "$PROMPT"
+  board fresh home
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"waits for an answer"* ]]
+  [ -z "$(calls '^rex send ')" ]
+}
+
+@test "fresh on Rex refuses an orchestrator that shows no input box" {
+  rex_orch home claude
+  rex_status "$O" idle
+  board fresh home
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"shows no input box"* ]]
+  [ -z "$(calls '^rex send ')" ]
+}
+
+@test "fresh on Rex refuses an orchestrator with text in its input box" {
+  rex_orch home claude
+  rex_status "$O" idle
+  screen "${PROMPT}half a question"
+  board fresh home
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"text in the input box"* ]]
+  [ -z "$(calls '^rex send ')" ]
+}
+
+@test "fresh on Rex fails and types no claude when the old claude does not exit" {
+  rex_orch home claude
+  rex_status "$O" done
+  screen "$PROMPT"
+  export BOARD_EXIT_SECONDS=1
+  board fresh home
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"claude did not exit in $O"* ]]
+  [ "$(calls '^rex send ' | wc -l)" -eq 1 ]
+}
+
+@test "fresh on Rex with no orchestrator exits 1" {
+  board fresh home
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no orchestrator"* ]]
 }
 
 @test "open on Rex names rex when typing claude fails" {

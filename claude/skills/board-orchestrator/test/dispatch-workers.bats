@@ -73,73 +73,61 @@ rex_lost() {
   fi
 }
 
-@test "workers lists a live worker of the board (Rex)" {
-  rsetup
-  rex_worker "$W" garden s1
-  rex_status "$W" idle
-  printf 'RESULT: DONE\n## Result\n' >"$STATE/fix-login-1.md"
+# wsocket REPLY: the fake switchboard socket, which answers REPLY to each client and logs
+# the request line.
+wsocket() {
+  # A Unix socket path has at most about 104 bytes: use a short folder.
+  SOCK_DIR=$(mktemp -d /tmp/bw.XXXX)
+  export SWITCHBOARD_SOCKET="$SOCK_DIR/b.sock" FAKE_SOCKET_LOG="$SOCK_DIR/log"
+  fake_socket "$1"
+}
+
+teardown() {
+  [ -z "${SOCK_PID:-}" ] || kill "$SOCK_PID" 2>/dev/null || true
+  [ -z "${SOCK_DIR:-}" ] || rm -rf "$SOCK_DIR"
+}
+
+# The rule of the worker list and its waits status is in the switchboard service, with its
+# tests. These tests check the client only.
+@test "workers prints each row of the service" {
+  wsocket '{"v":1,"workers":[{"waits":true,"address":"block:a","name":"fix-login"},{"address":"block:b","waits":false}]}'
   dispatch workers garden
   [ "$status" -eq 0 ]
-  [ "$(jq -r .address <<<"$output")" = "$W" ]
-  [ "$(jq -r .name <<<"$output")" = fix-login ]
-  [ "$(jq -r .session <<<"$output")" = s1 ]
-  [ "$(jq -r .mode <<<"$output")" = task ]
-  [ "$(jq -r .report_exists <<<"$output")" = true ]
-  [ "$(jq -r .first_line <<<"$output")" = "RESULT: DONE" ]
-  [ "$(jq -r .waits <<<"$output")" = false ]
+  [ "${lines[0]}" = '{"address":"block:a","name":"fix-login","status":null,"mode":null,"cwd":null,"session":null,"report":null,"report_exists":null,"first_line":null,"report_mtime":null,"waits":true}' ]
+  [ "$(jq -r .address <<<"${lines[1]}")" = block:b ]
+  [ "${#lines[@]}" -eq 2 ]
+  [ "$(jq -c . "$FAKE_SOCKET_LOG")" = '{"v":1,"workers":"garden"}' ]
 }
 
-@test "workers says waits for a blocked worker (Rex)" {
-  rsetup
-  rex_worker "$W" garden s1
-  rex_status "$W" blocked
-  dispatch workers garden
-  [ "$(jq -r .waits <<<"$output")" = true ]
-}
-
-@test "workers says no wait for an idle worker that waits for an agent (Rex)" {
-  rsetup
-  rex_worker "$W" garden s1
-  rex_status "$W" idle
-  printf 'RESULT: WAITS FOR AGENT\n## Result\n' >"$STATE/fix-login-1.md"
-  dispatch workers garden
-  [ "$(jq -r .first_line <<<"$output")" = "RESULT: WAITS FOR AGENT" ]
-  [ "$(jq -r .waits <<<"$output")" = false ]
-}
-
-@test "workers skips a stale record (Rex)" {
-  rsetup
-  record_worker "$W" garden s1
-  fake_block session:fake-1 "$W" window:w-1 worker claude
-  rex_record_file "$W" '{"board":"lab","role":"worker","session":"s1","rex_session":"session:fake-1"}'
+@test "workers prints nothing for a board with no live worker" {
+  wsocket '{"v":1,"workers":[]}'
   dispatch workers garden
   [ "$status" -eq 0 ]
   [ -z "$output" ]
+  [ -s "$FAKE_SOCKET_LOG" ]
 }
 
-@test "workers skips a block with another session (Rex)" {
-  rsetup
-  rex_worker "$W" garden s2
-  : >"$STATE/workers"
-  record_worker "$W" garden s1
-  dispatch workers garden
+@test "workers exits 1 when the service closes with no answer" {
+  wsocket ''
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" workers garden
+  [ "$status" -eq 1 ]
   [ -z "$output" ]
+  [ "$stderr" = "dispatch: the switchboard service does not answer: workers garden needs it." ]
 }
 
-@test "workers skips a worker that a restart replaced with a shell (Rex)" {
-  rsetup
-  rex_lost "$W" garden s1
-  dispatch workers garden
-  [ "$status" -eq 0 ]
+@test "workers exits 1 when no service listens" {
+  export SWITCHBOARD_SOCKET="$BATS_TEST_TMPDIR/none.sock"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" workers garden
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"does not answer: workers garden needs it."* ]]
+}
+
+@test "workers exits 1 on an error answer" {
+  wsocket '{"v":1,"error":"not found"}'
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" workers garden
+  [ "$status" -eq 1 ]
   [ -z "$output" ]
-}
-
-@test "workers lists a worker that the user started again in its shell (Rex)" {
-  rsetup
-  rex_lost "$W" garden s1
-  cp "$SKILL_DIR/test/fixtures/rex/process-claude.json" "$FAKE_DIR/rex/process-$W.json"
-  dispatch workers garden
-  [ "$(jq -r .address <<<"$output")" = "$W" ]
+  [[ "$stderr" == *"does not answer: workers garden needs it."* ]]
 }
 
 @test "resumable closes no block of another session (Rex)" {

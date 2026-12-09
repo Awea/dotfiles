@@ -71,7 +71,7 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   start_read
   report=$(sed -n 2p <<<"$output")
   wn_args
-  SETTINGS=$(arg_after --settings)
+  SETTINGS=$(worker_settings)
   for rule in 'Bash(git push*)' 'Bash(gh pr comment*)' 'Bash(gh pr merge*)' 'Bash(git commit*)' \
     'Bash(git -C * commit*)' mcp__forgejo__create_issue_comment 'Bash(pass show *)' \
     "Edit(/$REPO/**)" "Edit(/$OTHER/**)" "Edit(/$V/**)"; do
@@ -93,7 +93,7 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   start_read
   [ "$status" -eq 0 ]
   wn_args
-  SETTINGS=$(arg_after --settings)
+  SETTINGS=$(worker_settings)
   has_rule deny 'Bash(git push*)'
   has_rule deny 'Bash(git -C * push*)'
 }
@@ -103,7 +103,7 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   [ "$status" -eq 0 ]
   wn_args
   [ "$(arg_after --cwd)" = "$V" ]
-  SETTINGS=$(arg_after --settings)
+  SETTINGS=$(worker_settings)
   [ "$(jq --arg r "Edit(/$V/**)" '[.permissions.deny[] | select(. == $r)] | length' <<<"$SETTINGS")" -eq 1 ]
   has_rule deny "Edit(/$REPO/**)"
 }
@@ -117,9 +117,11 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   [[ "$prompt" == *"write your report to $report"* ]]
   [[ "$prompt" == *"RESULT: DONE"* ]]
   [[ "$prompt" == *"close fix-login"* ]]
-  [[ "$prompt" == *"is a relayed close"* ]]
+  [[ "$prompt" == *"Some rules are in $HOME/.claude/skills/board-orchestrator/worker-rules.md."*"Relayed close, when the user tells you to close another worker"* ]]
+  [[ "$prompt" != *"Stacked PR,"* ]]
   has_arg "Bash(bash ~/.claude/skills/board-orchestrator/dispatch.sh left)"
   has_arg "Read(/$HOME/.claude/skills/ok/SKILL.md)"
+  has_arg "Read(/$HOME/.claude/skills/board-orchestrator/worker-rules.md)"
   [[ "$prompt" == *"You read only"* ]]
   [[ "$prompt" == *"A risk choice is the choice of the user"* ]]
   [[ "$prompt" == *"$OTHER"* ]]
@@ -153,7 +155,7 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   start_read
   [ "$status" -eq 0 ]
   wn_args
-  SETTINGS=$(arg_after --settings)
+  SETTINGS=$(worker_settings)
   lacks_rule allow 'Read(//**)'
   lacks_rule deny 'Edit(//**)'
   has_rule deny "Edit(/$REPO/**)"
@@ -171,7 +173,7 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
 @test "the read worker settings deny the git calls that write a file or run a command" {
   start_read
   wn_args
-  SETTINGS=$(arg_after --settings)
+  SETTINGS=$(worker_settings)
   for rule in 'Bash(git -c *)' 'Bash(git -C * -c *)' 'Bash(git *--output*)' 'Bash(git *--upload-pack*)' \
     'Bash(git *--open-files-in-pager*)' 'Bash(git grep*-O*)' 'Bash(git add *)' 'Bash(git -C * apply *)' \
     'Bash(git cherry-pick *)' 'Bash(git -C * config *)' 'Bash(git worktree add*)' 'Bash(git -C * remote *)'; do
@@ -189,7 +191,7 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   [ "$status" -eq 0 ]
   wn_args
   [[ "${RUN_ARGS[-1]}" != *"notebook"* ]]
-  SETTINGS=$(arg_after --settings)
+  SETTINGS=$(worker_settings)
   lacks_rule allow 'Bash(board-ro *)'
   no_hooks
 }
@@ -201,7 +203,7 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   [ "$status" -eq 0 ]
   report=$(sed -n 2p <<<"$output")
   wn_args
-  SETTINGS=$(arg_after --settings)
+  SETTINGS=$(worker_settings)
   has_rule allow 'Bash(board-ro *)'
   has_rule allow mcp__cloudflare-api__search
   lacks_rule allow 'Edit(/x/**)'
@@ -216,7 +218,7 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   start_read "$REPO/sub"
   [ "$status" -eq 0 ]
   wn_args
-  SETTINGS=$(arg_after --settings)
+  SETTINGS=$(worker_settings)
   has_rule deny "Edit(/$REPO/sub/**)"
   has_rule deny "Edit(/$REPO/**)"
   has_rule allow "Read(/$REPO/**)"

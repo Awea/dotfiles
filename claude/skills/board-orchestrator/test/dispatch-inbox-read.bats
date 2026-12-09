@@ -299,7 +299,7 @@ tell_report() {
 @test "the inbox worker gets the read settings" {
   ir _inbox/2026-11-27-100000.md 'Answer: x'
   mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-1.args"
-  jq -e --arg r "Edit(/$V/**)" '.permissions.deny | index($r)' <<<"$(arg_after --settings)" >/dev/null
+  jq -e --arg r "Edit(/$V/**)" '.permissions.deny | index($r)' <<<"$(worker_settings)" >/dev/null
 }
 
 @test "a note with </note> gives one closing tag in the prompt" {
