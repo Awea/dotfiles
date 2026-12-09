@@ -1,0 +1,14 @@
+# Push the Claude usage of the vault leader host to Grafana (config.alloy next to this
+# file). make claude-usage-units copies it, vault-leader take and release start and
+# stop it.
+[Unit]
+Description=Push the Claude usage of the vault leader to Grafana
+
+[Service]
+ExecStart=%h/.nix-profile/bin/alloy run --disable-reporting --server.http.listen-addr=127.0.0.1:12346 --storage.path=%h/.local/state/claude-usage/alloy %h/.config/claude-usage/config.alloy
+Restart=on-failure
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=default.target

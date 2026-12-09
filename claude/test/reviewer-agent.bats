@@ -34,20 +34,22 @@ frontmatter() { awk '/^---$/ { n++; next } n == 1' "$AGENT"; }
   grep -q 'The main agent can reject a finding with a reason' "$AGENT"
 }
 
-@test "the global rules keep the final review and run the reviewr loop only on request" {
+@test "the global rules keep the final review and point to the review-loop skill" {
   rules="$REPO/claude/CLAUDE.md"
+  skill="$REPO/claude/skills/review-loop/SKILL.md"
   grep -q 'Run a final whole-branch review once for each branch' "$rules"
-  grep -q 'Run the review loop only when the user asks for it' "$rules"
   grep -q 'This review is the final whole-branch review of a superpowers skill.' "$rules"
-  grep -q '^description: .*When the user asks for the review loop, send each new range' "$AGENT"
-  grep -q 'presses `B`, types the short SHA of the base commit' "$rules"
-  grep -qF '`~/.config/rex/bin/reviewr-target <worktree root>`.' "$rules"
-  run grep -qF 'reviewr-target <worktree root> <' "$rules"
+  grep -qF 'Load the `review-loop` skill' "$rules"
+  run grep -qE 'Run the (review loop|Fable review) only when' "$rules"
   [ "$status" -eq 1 ]
+  grep -q '^description: .*When the user asks for the review loop, send each new range' "$AGENT"
+  grep -qx 'name: review-loop' "$skill"
+  grep -qE '^description: .*review loop.*Fable review.*by hand' "$skill"
+  grep -q 'Run the review loop only when the user asks for it' "$skill"
+  grep -q 'send the rejected findings with their reasons' "$skill"
+  grep -q 'Run the Fable review only when the user asks for it' "$skill"
   run grep -q 'replaces the final whole-branch review of a superpowers skill' "$rules"
   [ "$status" -eq 1 ]
-  grep -q 'send the rejected findings with their reasons' "$rules"
-  grep -q 'Run the Fable review only when the user asks for it' "$rules"
   run grep -q 'in the same turn as the work' "$rules"
   [ "$status" -eq 1 ]
 }
@@ -74,4 +76,21 @@ frontmatter() { awk '/^---$/ { n++; next } n == 1' "$AGENT"; }
   grep -q 'a guard that no caller needs' "$AGENT"
   grep -q 'also gives the `path:line` of the existing pattern' "$AGENT"
   grep -q '`CODING_STANDARDS.md:line` of the rule' "$AGENT"
+}
+
+@test "native execution runs no review per task" {
+  rules="$REPO/claude/CLAUDE.md"
+  grep -qF 'execution, run no review per task: the final review and the review before each push' "$rules"
+  run grep -qF 'after the per-task reviews' "$rules"
+  [ "$status" -eq 1 ]
+}
+
+@test "a reviewer of a small range runs at medium effort" {
+  rules="$REPO/claude/CLAUDE.md"
+  grep -qF '`medium` for a `reviewer` of a small range (see Verification).' "$rules"
+  grep -qF -- '- A small range has 200 inserted and deleted lines or less, the sum of the 2 numbers of' "$rules"
+  grep -qF '`git diff --shortstat <range>`. Pass `effort: "medium"` to a new `reviewer` of a small' "$rules"
+  grep -qF '200 inserted and deleted lines or less, the sum of the 2 numbers of' "$AGENT"
+  grep -qF '## A small range' "$AGENT"
+  grep -qF 'For a small range, grep the repo in step 3, not its dependencies, and do not tell in the' "$AGENT"
 }

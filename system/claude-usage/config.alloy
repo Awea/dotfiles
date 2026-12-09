@@ -1,0 +1,78 @@
+// The Alloy of the vault leader host. It pushes the Claude usage to the remote write URL
+// of the file ~/.config/claude-usage/push-url, so that the repo names no server.
+//
+//   - The plan percents: claude/statusline.sh writes plan.prom, the textfile collector
+//     reads it.
+//   - The tokens, the cost and the active time: Claude Code sends OTLP metrics to
+//     127.0.0.1:14318 (claude/otel-env.sh).
+//
+// The server sets the labels instance="leader" and job="claude" on each series. The env
+// can change the folder, the URL file and the password file, for the tests:
+//
+//   CLAUDE_USAGE_STATE_DIR      the folder of plan.prom
+//   CLAUDE_USAGE_PUSH_URL_FILE  the file of the remote write URL
+//   CLAUDE_USAGE_PASSWORD_FILE  the password of the user leader
+
+otelcol.receiver.otlp "claude" {
+	http {
+		endpoint = "127.0.0.1:14318"
+	}
+
+	output {
+		metrics = [otelcol.exporter.prometheus.claude.input]
+	}
+}
+
+otelcol.exporter.prometheus "claude" {
+	forward_to = [prometheus.relabel.claude.receiver]
+}
+
+// Another OTel program of the leader can send its metrics to this port too: only the
+// claude_code_ metrics leave the leader. Claude Code adds the account to each metric (the
+// e-mail, the user and the organization) and the full URL of the git remote, which can
+// hold a token. The panels do not use them, so they do not leave the leader.
+prometheus.relabel "claude" {
+	forward_to = [prometheus.remote_write.push.receiver]
+
+	rule {
+		action        = "keep"
+		source_labels = ["__name__"]
+		regex         = "claude_code_.+"
+	}
+
+	rule {
+		action = "labeldrop"
+		regex  = "user_.*|organization_.*|vcs_repository_url_full"
+	}
+}
+
+prometheus.exporter.unix "plan" {
+	set_collectors = ["textfile"]
+
+	textfile {
+		directory = coalesce(sys.env("CLAUDE_USAGE_STATE_DIR"), sys.env("HOME") + "/.local/state/claude-usage")
+	}
+}
+
+prometheus.scrape "plan" {
+	targets         = prometheus.exporter.unix.plan.targets
+	scrape_interval = "30s"
+	forward_to      = [prometheus.remote_write.push.receiver]
+}
+
+local.file "push_url" {
+	filename = coalesce(sys.env("CLAUDE_USAGE_PUSH_URL_FILE"), sys.env("HOME") + "/.config/claude-usage/push-url")
+}
+
+// When the server is not reachable, the WAL keeps the metrics (8 hours at most) and
+// sends them later.
+prometheus.remote_write "push" {
+	endpoint {
+		url = string.trim_space(local.file.push_url.content)
+
+		basic_auth {
+			username      = "leader"
+			password_file = coalesce(sys.env("CLAUDE_USAGE_PASSWORD_FILE"), sys.env("HOME") + "/.config/claude-usage/push-password")
+		}
+	}
+}

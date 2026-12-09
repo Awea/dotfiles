@@ -29,3 +29,29 @@ User instructions come first: `CLAUDE.md`, `AGENTS.md` and direct requests win o
 ## Claude Code
 
 When your human partner asks for a cheaper subagent-driven-development run, read `references/claude-code-tools.md` in the folder of this skill.
+
+## Our rules for the superpowers skills
+
+- Write specs and plans under `docs/`, the skill default:
+  `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md` and
+  `docs/superpowers/plans/YYYY-MM-DD-<feature>.md`.
+- Never commit a spec or a plan. Keep them as local files. When the repo does not ignore
+  them, add `**/docs/superpowers/` to `.gitignore` in a separate commit: the line
+  `docs/superpowers/` matches only at the root. A hook refuses a git add or commit of a
+  spec or plan.
+- At the execution handoff of a plan, pick native (inline) or subagent-driven execution
+  yourself. Do not ask the user which approach to use. When the user already gave an
+  approach, use it. Pick subagent-driven when the tasks are mostly independent and the
+  plan is long, or when a shipped mistake costs much. Else pick native. Tell the choice
+  and its reason in one sentence, and still ask the user to review the plan.
+- When the user approves a plan, run `~/.bin/self-compact "<focus>"` before you execute
+  it. The focus gives the plan path, the spec path, the execution choice and the
+  decisions of the user that the plan does not hold. Then end the turn with the line that
+  it prints: at the end of the turn, it types `/compact <focus>` in your pane, and after
+  the compact a line that tells you to continue. Outside Renux, it tells you to ask the
+  user for the `/compact`.
+- After native execution, the final whole-branch review of the Verification section of
+  the global `CLAUDE.md` replaces the Final Review of executing-plans. Start one
+  `reviewer` on `base..HEAD` with the goal, the plan path, the Review Focus section of
+  the plan and the `Ruling:` lines of the ledger. Do not pass a `model`: its file sets
+  it. The Fable review runs only when the user asks for it.

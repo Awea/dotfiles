@@ -40,8 +40,8 @@ the code on the default branch. Each A, B and C card has one.
 3. Fetch each repo once (`git -C <repo> fetch --prune`). Check each forge link of the
    cards once, and each PR or issue number in the card text ("PR 1219"). Done: one list
    of the PR and issue states, each with its date.
-4. Split the cards into groups of about 30, by repo. Start one Explore subagent (model
-   opus, effort high) for each group, all in one message. Give each the same brief: the
+4. Split the cards into groups of about 30, by repo. Start one Explore subagent (no
+   model, effort high) for each group, all in one message. Give each the same brief: the
    classes, the repos, the states of step 3, the checks below, and one line for each
    card: `line<TAB>class<TAB>last activity<TAB>proof<TAB>change`. Tell them to grep the
    command output: an Explore subagent cannot write a file. Done: each card has one class.

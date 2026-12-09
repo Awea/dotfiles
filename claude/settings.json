@@ -249,6 +249,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.claude/hooks/budget-warn.sh\"; [ -f \"$f\" ] || exit 0; bash \"$f\"",
+            "timeout": 5
+          }
+        ]
       }
     ]
   },

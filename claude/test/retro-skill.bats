@@ -26,3 +26,19 @@ SKILL="$REPO/claude/skills/retro/SKILL.md"
   run grep -q 'Call the Skill tool with `writing-for-agents`' "$SKILL"
   [ "$status" -eq 1 ]
 }
+
+# The retros of 11-26 to 12-04 gave cards that cost $771 (retro of 2026-12-06).
+@test "retro runs at most once in 7 days and writes the file that the check finds" {
+  grep -q 'ls ~/.local/state/board-orchestrator-hc/retro-\*.md' "$SKILL"
+  grep -q 'less than 7 days before today' "$SKILL"
+  grep -q 'read the "Not carded" list of the newest retro file' "$SKILL"
+  grep -q 'Write the retro to `~/.local/state/board-orchestrator-hc/retro-YYYY-MM-DD-<topic>.md`' "$SKILL"
+}
+
+@test "retro ranks by gain and proposes at most 5 cards, one for the small fixes" {
+  grep -q 'in order of gain' "$SKILL"
+  grep -q 'at most 5 cards' "$SKILL"
+  grep -q 'one card for all the small fixes' "$SKILL"
+  run grep -q 'in order of severity' "$SKILL"
+  [ "$status" -eq 1 ]
+}

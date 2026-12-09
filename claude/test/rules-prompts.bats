@@ -15,9 +15,10 @@ rules="$BATS_TEST_DIRNAME/../CLAUDE.md"
 
 @test "a push runs in a call of its own" {
   grep -qF -- '- Push in a call of its own, with no git commit, merge, cherry-pick, revert or am in it.' "$rules"
-  grep -qF 'For a board worker in Renux, the board-orchestrator hook `guard.sh` checks that a' "$rules"
-  grep -qF 'review saw the code of each push. When the push asks the user anyway (the ask policy),' "$rules"
-  grep -qF 'it adds the review reason to that question. Else it refuses the push and tells you how' "$rules"
+  rex="$BATS_TEST_DIRNAME/../skills/rex-workflow/SKILL.md"
+  grep -qF 'For a board worker in Renux, the board-orchestrator hook `guard.sh` checks that a' "$rex"
+  grep -qF 'review saw the code of each push. When the push asks the user anyway (the ask policy),' "$rex"
+  grep -qF 'it adds the review reason to that question. Else it refuses the push and tells you how' "$rex"
   run grep -qF 'branch policy' "$rules"
   [ "$status" -eq 1 ]
 }

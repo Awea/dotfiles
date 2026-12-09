@@ -31,10 +31,18 @@
 # reviewer): it always ends and wakes the agent, so the last line does not count, also
 # when it asks the user a question. So a question of that turn stays hidden until the
 # subagent or workflow ends: then the agent wakes, and its next end shows done. With other
-# background tasks (a shell, a monitor, a teammate) or a session cron, the last line of
-# the turn must start with "I wait for" or "I still wait for" and end on no question: a
-# dev server in a background shell never wakes the agent. With no such work, nothing
-# wakes the agent: it shows done. A StopFailure always shows done.
+# background tasks (a shell, a monitor, a teammate) or a session cron, the last sentence
+# of the turn must start with "I wait for" or "I'm waiting for" (see wait_line), and its
+# line must ask no question: a dev server in a background shell never wakes the agent.
+# With no such work, nothing wakes the agent: it shows done. A StopFailure always shows
+# done.
+#
+# A board worker (BOARD_ROLE=worker) that waits for CI or for another worker ends its turn
+# with such a wait line and no background work: the switchboard service wakes it with a
+# message. So "end" writes the record "wait" (id=wait:state=working, no app) in place of
+# the turn record, and "start" clears it. The Renux sidebar takes the most urgent record,
+# so it shows the agent as working. The other readers read only the records with an app,
+# so the switchboard still sees the agent as done and sends it the message.
 #
 # "I wait for you" (or "your") is a wait for the user, not for own work: when no background
 # subagent or workflow runs, it shows done. An agent that types a command in the pane below
@@ -47,12 +55,13 @@
 # /compact (no UserPromptSubmit), do not wait for the user.
 #
 # Known limits: an Esc interrupt fires no Stop, so the agent stays working while a
-# background shell runs. A turn that only writes text, after a Stop hook that blocks the
-# stop or after a background-task notification that wakes a turn that showed done (a
-# background shell or cron, with no "I wait for" or "I still wait for" line, or with an
-# "I wait for you" line), shows done until it ends. A "claude -p" that the agent runs in its
-# Bash tool inherits REX_BLOCK, and its Stop marks the pane of the agent done until the next
-# tool call of the agent.
+# background shell runs. A crash of a board worker that waits for CI fires no SessionEnd,
+# so its pane shows working until a new claude starts in it. A turn that only writes text,
+# after a Stop hook that blocks the stop or after a background-task notification that
+# wakes a turn that showed done (a background shell or cron, with no wait line, or with
+# an "I wait for you" line), shows done until it ends.
+# A "claude -p" that the agent runs in its Bash tool inherits REX_BLOCK, and its Stop
+# marks the pane of the agent done until the next tool call of the agent.
 #
 # A hook command has no terminal, so the script writes to the terminal of the nearest
 # parent process that has one: Claude Code. Outside Renux (REX_BLOCK not set), the script
@@ -66,6 +75,8 @@ set -u
 
 [ -n "${REX_BLOCK:-}" ] || exit 0
 mark="${XDG_STATE_HOME:-$HOME/.local/state}/claude-turn/${REX_BLOCK#block:}"
+# The mark holds the terminal on line 1 and the id of the record of "end" (turn or wait) on
+# line 2. A mark with no line 2 is of the record turn.
 # The msg that rex-summary keeps for this pane (base64, one line).
 summary="$mark.summary"
 
@@ -99,13 +110,22 @@ find_tty() {
   return 1
 }
 
-# clear_turn: clear the turn record and the mark.
+# mark_record: the id of the record that the mark tells, or nothing with no mark.
+mark_record() {
+  local id
+  [ -f "$mark" ] || return 0
+  id=$(sed -n 2p "$mark" 2>/dev/null)
+  printf '%s\n' "${id:-turn}"
+}
+
+# clear_turn: clear the record of the mark (turn or wait) and the mark.
 clear_turn() {
-  local tty
-  tty=${REX_TURN_TTY:-$(cat "$mark" 2>/dev/null)}
+  local tty id
+  tty=${REX_TURN_TTY:-$(head -n 1 "$mark" 2>/dev/null)}
+  id=$(mark_record)
   rm -f "$mark"
   [ -n "$tty" ] || return 0
-  printf '\033]7501;state=clear:id=turn\033\\%s' "$(summary_report working)" >>"$tty" 2>/dev/null
+  printf '\033]7501;state=clear:id=%s\033\\%s' "${id:-turn}" "$(summary_report working)" >>"$tty" 2>/dev/null
 }
 
 # forget_old_summary JSON: remove the kept sentence at a SessionEnd, and at a SessionStart
@@ -120,24 +140,45 @@ forget_old_summary() {
   return 0
 }
 
+# The jq defs last_line: the last line of the turn that is not empty, last_sentence: the
+# last sentence of that line, and wait_line: true when that sentence starts with "I wait
+# for", "I still wait for", "I'm waiting for" or "I am still waiting for", and the line asks
+# no question. Agents write a short state before the wait on the same line, and do not
+# always keep the words "I wait for". A wait for you, your answer, the user, a review, an
+# approval, a merge, a go-ahead or a PR "to be merged" is a wait for the user: it shows
+# done. A "?" in a link is no question.
+wait_line='def last_line: (.last_assistant_message // "") | split("\n")
+  | map(select(test("\\S"))) | (last // "");
+def last_sentence: [last_line | splits("(?<=[.!])\\s+")] | map(select(test("\\S")))
+  | (last // "");
+def wait_words: "^[\\s*_>]*I(( still)? wait|(\u0027m|\u2019m| am)( still)? waiting) for[\\s*_]+";
+def user_words: "((you|your|the user|(an? |the )?(reviews?|approvals?|merges?|confirmations?|go-ahead))\\b|.*\\bto (be )?merged?\\b)";
+def wait_line: (last_line | test("\\?(?![A-Za-z0-9%=&/#-])") | not) and (last_sentence
+  | test(wait_words; "i") and (test(wait_words + user_words; "i") | not));'
+
 # waits_for_own_work JSON: a Stop (not a StopFailure) while a background subagent or
-# workflow runs, whatever the last line says. Or a Stop whose last line starts with
-# "I wait for" or "I still wait for", not followed by "you" or "your", and asks no question, while a
+# workflow runs, whatever the last line says. Or a Stop with a wait line, while a
 # background task or a session cron can wake the agent.
 waits_for_own_work() {
-  case "$1" in *'"subagent"'* | *'"workflow"'* | *'wait for'*) ;; *) return 1 ;; esac
+  case "$1" in *'"subagent"'* | *'"workflow"'* | *'wait for'* | *'aiting for'*) ;; *) return 1 ;; esac
   command -v jq >/dev/null 2>&1 || return 1
-  jq -e '
+  jq -e "$wait_line"'
     .hook_event_name == "Stop"
     and ((.background_tasks // []) as $tasks
       | any($tasks[]; .type == "subagent" or .type == "workflow")
-        or (($tasks + (.session_crons // []) | length > 0)
-          and ((.last_assistant_message // "") | split("\n")
-               | map(select(test("\\S"))) | (last // "")
-               | test("^[\\s*_>]*I (still )?wait for\\b")
-                 and (test("^[\\s*_>]*I (still )?wait for[\\s*_]+your?\\b") | not)
-                 and (test("\\?[\\s*_`]*$") | not))))
+        or (($tasks + (.session_crons // []) | length > 0) and wait_line))
   ' <<<"$1" >/dev/null 2>&1
+}
+
+# waits_for_switchboard JSON: a Stop with a wait line of a board worker that does not name
+# the user. The switchboard service wakes it with a message, for example the end of the CI
+# or the answer of another worker. A wait for the user, for example for a merge, shows done.
+waits_for_switchboard() {
+  [ "${BOARD_ROLE:-}" = worker ] || return 1
+  case "$1" in *'wait for'* | *'aiting for'*) ;; *) return 1 ;; esac
+  command -v jq >/dev/null 2>&1 || return 1
+  jq -e "$wait_line"'.hook_event_name == "Stop" and wait_line
+    and (last_line | test("\\bthe user\\b"; "i") | not)' <<<"$1" >/dev/null 2>&1
 }
 
 case "${1:-}" in
@@ -148,10 +189,18 @@ case "${1:-}" in
       exit 0
     fi
     tty=$(find_tty) || exit 0
+    if waits_for_switchboard "$input"; then
+      id=wait state=working report=$'\033]7501;id=wait:state=working\033\\'
+    else
+      id=turn state="done" report=$'\033]7501;id=turn:state=done:app=claude-code\033\\'
+    fi
+    # Clear the record of the last end when it has the other id.
+    old=$(mark_record)
+    [ -z "$old" ] || [ "$old" = "$id" ] || report=$'\033]7501;state=clear:id='"$old"$'\033\\'"$report"
     # The mark first: with no mark, no "start" would clear the record.
-    { mkdir -p "$(dirname "$mark")" && printf '%s\n' "$tty" >"$mark"; } 2>/dev/null || exit 0
+    { mkdir -p "$(dirname "$mark")" && printf '%s\n%s\n' "$tty" "$id" >"$mark"; } 2>/dev/null || exit 0
     # One write, so the report does not mix with the output of the agent.
-    printf '\033]7501;id=turn:state=done:app=claude-code\033\\%s' "$(summary_report "done")" >>"$tty" 2>/dev/null
+    printf '%s%s' "$report" "$(summary_report "$state")" >>"$tty" 2>/dev/null
     ;;
   start)
     # The block ID stays when a new claude starts in the pane: forget the sentence of the

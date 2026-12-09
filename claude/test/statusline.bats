@@ -2,8 +2,17 @@
 # Tests for the Claude Code status line (claude/statusline.sh), its link and its setting.
 # Run: bats claude/test/
 
+bats_require_minimum_version 1.5.0
+
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 SCRIPT="$REPO/claude/statusline.sh"
+
+# The plan file and the budget file go to a temp folder, never to the real state folder.
+setup() {
+  export CLAUDE_USAGE_STATE_DIR="$BATS_TEST_TMPDIR/state"
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/xdg"
+  PLAN="$CLAUDE_USAGE_STATE_DIR/plan.prom"
+}
 
 # line JSON: the status line for the session JSON on stdin, with no color codes.
 line() { bash "$SCRIPT" <<<"$1" | sed $'s/\x1b\\[[0-9;]*m//g'; }
@@ -92,4 +101,111 @@ color() {
   run env HOME="$BATS_TEST_TMPDIR" sh -c "$cmd" <<<'{"context_window":{"context_window_size":200000}}'
   [ "$status" -eq 0 ]
   [[ "$(sed $'s/\x1b\\[[0-9;]*m//g' <<<"$output")" == "ctx 0k/200k "* ]]
+}
+
+# The plan file: the rate_limits of the status line input, for the Alloy of the leader.
+CTX='"context_window":{"context_window_size":200000,"used_percentage":23,"current_usage":{"input_tokens":46000}}'
+BOTH='"rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1765000000},"seven_day":{"used_percentage":61,"resets_at":1765400000}}'
+
+@test "the status line writes the 5-hour and 7-day percents and reset times to the plan file" {
+  run line "{$CTX,$BOTH}"
+  [ "$status" -eq 0 ]
+  [ "$output" = "ctx 46k/200k 23%" ]
+  [ "$(cat "$PLAN")" = '# TYPE claude_plan_used_percent gauge
+claude_plan_used_percent{window="five_hour"} 23.5
+claude_plan_used_percent{window="seven_day"} 61
+# TYPE claude_plan_resets_at_seconds gauge
+claude_plan_resets_at_seconds{window="five_hour"} 1765000000
+claude_plan_resets_at_seconds{window="seven_day"} 1765400000' ]
+}
+
+@test "the plan file has only the windows of the input" {
+  line "{$CTX,\"rate_limits\":{\"seven_day\":{\"used_percentage\":61,\"resets_at\":1765400000}}}" >/dev/null
+  [ "$(grep -c five_hour "$PLAN")" -eq 0 ]
+  grep -qx 'claude_plan_used_percent{window="seven_day"} 61' "$PLAN"
+  grep -qx 'claude_plan_resets_at_seconds{window="seven_day"} 1765400000' "$PLAN"
+}
+
+@test "with no rate_limits, the old plan file stays" {
+  mkdir -p "$CLAUDE_USAGE_STATE_DIR"
+  echo old >"$PLAN"
+  run line "{$CTX}"
+  [ "$output" = "ctx 46k/200k 23%" ]
+  run line "{$CTX,\"rate_limits\":null}"
+  [ "$output" = "ctx 46k/200k 23%" ]
+  run line "{$CTX,\"rate_limits\":{}}"
+  [ "$output" = "ctx 46k/200k 23%" ]
+  [ "$(cat "$PLAN")" = old ]
+}
+
+@test "with no rate_limits and no plan file, the status line writes no file" {
+  line "{$CTX}" >/dev/null
+  [ ! -e "$PLAN" ]
+  [ -z "$(ls -A "$CLAUDE_USAGE_STATE_DIR" 2>/dev/null)" ]
+}
+
+@test "a value that is not a number is left out" {
+  line "{$CTX,\"rate_limits\":{\"five_hour\":{\"used_percentage\":\"23\",\"resets_at\":1765000000},
+    \"seven_day\":{\"used_percentage\":61,\"resets_at\":null}}}" >/dev/null
+  [ "$(cat "$PLAN")" = '# TYPE claude_plan_used_percent gauge
+claude_plan_used_percent{window="seven_day"} 61
+# TYPE claude_plan_resets_at_seconds gauge
+claude_plan_resets_at_seconds{window="five_hour"} 1765000000' ]
+}
+
+@test "the status line output stays the same with rate_limits" {
+  a=$(bash "$SCRIPT" <<<"{$CTX}")
+  b=$(bash "$SCRIPT" <<<"{$CTX,$BOTH}")
+  [ "$a" = "$b" ]
+}
+
+@test "a plan folder that cannot be written does not change the line or the exit code" {
+  mkdir -p "$BATS_TEST_TMPDIR/ro"
+  chmod 500 "$BATS_TEST_TMPDIR/ro"
+  CLAUDE_USAGE_STATE_DIR="$BATS_TEST_TMPDIR/ro/state" run line "{$CTX,$BOTH}"
+  chmod 700 "$BATS_TEST_TMPDIR/ro"
+  [ "$status" -eq 0 ]
+  [ "$output" = "ctx 46k/200k 23%" ]
+}
+
+@test "the plan file write leaves no temp file" {
+  line "{$CTX,$BOTH}" >/dev/null
+  line "{$CTX,$BOTH}" >/dev/null
+  [ "$(ls -A "$CLAUDE_USAGE_STATE_DIR")" = plan.prom ]
+}
+
+# The context of the budget file tests: 46k tokens.
+STATE_INPUT='"context_window":{"context_window_size":200000,"used_percentage":23,
+  "current_usage":{"input_tokens":5000,"cache_creation_input_tokens":1000,
+  "cache_read_input_tokens":40000}}'
+
+@test "the status line writes the cost and the tokens of the session" {
+  run line "{\"session_id\":\"s-1\",\"cost\":{\"total_cost_usd\":31.2},$STATE_INPUT}"
+  [ "$status" -eq 0 ]
+  [ "$output" = "ctx 46k/200k 23%" ]
+  [ "$(cat "$XDG_STATE_HOME/claude-budget/s-1")" = "31.2 46000" ]
+  [ "$(ls -ld "$XDG_STATE_HOME/claude-budget" | cut -c1-10)" = drwx------ ]
+}
+
+@test "the status line writes no file for a bad session ID" {
+  run line "{\"session_id\":\"../x\",\"cost\":{\"total_cost_usd\":1},$STATE_INPUT}"
+  [ "$status" -eq 0 ]
+  [ "$output" = "ctx 46k/200k 23%" ]
+  [ -z "$(ls -A "$XDG_STATE_HOME/claude-budget" 2>/dev/null)" ]
+  [ ! -e "$XDG_STATE_HOME/x" ]
+}
+
+@test "the status line writes cost 0 with no cost data" {
+  run line "{\"session_id\":\"s-1\",$STATE_INPUT}"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$XDG_STATE_HOME/claude-budget/s-1")" = "0 46000" ]
+}
+
+@test "the status line prints its line when the state folder cannot be made" {
+  touch "$BATS_TEST_TMPDIR/file"
+  run --separate-stderr env XDG_STATE_HOME="$BATS_TEST_TMPDIR/file" bash "$SCRIPT" \
+    <<<"{\"session_id\":\"s-1\",$STATE_INPUT}"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"23%"* ]]
+  [ -z "$stderr" ]
 }

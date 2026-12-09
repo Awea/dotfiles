@@ -28,7 +28,7 @@ git_pre_push := $(if $(git_common),$(git_common)/hooks/pre-push)
 
 ## Create symbolic links for files/folders with a .symlink suffix
 .PHONY: links
-links: $(symlink_paths) $(sublime_links) antibody/zsh_plugins.sh $(HOME)/.config/direnv $(HOME)/.config/nix config/nix/os.conf $(HOME)/.config/zed/settings.json $(HOME)/.config/zed/keymap.json $(HOME)/.config/fresh/config.json $(HOME)/.config/fresh/themes/herdr-graphite.json $(HOME)/.config/leaf/config.toml $(HOME)/.claude/CLAUDE.md $(HOME)/.claude/rules/elixir.md $(HOME)/.claude/settings.json $(HOME)/.claude/statusline.sh $(HOME)/.claude/agents/reviewer.md $(HOME)/.claude/hooks/plugin-skill-overrides.sh $(HOME)/.claude/hooks/when-free-guard.py $(HOME)/.claude/hooks/superpowers-commit-guard.py $(HOME)/.claude/hooks/disk-search-guard.py $(HOME)/.claude/hooks/review-agent-type.sh $(HOME)/.claude/hooks/implementer-model.sh $(HOME)/.claude/hooks/plugin-file-overrides.sh $(HOME)/.claude/hooks/turn-status.sh $(HOME)/.claude/hooks/session-env.sh $(HOME)/.claude/hooks/settings-link-check.sh $(HOME)/.claude/hooks/tmp-link-guard.py $(HOME)/.claude/hooks/reviewr-follow.sh $(HOME)/.config/obsidian-second-brain/.env $(HOME)/.claude/plugin-overrides $(HOME)/.config/ghostty/config.ghostty $(HOME)/.config/ghostty/os.ghostty $(HOME)/.claude/skills/handoff $(HOME)/.claude/skills/ste-writing $(HOME)/.claude/skills/writing-for-agents $(HOME)/.claude/skills/retro $(HOME)/.claude/skills/grilling $(HOME)/.claude/skills/domain-modeling $(HOME)/.claude/skills/prototype $(HOME)/.claude/skills/wayfinder $(HOME)/.claude/skills/project-tool-check $(HOME)/.claude/skills/board-orchestrator $(HOME)/.claude/skills/ok $(HOME)/.config/rex $(git_pre_push)
+links: $(symlink_paths) $(sublime_links) antibody/zsh_plugins.sh $(HOME)/.config/direnv $(HOME)/.config/nix config/nix/os.conf $(HOME)/.config/zed/settings.json $(HOME)/.config/zed/keymap.json $(HOME)/.config/fresh/config.json $(HOME)/.config/fresh/themes/herdr-graphite.json $(HOME)/.config/leaf/config.toml $(HOME)/.claude/CLAUDE.md $(HOME)/.claude/rules/elixir.md $(HOME)/.claude/settings.json $(HOME)/.claude/statusline.sh $(HOME)/.claude/agents/reviewer.md $(HOME)/.claude/hooks/plugin-skill-overrides.sh $(HOME)/.claude/hooks/when-free-guard.py $(HOME)/.claude/hooks/superpowers-commit-guard.py $(HOME)/.claude/hooks/disk-search-guard.py $(HOME)/.claude/hooks/review-agent-type.sh $(HOME)/.claude/hooks/implementer-model.sh $(HOME)/.claude/hooks/plugin-file-overrides.sh $(HOME)/.claude/hooks/turn-status.sh $(HOME)/.claude/hooks/session-env.sh $(HOME)/.claude/hooks/settings-link-check.sh $(HOME)/.claude/hooks/tmp-link-guard.py $(HOME)/.claude/hooks/reviewr-follow.sh $(HOME)/.claude/hooks/budget-warn.sh $(HOME)/.config/obsidian-second-brain/.env $(HOME)/.claude/plugin-overrides $(HOME)/.config/ghostty/config.ghostty $(HOME)/.config/ghostty/os.ghostty $(HOME)/.claude/skills/handoff $(HOME)/.claude/skills/ste-writing $(HOME)/.claude/skills/writing-for-agents $(HOME)/.claude/skills/retro $(HOME)/.claude/skills/grilling $(HOME)/.claude/skills/domain-modeling $(HOME)/.claude/skills/prototype $(HOME)/.claude/skills/wayfinder $(HOME)/.claude/skills/project-tool-check $(HOME)/.claude/skills/board-orchestrator $(HOME)/.claude/skills/ok $(HOME)/.claude/skills/rex-workflow $(HOME)/.claude/skills/review-loop $(HOME)/.claude/skills/live-data $(HOME)/.config/rex $(git_pre_push)
 
 # Create all symlink
 # Documentation: https://www.gnu.org/software/make/manual/html_node/Automatic-Variables.html#Automatic-Variables
@@ -186,6 +186,11 @@ $(HOME)/.claude/hooks/reviewr-follow.sh:
 	@mkdir -p $(dir $@)
 	ln -s $(PWD)/claude/hooks/reviewr-follow.sh $@
 
+# PostToolUse hook: warn a session once at $30 and once at 150k context tokens
+$(HOME)/.claude/hooks/budget-warn.sh:
+	@mkdir -p $(dir $@)
+	ln -s $(PWD)/claude/hooks/budget-warn.sh $@
+
 # The obsidian-second-brain plugin reads the vault path in this file when its hook has no
 # OBSIDIAN_VAULT_PATH, for example in a Claude that Rex started. Made once: the file can
 # hold other keys of the plugin.
@@ -247,6 +252,18 @@ $(HOME)/.claude/skills/ok:
 	@mkdir -p $(dir $@)
 	ln -s $(PWD)/claude/skills/ok $@
 
+$(HOME)/.claude/skills/rex-workflow:
+	@mkdir -p $(dir $@)
+	ln -s $(PWD)/claude/skills/rex-workflow $@
+
+$(HOME)/.claude/skills/review-loop:
+	@mkdir -p $(dir $@)
+	ln -s $(PWD)/claude/skills/review-loop $@
+
+$(HOME)/.claude/skills/live-data:
+	@mkdir -p $(dir $@)
+	ln -s $(PWD)/claude/skills/live-data $@
+
 $(HOME)/.claude/skills/board-orchestrator:
 	@mkdir -p $(dir $@)
 	ln -s $(PWD)/claude/skills/board-orchestrator $@
@@ -277,6 +294,19 @@ ifeq ($(os),macos)
 else
 	@mkdir -p $(HOME)/.config/systemd/user
 	cp system/vault-sync/vault-sync.service system/vault-sync/vault-sync.timer $(HOME)/.config/systemd/user/
+	systemctl --user daemon-reload
+endif
+
+## Install the Alloy of the Claude usage, disabled: vault-leader take starts it on the leader host.
+## It reads ~/.config/claude-usage/push-url and push-password (server-playbooks, scripts/leader-push-password.sh).
+.PHONY: claude-usage-units
+claude-usage-units:
+ifeq ($(os),macos)
+	@echo "claude-usage-units: Linux only, no LaunchAgent yet"
+else
+	@mkdir -p $(HOME)/.config/systemd/user $(HOME)/.config/claude-usage
+	cp system/claude-usage/claude-usage-alloy.service $(HOME)/.config/systemd/user/
+	cp system/claude-usage/config.alloy $(HOME)/.config/claude-usage/
 	systemctl --user daemon-reload
 endif
 

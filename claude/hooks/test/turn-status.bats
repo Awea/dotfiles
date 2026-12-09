@@ -8,6 +8,8 @@ SCRIPT="$BATS_TEST_DIRNAME/../turn-status.sh"
 
 setup() {
   export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
+  # A board worker runs the tests too: its role changes the end of a wait.
+  unset BOARD BOARD_ROLE
   export REX_BLOCK=block:01a2-fake REX_TURN_TTY="$BATS_TEST_TMPDIR/tty"
   : >"$REX_TURN_TTY"
   MARK="$XDG_STATE_HOME/claude-turn/01a2-fake"
@@ -336,4 +338,184 @@ pane_end() {
   pane_end 'I wait for your go to deploy.'
   [ "$status" -eq 0 ]
   grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+# The Stop input of a board worker that ended its turn to wait for CI, with no background
+# work: the switchboard service wakes it with a message.
+ci_end() {
+  BOARD=perso BOARD_ROLE=worker hook end "$(jq -cn --arg m "${1:-I wait for the CI of https://github.com/o/r/pull/7.}" '{hook_event_name:"Stop",last_assistant_message:$m,background_tasks:[],session_crons:[]}')"
+}
+
+@test "a board worker that waits for CI with no background work shows working" {
+  ci_end
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;id=wait:state=working\033\\' ]
+  [ "$(sed -n 2p "$MARK")" = wait ]
+}
+
+@test "a board worker that waits for another worker shows working" {
+  ci_end 'I wait for the answer of signal-bot.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=wait:state=working' "$REX_TURN_TTY"
+}
+
+@test "the start after a wait for CI clears the wait record" {
+  ci_end
+  : >"$REX_TURN_TTY"
+  hook start '{"hook_event_name":"UserPromptSubmit","prompt":"The CI is green."}'
+  [ "$status" -eq 0 ]
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=wait\033\\' ]
+  [ ! -e "$MARK" ]
+}
+
+@test "a board worker that waits for the user shows done" {
+  ci_end 'I wait for your merge.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+  run grep -qF 'id=wait' "$REX_TURN_TTY"
+  [ "$status" -ne 0 ]
+}
+
+@test "a board worker wait line that ends on a question shows done" {
+  ci_end 'I wait for the CI. Can I push?'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a wait for CI outside a board worker shows done: nothing wakes the agent" {
+  BOARD_ROLE=orchestrator hook end '{"hook_event_name":"Stop","last_assistant_message":"I wait for the CI.","background_tasks":[],"session_crons":[]}'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a wait for CI after a done turn clears the turn record" {
+  hook end '{"hook_event_name":"Stop"}'
+  : >"$REX_TURN_TTY"
+  ci_end
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=turn\033\\\033]7501;id=wait:state=working\033\\' ]
+}
+
+@test "a done turn after a wait for CI clears the wait record" {
+  ci_end
+  : >"$REX_TURN_TTY"
+  hook end '{"hook_event_name":"Stop"}'
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=wait\033\\\033]7501;id=turn:state=done:app=claude-code\033\\' ]
+  [ "$(sed -n 2p "$MARK")" = turn ]
+}
+
+@test "a wait for its own job after a wait for CI clears the wait record" {
+  ci_end
+  : >"$REX_TURN_TTY"
+  hook end "$WAIT_JOB"
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=wait\033\\' ]
+  [ ! -e "$MARK" ]
+}
+
+@test "a wait for CI marks the summary record working" {
+  keep_summary
+  ci_end
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;id=wait:state=working\033\\\033]7501;id=summary:state=working:msg=UGF0Y2hlcw==\033\\' ]
+}
+
+@test "a board worker that waits for the user to merge shows done" {
+  ci_end 'I wait for the user to merge the PR.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+  run grep -qF 'id=wait' "$REX_TURN_TTY"
+  [ "$status" -ne 0 ]
+}
+
+@test "a failed turn of a board worker shows done, also after a wait line" {
+  BOARD=perso BOARD_ROLE=worker hook end '{"hook_event_name":"StopFailure","error":"server_error","last_assistant_message":"I wait for the CI of https://github.com/o/r/pull/7.","background_tasks":[],"session_crons":[]}'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+  run grep -qF 'id=wait' "$REX_TURN_TTY"
+  [ "$status" -ne 0 ]
+}
+
+@test "a wait sentence at the end of the last line keeps the agent working while its background job runs" {
+  pane_end $'Step 4 of 5.\n\nBaseline before the deploy: capital = $267.50. I\'m waiting for the deploy tick.'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+@test "a waiting line keeps the agent working while its background job runs" {
+  pane_end 'I am still waiting for job-a.'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+@test "a waiting line for your answer shows done" {
+  pane_end "Done with A. I’m waiting for your answer."
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a wait sentence after a question on the same line shows done" {
+  pane_end 'Do you agree with A? Done with B. I wait for job-a.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a line whose last sentence is no wait shows done" {
+  pane_end 'I wait for job-a. Then I deploy.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a board worker that is waiting for CI after a state on the same line shows working" {
+  ci_end "CI is still running. I'm waiting for the CI of https://github.com/o/r/pull/7."
+  [ "$status" -eq 0 ]
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;id=wait:state=working\033\\' ]
+}
+
+@test "a board worker that is waiting for the user shows done" {
+  ci_end "I'm waiting for the user to merge the PR."
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a wait line with a link that has a query keeps the agent working" {
+  pane_end 'I wait for the run of https://github.com/o/r/actions?query=branch%3Aa.'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+@test "a question in brackets before a wait sentence shows done" {
+  pane_end 'Merge it (ok?). I wait for job-a.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a wait for a review shows done, also while a background shell runs" {
+  pane_end "Pushed. I'm waiting for review."
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a board worker that waits for an approval shows done" {
+  ci_end 'I wait for approval to merge.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+  run grep -qF 'id=wait' "$REX_TURN_TTY"
+  [ "$status" -ne 0 ]
+}
+
+@test "a question in italics before a wait sentence shows done" {
+  pane_end '_Merge it?_ Done. I wait for job-a.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a board worker that waits for its PR to be merged shows done" {
+  ci_end 'I wait for the PR to be merged.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=done' "$REX_TURN_TTY"
+}
+
+@test "a board worker that waits for the CI of a merge commit shows working" {
+  ci_end 'I wait for the CI of the merge commit on main.'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=wait:state=working' "$REX_TURN_TTY"
 }

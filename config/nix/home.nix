@@ -38,6 +38,8 @@ in
     fd
     jq
     uv
+    # The Alloy of the Claude usage of the vault leader (system/claude-usage).
+    grafana-alloy
     codex
     # Apt has tmux 3.2a, too old for OSC 8 hyperlinks (tmux 3.4+).
     tmux

@@ -1,12 +1,21 @@
 #!/usr/bin/env bats
-# Tests for the Rex rules in claude/CLAUDE.md.
+# Tests for the Rex rules: the rex-workflow skill holds them, claude/CLAUDE.md points to it.
 # Run: bats claude/test/
 
-rules="$BATS_TEST_DIRNAME/../CLAUDE.md"
+rules="$BATS_TEST_DIRNAME/../skills/rex-workflow/SKILL.md"
+global="$BATS_TEST_DIRNAME/../CLAUDE.md"
+review="$BATS_TEST_DIRNAME/../skills/review-loop/SKILL.md"
 
-@test "the Rex block starts with its Renux condition, and says what to do outside Renux" {
-  grep -qF 'In Renux (`REX_BLOCK` set), use these rules.' "$rules"
-  grep -qF 'Outside Renux, run a slow command as a background Bash call' "$rules"
+@test "the global rules point to the skill in a Rex terminal, and say what to do outside Rex" {
+  grep -qF 'In a Rex terminal (`REX_BLOCK` set), load the `rex-workflow` skill' "$global"
+  grep -qF 'Outside Rex, or before the skill is loaded, run a slow command' "$global"
+  run grep -qF 'rex run -s' "$global"
+  [ "$status" -eq 1 ]
+}
+
+@test "the skill names its cases in its description" {
+  grep -qx 'name: rex-workflow' "$rules"
+  grep -qE '^description: .*REX_BLOCK.*slow command.*pane below.*open a file' "$rules"
 }
 
 @test "the Rex block has the rex run line" {
@@ -30,8 +39,8 @@ rules="$BATS_TEST_DIRNAME/../CLAUDE.md"
 }
 
 @test "the Rex block has the reviewr-target line" {
-  grep -qF '`~/.config/rex/bin/reviewr-target <worktree root>`.' "$rules"
-  run grep -qF 'reviewr-target <worktree root> <' "$rules"
+  grep -qF '`~/.config/rex/bin/reviewr-target <worktree root>`.' "$review"
+  run grep -qF 'reviewr-target <worktree root> <' "$review"
   [ "$status" -eq 1 ]
 }
 
@@ -59,17 +68,27 @@ rules="$BATS_TEST_DIRNAME/../CLAUDE.md"
   grep -qF '`rex capture -s <session> -b <block> --trim | tail -40`. Do not close a shared resource.' "$rules"
 }
 
-@test "the reviewr and job name bullets use the Renux condition" {
-  grep -qF 'In Renux (`REX_BLOCK` set), run' "$rules"
-  grep -qF 'Outside Renux, give the worktree root and the short SHA of the base' "$rules"
-  grep -qF -- '- In Renux, write the tab name of a job, not its block ID.' "$rules"
+@test "the reviewr bullets use the Renux condition" {
+  grep -qF 'In Renux (`REX_BLOCK` set), run' "$review"
+  grep -qF 'Outside Renux, give the worktree root and the short SHA of the base' "$review"
+  grep -qF 'presses `B`, types the short SHA of the base commit' "$review"
+}
+
+@test "the skill writes the tab name of a job, and the pane rules of the global replies" {
+  grep -qF -- '- Write the tab name of a job, not its block ID.' "$rules"
+  grep -qF 'When the user must run commands, type them in the pane below.' "$rules"
+  grep -qF 'A command that asks for a password also goes' "$rules"
+  grep -qF 'In Rex, type it in the pane below (`rex-workflow` skill).' "$global"
+  grep -qF 'When the user must run commands outside Rex, give all of them' "$global"
 }
 
 @test "the reviewr handoff is its own rule, for a user ask and for the end of the loop" {
-  grep -qxF '## Reviewr handoff' "$rules"
-  grep -qF 'when the user asks to review it by hand' "$rules"
-  grep -qF 'Do not check out the branch and do not change your folder for it.' "$rules"
-  grep -qF 'ends, hand the branch to the user (see Reviewr handoff).' "$rules"
+  grep -qxF '## Reviewr handoff' "$review"
+  grep -qF 'when the user asks to review it by hand' "$review"
+  grep -qF 'Do not check out the branch and do not change your folder for it.' "$review"
+  grep -qF 'ends, hand the branch to the user (see Reviewr handoff below).' "$review"
+  run grep -qF 'Reviewr handoff' "$global"
+  [ "$status" -eq 1 ]
 }
 
 @test "the Rex block has the rex-tab-name line" {

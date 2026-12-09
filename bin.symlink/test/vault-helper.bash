@@ -78,6 +78,9 @@ EOF
 echo "$name \$*" >>"\$FAKE_LOG"
 [ "$name \$1" = "launchctl print" ] && exit 113
 [ "$name \$2" = "systemctl disable" ] && [ -e "\$FAKE_ACTIVE_RUNS.disable-fails" ] && exit 1
+# A unit named in \$FAKE_ACTIVE_RUNS.unit-fails fails each systemctl call.
+[ "$name" = systemctl ] && [ -s "\$FAKE_ACTIVE_RUNS.unit-fails" ] &&
+  case "\$*" in *"\$(cat "\$FAKE_ACTIVE_RUNS.unit-fails")"*) exit 1 ;; esac
 # systemctl is-active: active for the count in \$FAKE_ACTIVE_RUNS, then inactive (exit 3).
 if [ "$name \$2" = "systemctl is-active" ]; then
   n=\$(cat "\$FAKE_ACTIVE_RUNS" 2>/dev/null || echo 0)

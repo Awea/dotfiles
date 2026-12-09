@@ -51,6 +51,13 @@ When it passes, report it as a test that cannot fail. A test of a refactor can p
 tests cannot run in the worktree, for example they need a service, tell why in the report and
 read each test against the old code.
 
+## A small range
+
+A small range has 200 inserted and deleted lines or less, the sum of the 2 numbers of
+`git diff --shortstat <range>`, for example the fixes before a push.
+For a small range, grep the repo in step 3, not its dependencies, and do not tell in the
+report that you did not check the libraries.
+
 ## A re-review
 
 The main agent sends a new range. Check only that range, and each finding that is still open.
