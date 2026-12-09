@@ -244,3 +244,38 @@ url() { tail -n 1 "$LOG/curl.args"; }
   [ "${lines[1]}" = "#7 open issue Bug" ]
   grep -qx 'repos/o/r/issues/7' "$LOG/gh.args"
 }
+
+@test "Forgejo: -i with -l prints a line for each label after the issue line" {
+  echo '{"number":7,"state":"open","title":"T","pull_request":{"merged":false},"labels":[{"name":"deployed"},{"name":"needs review"}]}' >"$FIXTURE"
+  run "$FF" -i 7 -l
+  [ "$status" -eq 0 ]
+  [ "${lines[1]}" = "#7 open PR T" ]
+  [ "${lines[2]}" = "label deployed" ]
+  [ "${lines[3]}" = "label needs review" ]
+  [ "${#lines[@]}" -eq 4 ]
+}
+
+@test "GitHub: -i with -l prints the labels, and with no -l no label line" {
+  git remote set-url origin git@github.com:o/r.git
+  echo '{"number":5,"state":"open","title":"Ship","pull_request":{"merged_at":null},"labels":[{"name":"deployed"}]}' >"$FIXTURE"
+  run "$FF" -l -i 5
+  [ "$status" -eq 0 ]
+  [ "${lines[1]}" = "#5 open PR Ship" ]
+  [ "${lines[2]}" = "label deployed" ]
+  [ "${#lines[@]}" -eq 3 ]
+  run "$FF" -i 5
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 2 ]
+}
+
+@test "-i with -l and no label prints only the issue line" {
+  echo '{"number":7,"state":"open","title":"T","pull_request":null,"labels":[]}' >"$FIXTURE"
+  run "$FF" -i 7 -l
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 2 ]
+}
+
+@test "-l with no -i is a usage error" {
+  run "$FF" -l
+  [ "$status" -eq 2 ]
+}

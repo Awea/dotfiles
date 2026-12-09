@@ -5,12 +5,13 @@
 # script prints only the number, the state, the kind and the title.
 #
 #   Usage: forge-find [-R owner/repo] [-H host] [-s open|closed|all] [-t issues|pulls|all]
-#                     [-n limit] [-i number] [query...]
+#                     [-n limit] [-i number [-l]] [query...]
 #
 #   -R  the repo (default: the origin remote of the current folder)
 #   -H  the forge host (default: the host of the origin remote)
 #   -s  the state (default: open). -t  the kind (default: all). -n  the limit (default: 20).
 #   -i  print one issue or PR, for example to see if a PR is merged.
+#   -l  with -i, also print one line "label <name>" for each label of the issue or PR.
 #   query  words to find in the issues and PRs.
 #
 # The first line is the web URL of the repo. Each next line is "#N state kind title": state is
@@ -32,12 +33,12 @@ set -euo pipefail
 
 say() { printf 'forge-find: %s\n' "$*" >&2; }
 usage() {
-  say "usage: forge-find [-R owner/repo] [-H host] [-s open|closed|all] [-t issues|pulls|all] [-n limit] [-i number] [query...]"
+  say "usage: forge-find [-R owner/repo] [-H host] [-s open|closed|all] [-t issues|pulls|all] [-n limit] [-i number [-l]] [query...]"
   exit 2
 }
 
-repo='' host='' state=open kind=all limit=20 number=''
-while getopts 'R:H:s:t:n:i:h' opt; do
+repo='' host='' state=open kind=all limit=20 number='' labels=false
+while getopts 'R:H:s:t:n:i:lh' opt; do
   case $opt in
     R) repo=$OPTARG ;;
     H) host=$OPTARG ;;
@@ -45,6 +46,7 @@ while getopts 'R:H:s:t:n:i:h' opt; do
     t) kind=$OPTARG ;;
     n) limit=$OPTARG ;;
     i) number=$OPTARG ;;
+    l) labels=true ;;
     *) usage ;;
   esac
 done
@@ -55,6 +57,7 @@ case $state in open | closed | all) ;; *) usage ;; esac
 case $kind in issues | pulls | all) ;; *) usage ;; esac
 case $limit in '' | *[!0-9]*) usage ;; esac
 case $number in *[!0-9]*) usage ;; esac
+[ "$labels" = false ] || [ -n "$number" ] || usage
 
 # shellcheck source=SCRIPTDIR/lib/forge.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/forge.sh"
@@ -67,7 +70,8 @@ format='(if type == "array" then .[] elif has("items") then .items[] else . end)
   | (if .pull_request == null then "issue" else "PR" end) as $kind
   | (if .pull_request.merged == true or .pull_request.merged_at != null then "merged"
      else .state end) as $state
-  | "#\(.number) \($state) \($kind) \(.title | gsub("[[:cntrl:]]"; " "))"'
+  | "#\(.number) \($state) \($kind) \(.title | gsub("[[:cntrl:]]"; " "))",
+    (if $labels then .labels[]? | "label \(.name | gsub("[[:cntrl:]]"; " "))" else empty end)'
 
 uri() { jq -rn --arg v "$1" '$v | @uri'; }
 
@@ -83,7 +87,7 @@ if [ "$host" = github.com ]; then
     args=(-X GET search/issues -f "q=$q" -f "per_page=$limit")
   fi
   body=$(gh api "${args[@]}" </dev/null) || exit 1
-  jq -r "$format" <<<"$body"
+  jq -r --argjson labels "$labels" "$format" <<<"$body"
   exit 0
 fi
 
@@ -101,4 +105,4 @@ fi
 
 printf 'https://%s/%s\n' "$host" "$repo"
 forge_curl "$api"
-jq -r "$format" <<<"$body"
+jq -r --argjson labels "$labels" "$format" <<<"$body"
