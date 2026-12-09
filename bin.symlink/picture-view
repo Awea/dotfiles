@@ -18,6 +18,11 @@
 # pan, g and G go to the top and the bottom, 0 goes back to the start view, f shows the
 # whole picture, q or Esc quits.
 #
+# A click (a press and a release in one cell, with no drag) copies the picture to the
+# clipboard as a PNG: wl-copy on Wayland, else xclip, and osascript on macOS. It is the
+# file or the render of a .mmd or an svg when that is an opaque PNG, else a PNG of the
+# picture as it shows.
+#
 # Each view is one PNG that it scales itself with Pillow (Lanczos) to the pixels of the
 # pane: Renux scales a Kitty image on the GPU with no mipmaps, so a big downscale there
 # would make the text jagged.
@@ -44,6 +49,7 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 import tty
@@ -358,11 +364,19 @@ def cell_size(fd, ioctl=_winsize, ask=_ask_cell):
     return 10, 20
 
 
+HELP = "click copy · wheel scroll · alt+wheel zoom · drag pan · +/- 0 f g G hjkl · q quit"
+
+
+def status_text(name, scale, note=None):
+    return f" {name}  {round(scale * 100)}%  {note or HELP}"
+
+
 class Screen:
     def __init__(self, fd, name):
         self.fd = fd
         self.name = name
         self.image = None  # the Kitty image on screen: 1, 2 or none yet
+        self.note = None  # the result of the last copy, in place of the help
         self.measure()
 
     def measure(self):
@@ -390,7 +404,7 @@ class Screen:
         canvas.paste(part, offset)
         buf = io.BytesIO()
         canvas.save(buf, format="PNG", compress_level=1)
-        line = f" {self.name}  {round(view.scale * 100)}%  wheel scroll · alt+wheel zoom · drag pan · +/- 0 f g G hjkl · q quit"
+        line = status_text(self.name, view.scale, self.note)
         status = b"\x1b[%d;1H\x1b[2K\x1b[2m" % self.rows + line[: self.cols].encode() + b"\x1b[0m"
         shown, self.image = self.image, 2 if self.image == 1 else 1
         self.write(kitty_frame(buf.getvalue(), self.cols, self.rows - 1, self.image, shown, status))
@@ -422,11 +436,12 @@ def apply(ev, view, img, screen, drag):
     if kind in ("zoom_in", "zoom_out"):
         f = STEP if kind == "zoom_in" else 1 / STEP
         return zoom_at(view, f, (a + 0.5) * screen.cw, (b + 0.5) * screen.ch, *size), drag
+    # drag: the last cell of the pointer, and True when the pointer left the cell of the press.
     if kind == "press":
-        return view, (a, b)
+        return view, (a, b, False)
     if kind == "drag" and drag:
         moved = pan(view, (drag[0] - a) * screen.cw, (drag[1] - b) * screen.ch, *size)
-        return moved, (a, b)
+        return moved, (a, b, drag[2] or (a, b) != drag[:2])
     if kind == "release":
         return view, None
     steps = {"up": (0, -0.1), "down": (0, 0.1), "left": (-0.1, 0), "right": (0.1, 0)}
@@ -444,6 +459,71 @@ def apply(ev, view, img, screen, drag):
     if key == "f":
         return whole_view(*size), drag
     return view, drag
+
+
+def is_click(ev, drag):
+    """True for the release of a press that did not move: a click, not the end of a drag."""
+    return ev[0] == "release" and drag is not None and not drag[2]
+
+
+# The copy to the clipboard.
+
+OSASCRIPT = [
+    "osascript",
+    "-e",
+    "on run argv",
+    "-e",
+    "set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)",
+    "-e",
+    "end run",
+]
+
+
+def clip_command(env, platform, which):
+    """The command that puts the PNG of its stdin on the clipboard, or None. osascript reads
+    the PNG from the file of its last argument."""
+    if platform == "darwin":
+        return OSASCRIPT if which("osascript") else None
+    if env.get("WAYLAND_DISPLAY") and which("wl-copy"):
+        return ["wl-copy", "--type", "image/png"]
+    if which("xclip"):
+        return ["xclip", "-selection", "clipboard", "-target", "image/png", "-in"]
+    return None
+
+
+def copy_png(data, env, call=subprocess.run, platform=sys.platform, which=shutil.which):
+    """Put the PNG data on the clipboard. The note for the status line."""
+    cmd = clip_command(env, platform, which)
+    if not cmd:
+        return "Cannot copy: " + ("osascript is not installed" if platform == "darwin" else "install xclip or wl-clipboard")
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "timeout": 5, "check": True}
+    try:
+        if cmd is OSASCRIPT:
+            with tempfile.NamedTemporaryFile(suffix=".png") as f:
+                f.write(data)
+                f.flush()
+                call([*cmd, f.name], stdin=subprocess.DEVNULL, **quiet)
+        else:
+            # xclip and wl-copy stay in the background to serve the clipboard. Their own
+            # session keeps them alive after picture-view quits, and with no pipe to them
+            # the call does not wait for them.
+            call(cmd, input=data, start_new_session=True, **quiet)
+    except (OSError, subprocess.SubprocessError):
+        return f"Cannot copy: {cmd[0]} failed"
+    return "Copied the PNG to the clipboard"
+
+
+def png_bytes(png: Path, img) -> bytes:
+    """The PNG to copy: the bytes of png when it is an opaque PNG, else img as a PNG. A
+    transparent part goes on white, as it shows."""
+    data = png.read_bytes()
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        with Image.open(io.BytesIO(data)) as im:
+            if "A" not in im.mode and "transparency" not in im.info:
+                return data
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def wait_resize(fd, before, size=_winsize, pause=0.02, tries=50):
@@ -464,7 +544,8 @@ def wait_quit(fd):
 
 def run(path, fd, screen):
     try:
-        img = load(png_for(path, lambda t: screen.text([t + " …"])))
+        png = png_for(path, lambda t: screen.text([t + " …"]))
+        img = load(png)
     except (ConvertError, OSError, ValueError, Image.DecompressionBombError) as e:
         screen.text([f"picture-view: cannot show {path.name}:", *str(e).splitlines(), "", "Press q to quit."])
         wait_quit(fd)
@@ -502,7 +583,14 @@ def run(path, fd, screen):
             more, pending = parse_input(pending, final=True)
             events += more
         touched = touched or bool(events)
+        if events:
+            screen.note = None
         for ev in events:
+            if is_click(ev, drag):
+                try:
+                    screen.note = copy_png(png_bytes(png, img), os.environ)
+                except OSError:
+                    screen.note = f"Cannot copy: cannot read {png.name}"
             view, drag = apply(ev, view, img, screen, drag)
             if view is None:
                 return 0

@@ -5,6 +5,7 @@
 import base64
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -296,8 +297,23 @@ class ApplyTest(unittest.TestCase):
         v, drag = pv.apply(("drag", 5, 7), v, self.img, Screen, drag)
         self.assertAlmostEqual(v.x, self.view.x + 50 / v.scale)
         self.assertAlmostEqual(v.y, self.view.y + 60 / v.scale)
-        self.assertEqual(drag, (5, 7))
+        self.assertEqual(drag, (5, 7, True))
         self.assertEqual(pv.apply(("release", 5, 7), v, self.img, Screen, drag), (v, None))
+
+    def test_a_press_and_a_release_in_one_cell_is_a_click(self):
+        v, drag = pv.apply(("press", 10, 10), self.view, self.img, Screen, None)
+        self.assertEqual(v, self.view)
+        self.assertTrue(pv.is_click(("release", 10, 10), drag))
+
+    def test_the_end_of_a_drag_is_not_a_click(self):
+        v, drag = pv.apply(("press", 10, 10), self.view, self.img, Screen, None)
+        v, drag = pv.apply(("drag", 11, 10), v, self.img, Screen, drag)
+        v, drag = pv.apply(("drag", 10, 10), v, self.img, Screen, drag)
+        self.assertFalse(pv.is_click(("release", 10, 10), drag))
+
+    def test_a_release_with_no_press_is_not_a_click(self):
+        self.assertFalse(pv.is_click(("release", 10, 10), None))
+        self.assertFalse(pv.is_click(("key", ord("q"), 0), (10, 10, False)))
 
     def test_the_wheel_scrolls_three_rows(self):
         down = pv.apply(("scroll_down", 5, 5), self.view, self.img, Screen, None)[0]
@@ -443,6 +459,105 @@ class ResizeTest(unittest.TestCase):
 
     def test_wait_resize_gives_up(self):
         self.assertFalse(pv.wait_resize(0, (20, 80, 0, 0), size=lambda fd: (20, 80, 0, 0), pause=0))
+
+
+class FakeClip:
+    """A fake subprocess.run: it keeps the argv, the options and the PNG of each call."""
+
+    def __init__(self, fail=None):
+        self.calls, self.fail = [], fail
+
+    def __call__(self, argv, **kw):
+        png = kw.get("input")
+        if argv[0] == "osascript":
+            png = Path(argv[-1]).read_bytes()
+        self.calls.append((argv, kw, png))
+        if self.fail:
+            raise self.fail
+        return subprocess.CompletedProcess(argv, 0)
+
+
+def which(*found):
+    return lambda name: f"/bin/{name}" if name in found else None
+
+
+class CopyTest(unittest.TestCase):
+    def test_xclip_on_x11(self):
+        clip = FakeClip()
+        note = pv.copy_png(b"PNG", {"DISPLAY": ":1"}, call=clip, platform="linux", which=which("xclip", "wl-copy"))
+        self.assertEqual(note, "Copied the PNG to the clipboard")
+        argv, kw, png = clip.calls[0]
+        self.assertEqual(argv, ["xclip", "-selection", "clipboard", "-target", "image/png", "-in"])
+        self.assertEqual(png, b"PNG")
+        # xclip serves the clipboard after picture-view quits, and no pipe waits for it.
+        self.assertTrue(kw["start_new_session"])
+        self.assertEqual((kw["stdout"], kw["stderr"]), (subprocess.DEVNULL, subprocess.DEVNULL))
+
+    def test_wl_copy_on_wayland(self):
+        clip = FakeClip()
+        pv.copy_png(b"PNG", {"WAYLAND_DISPLAY": "wayland-0"}, call=clip, platform="linux", which=which("xclip", "wl-copy"))
+        self.assertEqual(clip.calls[0][0], ["wl-copy", "--type", "image/png"])
+        self.assertTrue(clip.calls[0][1]["start_new_session"])
+
+    def test_xclip_on_wayland_with_no_wl_copy(self):
+        clip = FakeClip()
+        pv.copy_png(b"PNG", {"WAYLAND_DISPLAY": "wayland-0"}, call=clip, platform="linux", which=which("xclip"))
+        self.assertEqual(clip.calls[0][0][0], "xclip")
+
+    def test_osascript_on_macos_reads_a_file(self):
+        clip = FakeClip()
+        note = pv.copy_png(b"PNG", {}, call=clip, platform="darwin", which=which("osascript"))
+        self.assertEqual(note, "Copied the PNG to the clipboard")
+        argv, _, png = clip.calls[0]
+        self.assertEqual(argv[0], "osascript")
+        self.assertIn("«class PNGf»", " ".join(argv))
+        self.assertEqual(png, b"PNG")
+        self.assertFalse(Path(argv[-1]).exists())
+
+    def test_no_clipboard_tool(self):
+        clip = FakeClip()
+        note = pv.copy_png(b"PNG", {}, call=clip, platform="linux", which=which())
+        self.assertEqual(note, "Cannot copy: install xclip or wl-clipboard")
+        self.assertEqual(clip.calls, [])
+
+    def test_a_failed_copy(self):
+        for err in (FileNotFoundError("xclip"), subprocess.TimeoutExpired("xclip", 5), subprocess.CalledProcessError(1, "xclip")):
+            note = pv.copy_png(b"PNG", {}, call=FakeClip(err), platform="linux", which=which("xclip"))
+            self.assertEqual(note, "Cannot copy: xclip failed")
+
+    def test_an_opaque_png_file_goes_as_it_is(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        red = tmp / "red.png"
+        Image.new("RGB", (4, 2), (200, 10, 10)).save(red)
+        with Image.open(red) as img:
+            self.assertEqual(pv.png_bytes(red, img), red.read_bytes())
+
+    def test_a_transparent_png_goes_on_white_as_it_shows(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        clear = tmp / "clear.png"
+        Image.new("RGBA", (4, 2), (0, 0, 0, 0)).save(clear)
+        img = pv.load(clear)
+        self.addCleanup(img.close)
+        with Image.open(io.BytesIO(pv.png_bytes(clear, img))) as copied:
+            self.assertEqual(copied.mode, "RGB")
+            self.assertEqual(copied.getpixel((0, 0)), (255, 255, 255))
+
+    def test_another_picture_goes_as_a_png_of_the_view(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        jpg = tmp / "photo.jpg"
+        Image.new("RGB", (8, 4), "red").save(jpg, format="JPEG")
+        img = pv.load(jpg)
+        self.addCleanup(img.close)
+        data = pv.png_bytes(jpg, img)
+        self.assertTrue(data.startswith(b"\x89PNG"))
+        self.assertEqual(Image.open(io.BytesIO(data)).size, (8, 4))
+
+    def test_the_status_line_shows_the_note_in_place_of_the_help(self):
+        self.assertIn("click copy", pv.status_text("a.mmd", 0.5))
+        self.assertEqual(pv.status_text("a.mmd", 0.5, "Copied the PNG to the clipboard"), " a.mmd  50%  Copied the PNG to the clipboard")
 
 
 class MainTest(unittest.TestCase):
