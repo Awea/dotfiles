@@ -37,7 +37,7 @@ index 917dfee..9d372e8 100644
              inline for (.{ "blocked", "failed" }, .{ server_mod.StatusKind.blocked, server_mod.StatusKind.failed }) |class, kind| {
                  if (status == kind) sub.as(gtk.Widget).addCssClass(class) else sub.as(gtk.Widget).removeCssClass(class);
              }
-@@ -1988,12 +1999,24 @@ pub const App = struct {
+@@ -1988,12 +1999,25 @@ pub const App = struct {
          var hasher = std.hash.Wyhash.init(1);
          hasher.update(prog orelse "");
          hasher.update(std.mem.asBytes(&status));
@@ -54,7 +54,8 @@ index 917dfee..9d372e8 100644
 +                    .working => "⏳",
 +                    .blocked => "✋",
 +                    .failed => "❌",
-+                    .done => "✅",
++                    // A finished agent that the person looked at rests.
++                    .done => if (if (info) |i| i.attention else false) "✅" else "💤",
 +                    .other => "💤",
 +                });
 +                l.as(gtk.Widget).addCssClass("status-emoji");
@@ -63,7 +64,7 @@ index 917dfee..9d372e8 100644
              tile.setValign(.center);
              line.prepend(tile);
              mark.tile = tile;
-@@ -2154,6 +2177,9 @@ pub const App = struct {
+@@ -2154,6 +2178,9 @@ pub const App = struct {
                  title.as(gtk.Widget).addCssClass("row-title");
                  const sub = gtk.Label.new("");
                  sub.setXalign(0);

@@ -85,6 +85,11 @@ setup() {
   grep -qF '+                l.as(gtk.Widget).addCssClass("status-emoji");' "$p"
 }
 
+@test "a finished agent shows ✅ until the person looks at its pane, then 💤" {
+  grep -qF '+                    .done => if (if (info) |i| i.attention else false) "✅" else "💤",' \
+    "$repo/renux/patches/sidebar-status.patch"
+}
+
 @test "a sidebar tab row shows the state emoji and the sentence of its agent, as the eye" {
   p="$repo/renux/patches/tab-row-agent-state.patch"
   grep -qF '+    fn windowAgent(s: *Server, w: *const view.Window) ?[]const u8 {' "$p"

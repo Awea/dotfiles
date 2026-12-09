@@ -35,7 +35,8 @@ git -C "$src_dir" submodule update --init --depth 1
 # once, a ctrl+click on a folder link opens a shell in that folder in a new pane below,
 # the pane title has the size
 # of the tab label and does not repeat the tab name, and the sidebar shows the sentence
-# of an agent (rex-summary) and its state as an emoji. A long sentence ends in an
+# of an agent (rex-summary) and its state as an emoji: ✅ for a finished agent until you
+# look at its pane, then 💤. A long sentence ends in an
 # ellipsis: else the sidebar gets wider and the panes change size. A click on a pane
 # title copies the pane ID, for an agent that reads the pane with rex capture. A
 # ctrl+click on a renux://block/ID link shows the pane of that block. A ctrl+click on a
