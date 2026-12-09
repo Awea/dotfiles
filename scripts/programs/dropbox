@@ -1,0 +1,69 @@
+#!/bin/zsh
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+# Linux only. On macOS, the Brewfile installs the dropbox cask, which updates itself.
+[[ "$(uname)" == Linux ]] || { echo "Skip: Linux only"; exit 0; }
+
+# Dropbox daemon
+# https://www.dropbox.com/install-linux
+# nautilus-dropbox (scripts/setup) gives the dropbox command, and the daemon
+# lives in ~/.dropbox-dist. The daemon can stop its own updates, and then Dropbox
+# stops the sync after a deadline. A new run of this script installs the latest daemon.
+command -v dropbox >/dev/null || { echo "Install nautilus-dropbox first: scripts/setup"; exit 1; }
+[[ "$(uname -m)" == x86_64 ]] || { echo "Skip: Dropbox gives a Linux daemon for x86_64 only"; exit 0; }
+
+dist="$HOME/.dropbox-dist"
+
+# The download URL redirects to dropbox-lnx.x86_64-<version>.tar.gz: download
+# that exact URL, so that the version cannot change between the 2 requests
+tarball="$(curl -fsSI "https://www.dropbox.com/download?plat=lnx.x86_64" | tr -d '\r' | sed -nE 's/^location: *(https:.*dropbox-lnx\.x86_64-[0-9.]+\.tar\.gz)$/\1/ip')"
+latest="$(sed -E 's/.*dropbox-lnx\.x86_64-([0-9.]+)\.tar\.gz$/\1/' <<<"$tarball")"
+[[ -n "$latest" ]] || { echo "Cannot read the latest Dropbox version"; exit 1; }
+current="$(cat "$dist/VERSION" 2>/dev/null || true)"
+if [[ "$current" == "$latest" ]]; then
+  echo "Dropbox $current is up to date"
+  exit 0
+fi
+echo "Dropbox ${current:-none} -> $latest"
+
+# "dropbox running" exits with 1 when the daemon runs
+running() { ! dropbox running >/dev/null 2>&1 }
+was_running=false
+
+# On a failure after the stop, put the old daemon back and start it again
+tmp_dir=""
+cleanup() {
+  [[ -n "$tmp_dir" ]] && rm -rf "$tmp_dir"
+  [[ ! -d "$dist" && -d "$dist.old" ]] && mv "$dist.old" "$dist"
+  if $was_running && ! running; then dropbox start; fi
+}
+trap cleanup EXIT
+# zsh runs no EXIT trap on a signal: exit, so that cleanup runs
+trap 'exit 130' INT TERM
+
+# Unpack next to the old daemon first, so that the sync stops only for the swap
+tmp_dir="$(mktemp -d "$HOME/.dropbox-dist.new.XXXXXX")"
+curl -fL "$tarball" | tar -xzf - -C "$tmp_dir"
+[[ "$(cat "$tmp_dir/.dropbox-dist/VERSION" 2>/dev/null)" == "$latest" ]] || { echo "The download is not Dropbox $latest"; exit 1; }
+
+if running; then
+  was_running=true
+  dropbox stop 2>/dev/null
+  for _ in {1..30}; do running || break; sleep 1; done
+  running && { echo "Dropbox does not stop"; exit 1; }
+fi
+
+# Keep the old daemon in ~/.dropbox-dist.old to go back to it
+rm -rf "$dist.old"
+[[ -d "$dist" ]] && mv "$dist" "$dist.old"
+mv "$tmp_dir/.dropbox-dist" "$dist"
+echo "Dropbox $(cat "$dist/VERSION") is installed"
+
+# "dropbox start" exits with 0 also when the start fails
+if $was_running; then
+  dropbox start
+  running || { echo "Dropbox does not start: run dropbox start"; exit 1; }
+fi
