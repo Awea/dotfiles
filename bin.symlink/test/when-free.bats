@@ -136,6 +136,7 @@ wait_grep() {
   wait_grep "waits for the disk" "$BATS_TEST_TMPDIR/err"
   [ ! -e "$BATS_TEST_TMPDIR/ran" ]
   grep -q "IO pressure 41.3 % (/proc/pressure/io some avg10, limit 10 %), disk 100 % busy (limit 20 %)" "$BATS_TEST_TMPDIR/err"
+  grep -q "limit 20 %)\. Run io-top to see what loads it\.$" "$BATS_TEST_TMPDIR/err"
   probe 1.0 20 16000 3.50
   wait_for "$BATS_TEST_TMPDIR/ran"
   wait "$pid"
@@ -275,7 +276,7 @@ wait_grep() {
   probe 1.0 20 16000 41.27
   "$WF" touch "$BATS_TEST_TMPDIR/ran" 2>"$BATS_TEST_TMPDIR/err" &
   pid=$!
-  wait_grep "IO pressure 41.3 % (/proc/pressure/io some avg10, limit 10 %)\.$" "$BATS_TEST_TMPDIR/err"
+  wait_grep "IO pressure 41.3 % (/proc/pressure/io some avg10, limit 10 %)\. Run io-top to see what loads it\.$" "$BATS_TEST_TMPDIR/err"
   [ ! -e "$BATS_TEST_TMPDIR/ran" ]
   # The missing disk file writes no error.
   run grep -v "^when-free: waits for the disk" "$BATS_TEST_TMPDIR/err"

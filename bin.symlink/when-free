@@ -327,7 +327,11 @@ wait_free() {
     kind=${why%%$'\t'*}
     now=$(date +%s)
     if [ "$kind" != "$last_kind" ] || [ $((now - last)) -ge 60 ]; then
-      say "waits for ${why#*$'\t'}."
+      if [ "$kind" = IO ]; then
+        say "waits for ${why#*$'\t'}. Run io-top to see what loads it."
+      else
+        say "waits for ${why#*$'\t'}."
+      fi
       last_kind=$kind last=$now
     fi
     nap
