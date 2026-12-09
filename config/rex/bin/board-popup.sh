@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# The shared code of board-open.sh and board-stop.sh, the Renux popups of the board
+# The shared code of board-open.sh, board-stop.sh and board-fresh.sh, the Renux popups of the board
 # orchestrator. Source this file. The Rex config runs the popup script in a floating pane,
 # which closes when the script ends. Escape closes it. After an error, the pane waits for
 # one key.
@@ -16,8 +16,8 @@ popup_first_line() { grep -m1 . "$1" || printf '%s' "$2"; }
 
 # board_popup TITLE VERB SUBCOMMAND FILTER EMPTY AUTO CLIENT
 #   TITLE       the title of the popup
-#   VERB        the board.sh command to run on the picked board (open or stop), and the
-#               word that the popup shows with it (Opening or Stopping)
+#   VERB        the board.sh command to run on the picked board (open, stop or fresh),
+#               and the word that the popup shows with it (Opening, Stopping or Restarting)
 #   SUBCOMMAND  the board.sh command that gives the JSON list (boards or running)
 #   FILTER      the jq filter that turns the JSON into lines "KEY<tab>BOARD"
 #   EMPTY       the text to show when the list is empty
@@ -30,7 +30,7 @@ board_popup() {
   export REX_CLIENT=${7:-}
   # board.sh takes the backend of the caller from the env. A popup is always Renux.
   export BOARD_TERM=rex
-  case $verb in open) doing=Opening ;; *) doing=Stopping ;; esac
+  case $verb in open) doing=Opening ;; fresh) doing=Restarting ;; *) doing=Stopping ;; esac
 
   printf '\e[1m%s\e[0m   (Esc closes)\n\n' "$title"
 

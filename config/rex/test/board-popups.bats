@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# board-open.sh and board-stop.sh, the Renux popups of the board orchestrator. A fake
+# board-open.sh, board-stop.sh and board-fresh.sh, the Renux popups of the board orchestrator. A fake
 # board.sh logs its arguments and REX_CLIENT.
 
 load helper
@@ -9,12 +9,12 @@ setup() {
   export BOARD_SH="$BATS_TEST_TMPDIR/board.sh"
   cat >"$BOARD_SH" <<'SH'
 #!/usr/bin/env bash
-echo "board.sh $* client=${REX_CLIENT-} shown=$(grep -cE '(Opening|Stopping) ' "${POPUP_OUT-/dev/null}")" >>"$FAKE_LOG"
+echo "board.sh $* client=${REX_CLIENT-} shown=$(grep -cE '(Opening|Stopping|Restarting) ' "${POPUP_OUT-/dev/null}")" >>"$FAKE_LOG"
 echo "term=${BOARD_TERM-} for $1" >>"$FAKE_LOG"
 case $1 in
   boards) echo '[{"key":"a","board":"alpha"},{"key":"b","board":"beta"}]' ;;
   running) printf '%s\n' "${FAKE_RUNNING:-[\"alpha\",\"beta\"]}" ;;
-  open | stop)
+  open | stop | fresh)
     if [[ -n ${FAKE_FAIL-} ]]; then printf '%s\nsecond line\n' "$FAKE_FAIL" >&2; exit 1; fi ;;
 esac
 SH
@@ -117,4 +117,21 @@ popup() {
   [ "$status" -eq 1 ]
   [[ $output == *"jq"* || $output == *"parse"* ]]
   [[ $output != *"No board orchestrator runs."* ]]
+}
+
+@test "board-fresh with one running board restarts it with no key" {
+  export FAKE_RUNNING='["alpha"]'
+  popup board-fresh.sh ''
+  [ "$status" -eq 0 ]
+  [[ $output == *"Start a fresh board orchestrator"* ]]
+  [[ $output == *"Restarting alpha…"* ]]
+  [ -n "$(calls 'board.sh fresh alpha client=cli1 shown=1')" ]
+}
+
+@test "board-fresh restarts the picked board, and shows its error" {
+  export FAKE_FAIL="the orchestrator of beta works"
+  popup board-fresh.sh '2x'
+  [ "$status" -eq 1 ]
+  [ -n "$(calls 'board.sh fresh beta client=cli1 shown=1')" ]
+  [[ $output == *"the orchestrator of beta works"* ]]
 }

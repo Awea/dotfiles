@@ -10,7 +10,8 @@
 --
 -- The Mac app has its own cmd keys for the panes, tabs, sessions and the app (cmd+t,
 -- cmd+1..9, cmd+d, cmd+w, cmd+/). So on macOS this file binds only the ctrl+b keys, f2,
--- the popups and the actions, and the ctrl keys of Linux go to the program in the pane.
+-- ctrl+z, the popups and the actions, and the other ctrl keys of Linux go to the program
+-- in the pane.
 -- An app takes the keys and the actions from its home server (rex home), not from the
 -- server of the session. The Mac app follows the Mac server, so it gets the Mac keys also
 -- on a Linux host, and its actions run on the Mac: rex.exec, os.getenv and the paths of
@@ -29,6 +30,16 @@ end
 
 rex.bind("f2", "client.tab.rename")
 rex.bind("shift+f2", "session.rename")
+
+-- ctrl+z: Claude Code stops itself on ctrl+z (SIGTSTP), and no setting turns that off.
+-- So the key does nothing when Claude Code is the program in front of the pane. Another
+-- program gets the key: Fresh undoes with it. zsh/config.zsh turns off the stop for the
+-- programs of the shell.
+rex.bind("ctrl+z", function(ctx)
+  local p = rex.call("block.method", { session_id = ctx.session_id, block_id = ctx.block_id, method = "process" }) or {}
+  local fg = p.foreground or {}
+  return ((fg.invoked_path or fg.argv0 or ""):match("[^/]*$")) == "claude"
+end)
 
 if not mac then
   -- Panes
@@ -179,8 +190,8 @@ rex.action{
 }
 rex.bind("ctrl+b>shift+n", "new_space")
 
--- ctrl+b shift+b and shift+x: open and stop a board orchestrator (bin/board-open.sh and
--- bin/board-stop.sh). Both call board.sh.
+-- ctrl+b shift+b, shift+x and shift+f: open, stop and restart a board orchestrator
+-- (bin/board-open.sh, bin/board-stop.sh and bin/board-fresh.sh). All call board.sh.
 rex.action{
   name = "board_open",
   title = "Open a Board Orchestrator",
@@ -194,6 +205,13 @@ rex.action{
   run = function(ctx) popup(ctx, "board-stop.sh") end,
 }
 rex.bind("ctrl+b>shift+x", "board_stop")
+
+rex.action{
+  name = "board_fresh",
+  title = "Start a Fresh Board Orchestrator",
+  run = function(ctx) popup(ctx, "board-fresh.sh") end,
+}
+rex.bind("ctrl+b>shift+f", "board_fresh")
 
 -- ctrl+b shift+l: the branch view of a picked repo (bin/branches-pick.sh): serie, a graph
 -- of the branches and their commits. It opens a pane on the right of the focused pane,

@@ -5,7 +5,7 @@
 --
 -- A tab is { label, tree }. A tree is a block name or { "h"|"v", ratio, before, after }.
 -- The block of name a has the ID block:a and the label "shell", unless labels names it.
-local F = { actions = {}, calls = {}, fail = {} }
+local F = { actions = {}, binds = {}, calls = {}, fail = {}, process = {} }
 local S = "session:s"
 -- Each window has its focused block (w.focus). The focused block of the session is the
 -- one of the active window.
@@ -182,7 +182,11 @@ function api.focus_block(a)
   return {}
 end
 
-function api.method() return {} end
+-- F.process[name]: the answer of the method process of the block of that name.
+function api.method(a)
+  if a.method == "process" then return F.process[short(a.block_id)] or {} end
+  return {}
+end
 
 -- The input keys of each method, from rex api describe.
 local keys = {
@@ -226,7 +230,7 @@ function F.load(init, tabs, names)
   local exec = setmetatable({ start = function() end }, { __call = function() return { stdout = "Linux\n" } end })
   rex = {
     exec = exec,
-    bind = function() end,
+    bind = function(key, target) if type(target) == "function" then F.binds[key] = target end end,
     unbind = function() end,
     log = function() end,
     action = function(a) F.actions[a.name] = a end,
@@ -245,6 +249,12 @@ function F.run(action, block)
   active = find(id)
   active.focus = id
   return pcall(F.actions[action].run, { session_id = S, block_id = id, client_id = "client:c", origin = "key" }, {})
+end
+
+-- F.press(key, block): press the key of a function binding with the focus on the block.
+-- Return what the function returns: true when it takes the key.
+function F.press(key, block)
+  return F.binds[key]({ session_id = S, block_id = "block:" .. block, client_id = "client:c", origin = "key" }, { keybinding = key })
 end
 
 -- F.add(anchor, name, label): a new block on the right of the block anchor.
