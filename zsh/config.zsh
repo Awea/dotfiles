@@ -46,6 +46,8 @@ setopt HIST_EXPIRE_DUPS_FIRST
 setopt RM_STAR_SILENT
 # Automatic cd
 setopt auto_cd
+# ctrl+z does not stop the program in front of the terminal
+[[ -t 0 ]] && stty susp undef
 
 zle -N up-line-or-beginning-search
 zle -N down-line-or-beginning-search

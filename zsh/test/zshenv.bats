@@ -41,3 +41,16 @@ shell() {
   [ "$output" = "[]" ]
   [ ! -e "$BATS_TEST_TMPDIR/rex.log" ]
 }
+
+@test "a zsh -c job finds the programs of ~/.local/bin, after the asdf shims" {
+  export HOME="$BATS_TEST_TMPDIR/home"
+  mkdir -p "$HOME/.local/bin"
+  printf '#!/bin/sh\necho claude-ok\n' >"$HOME/.local/bin/claude"
+  chmod +x "$HOME/.local/bin/claude"
+  export PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin"
+  unset ASDF_DATA_DIR
+  run shell 'claude; print -r -- ":$PATH:"'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = claude-ok ]
+  [[ ${lines[1]} == *":$HOME/.asdf/shims:$HOME/.local/bin:"* ]]
+}
