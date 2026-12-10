@@ -126,3 +126,9 @@ msg_of() {
   [ -e "$OUT.before-rm" ]
   [ ! -e "$FLAG" ]
 }
+
+@test "the hook loads under NO_UNSET when no precmd hook is set" {
+  run zsh -f -c "setopt nounset; source ${HOOK@Q}; print -r -- \${precmd_functions[1]}"
+  [ "$status" -eq 0 ]
+  [ "$output" = _pane_watch_precmd ]
+}

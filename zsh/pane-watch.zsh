@@ -54,4 +54,6 @@ _pane_watch_precmd() {
 autoload -Uz add-zsh-hook
 add-zsh-hook preexec _pane_watch_preexec
 # First, so that it reads the exit code of the command and not the one of another hook.
+# typeset -ga sets an empty array when no hook set it, so the line also loads under NO_UNSET.
+typeset -ga precmd_functions
 precmd_functions=(_pane_watch_precmd ${precmd_functions:#_pane_watch_precmd})
