@@ -159,3 +159,26 @@ text() { jq -r '.hookSpecificOutput.additionalContext' <<<"$output"; }
   wait
   [ "$(cat "$BATS_TEST_TMPDIR"/out.* | grep -c additionalContext)" -eq 1 ]
 }
+
+@test "a warning removes the files older than 7 days and keeps the new ones" {
+  for f in old old.cost old.ctx old.123; do
+    : >"$DIR/$f"
+    touch -t 202001010000 "$DIR/$f"
+  done
+  printf '1 1000\n' >"$DIR/new"
+  : >"$DIR/new.ctx"
+  touch -t "$(date -d '-6 days' +%Y%m%d%H%M 2>/dev/null || date -v-6d +%Y%m%d%H%M)" "$DIR/new.ctx"
+  budget "31 1000"
+  hook
+  [[ "$(text)" == "This session reached \$31.00 of cost. "* ]]
+  [ "$(ls -A "$DIR" | sort | tr '\n' ' ')" = "new new.ctx s-1 s-1.cost " ]
+}
+
+@test "no warning removes no file" {
+  : >"$DIR/old"
+  touch -t 202001010000 "$DIR/old"
+  budget "1 1000"
+  hook
+  [ -z "$output" ]
+  [ -e "$DIR/old" ]
+}

@@ -364,7 +364,7 @@ last_line() { printf '%s\n' "$output" | tail -n 1; }
   make_remote none
   run "$VL" take
   [ "$status" -eq 0 ]
-  grep -q '^systemctl --user enable --now claude-usage-alloy.service$' "$FAKE_LOG"
+  grep -q '^systemctl --user enable --now --no-block claude-usage-alloy.service$' "$FAKE_LOG"
   [ "$(last_line)" = "vault: pop-os is the leader" ]
 }
 

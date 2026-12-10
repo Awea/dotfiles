@@ -5,7 +5,8 @@
 #
 # The model does not see the status line, so claude/statusline.sh writes "<cost> <tokens>"
 # to claude-budget/<session_id> in the state folder, and this hook reads it. A mark file
-# <session_id>.cost or <session_id>.ctx keeps each warning to one time.
+# <session_id>.cost or <session_id>.ctx keeps each warning to one time. Each warning also
+# removes the files older than 7 days: nothing else removes the files of an old session.
 #
 # Trust: the hook trusts the state file. Each process of the user can write it: a fake
 # can add one warning to a session or hide one. It cannot run a command.
@@ -40,6 +41,8 @@ if [ ! -e "$dir/$id.ctx" ] && [ "$tokens" -ge 150000 ] && mark ctx; then
   measures="${measures:+$measures and }$ctx"
 fi
 [ -n "$measures" ] || exit 0
+
+find "$dir" -maxdepth 1 -type f -mtime +6 -delete 2>/dev/null
 
 text="This session reached $measures. Long sessions are half of the Claude cost. Finish the current step, then stop and ask the user to pick one:"
 handoff='write a handoff note in the form of ~/.claude/skills/handoff/SKILL.md'

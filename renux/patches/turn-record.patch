@@ -10,7 +10,7 @@ index a306026..d83ab35 100644
 +    /// starter records hold a sentence and a block, not a status. Claude Code keeps its
 +    /// own record on working while a background shell or subagent runs, also when its turn
 +    /// ended. Its Stop hook (claude/hooks/turn-status.sh of the dotfiles) then adds the
-+    /// record "turn" with the state done: it counts over working, as the agent waits.
++    /// record "turn": it counts over working with its own state, done or working.
 +    fn statusRecord(records: []const json.Value) ?json.Value {
 +        var best: ?json.Value = null;
 +        var best_rank: u8 = 0;

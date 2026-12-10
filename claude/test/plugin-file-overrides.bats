@@ -28,9 +28,29 @@ EOF
 @test "the hook copies an override over each installed version" {
   run bash "$HOOK"
   [ "$status" -eq 0 ]
-  [ -z "$output" ]
   [ "$(cat "$cache/1.0.0/skills/using-superpowers/SKILL.md")" = new ]
   [ "$(cat "$cache/1.0.1/skills/using-superpowers/SKILL.md")" = new ]
+}
+
+@test "the hook gives the session the using-superpowers text that it copied" {
+  run bash "$HOOK"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -s length)" -eq 1 ]
+  [ "$(printf '%s' "$output" | jq -r .hookSpecificOutput.hookEventName)" = SessionStart ]
+  [[ "$(printf '%s' "$output" | jq -r .hookSpecificOutput.additionalContext)" == *$'\n\nnew\n'* ]]
+}
+
+@test "the hook prints nothing when the using-superpowers file already matches" {
+  printf 'new\n' > "$cache/1.0.0/skills/using-superpowers/SKILL.md"
+  printf 'new\n' > "$cache/1.0.1/skills/using-superpowers/SKILL.md"
+  mkdir -p "$CLAUDE_CONFIG_DIR/plugin-overrides/superpowers/skills/brainstorming" \
+    "$cache/1.0.0/skills/brainstorming"
+  printf 'new\n' > "$CLAUDE_CONFIG_DIR/plugin-overrides/superpowers/skills/brainstorming/SKILL.md"
+  printf 'old\n' > "$cache/1.0.0/skills/brainstorming/SKILL.md"
+  run bash "$HOOK"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$cache/1.0.0/skills/brainstorming/SKILL.md")" = new ]
+  [ -z "$output" ]
 }
 
 @test "the hook skips an override with no file in the plugin" {

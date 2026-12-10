@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PreToolUse hook (Agent): a review runs with the reviewer subagent type. The reviewer
-# file (claude/agents/reviewer.md) sets the model, the effort and the tools of a review.
+# file (claude/agents/reviewer.md) sets the tools, the default model and the effort of a review.
 # A general-purpose or fork agent with a superpowers review template does not load it.
 #
 # A call is a review when its subagent type ends in code-reviewer, when its description
@@ -33,5 +33,5 @@ else
   exit 0
 fi
 
-printf 'review-agent-type: run a review with subagent_type "reviewer", not "%s". The reviewer file sets the model, the effort and the tools. Give it the commit range and the goal. When the task is not a code review, write the description without the word review.\n' "$type" >&2
+printf 'review-agent-type: run a review with subagent_type "reviewer", not "%s". The reviewer file sets the tools, the default model and the effort. Give it the commit range and the goal. When the task is not a code review, write the description without the word review.\n' "$type" >&2
 exit 2

@@ -38,7 +38,7 @@ frontmatter() { awk '/^---$/ { n++; next } n == 1' "$AGENT"; }
   rules="$REPO/claude/CLAUDE.md"
   skill="$REPO/claude/skills/review-loop/SKILL.md"
   grep -q 'Run a final whole-branch review once for each branch' "$rules"
-  grep -q 'This review is the final whole-branch review of a superpowers skill.' "$rules"
+  grep -q 'This review is the final whole-branch review of a superpowers skill.' "$REPO/claude/skills/branch-review/SKILL.md"
   grep -qF 'Load the `review-loop` skill' "$rules"
   run grep -qE 'Run the (review loop|Fable review) only when' "$rules"
   [ "$status" -eq 1 ]
@@ -87,10 +87,25 @@ frontmatter() { awk '/^---$/ { n++; next } n == 1' "$AGENT"; }
 
 @test "a reviewer of a small range runs at medium effort" {
   rules="$REPO/claude/CLAUDE.md"
-  grep -qF '`medium` for a `reviewer` of a small range (see Verification).' "$rules"
-  grep -qF -- '- A small range has 200 inserted and deleted lines or less, the sum of the 2 numbers of' "$rules"
-  grep -qF '`git diff --shortstat <range>`. Pass `effort: "medium"` to a new `reviewer` of a small' "$rules"
+  skill="$REPO/claude/skills/branch-review/SKILL.md"
+  grep -qF '`medium` for a `reviewer` of a small range (see the' "$rules"
+  grep -qF '  `branch-review` skill).' "$rules"
+  grep -qF -- '- A small range has 200 inserted and deleted lines or less, the sum of the 2 numbers of' "$skill"
+  grep -qF '`git diff --shortstat <range>`. Pass `effort: "medium"` to a new `reviewer` of a small' "$skill"
   grep -qF '200 inserted and deleted lines or less, the sum of the 2 numbers of' "$AGENT"
   grep -qF '## A small range' "$AGENT"
   grep -qF 'For a small range, grep the repo in step 3, not its dependencies, and do not tell in the' "$AGENT"
+}
+
+@test "a new reviewer of a small range runs on Sonnet, the final review on Opus" {
+  skill="$REPO/claude/skills/branch-review/SKILL.md"
+  grep -qF -- '- Pass `model: "sonnet"` to a new `reviewer` of a small range, except to the final' "$skill"
+  grep -qF 'whole-branch review. Else pass no model: the reviewer file sets Opus.' "$skill"
+}
+
+@test "the reviewer checks that each claim of the range names its source" {
+  grep -q 'a number, a cause or a state in a doc, a comment or a commit message with no source' "$AGENT"
+  grep -q 'a guess written as a fact, or a link to a file' "$AGENT"
+  grep -q 'Give the proof of each finding' "$AGENT"
+  grep -q 'Write a finding that you did not prove as a guess' "$AGENT"
 }

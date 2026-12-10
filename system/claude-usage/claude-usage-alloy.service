@@ -5,6 +5,10 @@
 Description=Push the Claude usage of the vault leader to Grafana
 
 [Service]
+# Samples taken before chrony steps the clock make Alloy drop the samples after the step
+# as too old, so wait up to 60 s for the sync (chrony syncs 16 to 22 s after its start at a
+# boot), then start anyway.
+ExecStartPre=/bin/sh -c 'i=0; while [ "$$(timedatectl show -p NTPSynchronized --value)" != yes ] && [ $$i -lt 60 ]; do sleep 1; i=$$((i + 1)); done; exit 0'
 ExecStart=%h/.nix-profile/bin/alloy run --disable-reporting --server.http.listen-addr=127.0.0.1:12346 --storage.path=%h/.local/state/claude-usage/alloy %h/.config/claude-usage/config.alloy
 Restart=on-failure
 RestartSec=30

@@ -7,11 +7,13 @@ start of a command, after VAR=value words, after a prefix word (env, time, nohup
 xargs...) and its options, or after `--` (rex run). When the mix task is heavy
 (test, compile, dialyzer, run, phx.server, release...) and no when-free word comes
 before it in that command, exit 2 refuses the call. A bare `mix` and `iex -S mix` are
-heavy too. The hook also reads the shell line of `bash -c '...'`.
+heavy too. The hook also reads the shell line of `bash -c '...'`. A heredoc body and
+the value of a VAR=value word are not commands.
 
 A command that the hook cannot parse goes through: the hook only stops the usual
-mistake. Known gaps: `sudo -u USER mix test` and `x="$(mix test)"` go through, and a
-heredoc body or `grep -- mix test` is refused. Python 3.8 or later (shlex splits at
+mistake. Known gaps: `sudo -u USER mix test`, `x="$(mix test)"` and a heredoc body that a
+shell runs (`bash <<EOF`) go through, a `<<WORD` in quotes or in a comment hides the
+lines after it, and `grep -- mix test` is refused. Python 3.8 or later (shlex splits at
 punctuation_chars from 3.8), no packages: it runs on Linux and macOS.
 """
 
@@ -32,10 +34,25 @@ HEAVY = re.compile(
 )
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 NUMBER = re.compile(r"^[0-9]+(\.[0-9]+)?[smhd]?$")
+HEREDOC = re.compile(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 
 
 def base(word):
     return word.rsplit("/", 1)[-1]
+
+
+def drop_heredocs(command):
+    lines, pending = [], []
+    for line in command.split("\n"):
+        if pending:
+            strip_tabs, delimiter = pending[0]
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                pending.pop(0)
+            continue
+        lines.append(line)
+        for match in HEREDOC.finditer(line):
+            pending.append((match.group(1) == "-", match.group(3)))
+    return "\n".join(lines)
 
 
 def tokens(command):
@@ -105,10 +122,12 @@ def heavy(task, rest):
 
 def find_heavy_mix(command):
     """Return the first heavy mix call without when-free, or None."""
-    for segment in segments(tokens(command)):
+    for segment in segments(tokens(drop_heredocs(command))):
         for i, word in enumerate(segment):
             if base(word) == "when-free":
                 break
+            if ASSIGNMENT.match(word):
+                continue
             nxt = segment[i + 1] if i + 1 < len(segment) else None
             if base(word) in SHELLS and command_position(segment, i):
                 found = shell_line(segment[i + 1:])
@@ -148,8 +167,9 @@ def main():
         "when-free-guard: `{}` is a heavy build or test. "
         "Put ~/.bin/when-free before it: `~/.bin/when-free mix test`, "
         "`~/.bin/when-free env MIX_ENV=test mix test` or "
-        "`~/.bin/when-free bash -c '...'`. A dialyzer PLT build without when-free "
-        "used 19 GB and the host ran out of memory.\n".format(found)
+        "`~/.bin/when-free bash -c '...'`. A mix test of one test file and a "
+        "mix run --no-start compile the project too. A dialyzer PLT build without "
+        "when-free used 19 GB and the host ran out of memory.\n".format(found)
     )
     return 2
 

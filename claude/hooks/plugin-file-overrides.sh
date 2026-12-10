@@ -12,7 +12,10 @@
 # Limits: it replaces only a file that the plugin has, never adds one. It writes only regular
 # files whose real folder is under plugins/cache, never through a symlink.
 #
-# Output: none on stdout, because SessionStart stdout goes into the context.
+# The superpowers hook reads using-superpowers/SKILL.md at the same time, so the first session
+# after a plugin update can get the plugin text. When the hook replaces that file, it gives our
+# text to the session as additionalContext. Else it prints nothing, because SessionStart stdout
+# goes into the context.
 # Runs on Linux and macOS (bash 3.2).
 
 claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
@@ -23,8 +26,10 @@ installed="$claude_dir/plugins/installed_plugins.json"
 command -v jq >/dev/null 2>&1 || exit 0
 cache_real=$(cd "$claude_dir/plugins/cache" 2>/dev/null && pwd -P) || exit 0
 
-# One line per override: <plugin>/<path in the plugin>.
-(cd "$overrides" && find -L . -type f) | sed 's|^\./||' |
+skill=superpowers/skills/using-superpowers/SKILL.md
+
+# One line per override: <plugin>/<path in the plugin>. Prints each override that it copied.
+copied=$( (cd "$overrides" && find -L . -type f) | sed 's|^\./||' |
   while IFS= read -r rel; do
     case "$rel" in */*) ;; *) continue ;; esac
     case "$rel" in *..*) continue ;; esac
@@ -49,10 +54,17 @@ cache_real=$(cd "$claude_dir/plugins/cache" 2>/dev/null && pwd -P) || exit 0
         # cp -p gives the temp file the mode of the plugin file, then mv swaps it in.
         tmp=$(mktemp "$dir_real/.plugin-file-overrides.XXXXXX") || continue
         if cp -p "$target" "$tmp" && cat "$overrides/$rel" > "$tmp"; then
-          mv -f "$tmp" "$dir_real/${target##*/}"
+          mv -f "$tmp" "$dir_real/${target##*/}" && printf '%s\n' "$rel"
         fi
         rm -f "$tmp"
       done
-  done
+  done)
+
+if printf '%s\n' "$copied" | grep -qxF "$skill"; then
+  jq -n --rawfile body "$overrides/$skill" '{hookSpecificOutput: {
+    hookEventName: "SessionStart",
+    additionalContext: ("<EXTREMELY_IMPORTANT>\nThe superpowers plugin changed before this session. The superpowers hook can give the plugin text of the using-superpowers skill. Use this text of the '"'"'superpowers:using-superpowers'"'"' skill in place of it:\n\n" + $body + "</EXTREMELY_IMPORTANT>")
+  }}'
+fi
 
 exit 0

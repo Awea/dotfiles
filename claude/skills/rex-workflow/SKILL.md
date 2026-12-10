@@ -64,8 +64,11 @@ do outside Rex.
   then type the next step. Exit 4 tells that no command ended in 1 hour: run
   `rex-pane wait <pane>` again. Exit 1 tells that the pane or its shell is gone: run
   `rex-pane ls` and ask the user.
-- When rex-pane type refuses the pane below, do not open another pane: ask the user to
-  free it, and end your turn.
+- When rex-pane type refuses the pane below, do not open another pane. When it runs ssh,
+  mosh or iex, write the command in your reply for the user to type there, then read the
+  result with `rex-pane read`. Do not ask for a paste. Else ask the user to free it, and
+  end your turn.
+- The user can write "bellow" for "below".
 - When the user asks to see a file, run `~/.bin/rex-pane open <path> [<line>]`. It opens
   the file in a new pane on the right of yours: a markdown file in Leaf, a picture or a
   mermaid file (`.mmd`) in picture-view, another file in Fresh at the line. picture-view

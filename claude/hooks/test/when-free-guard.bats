@@ -174,3 +174,28 @@ allowed() {
   guard 'rex run -s main --focus=false --keep-open --interactive --label t --cwd /tmp/x --json -- ~/.bin/rex-starter "$REX_BLOCK" ~/.bin/when-free mix test'
   allowed
 }
+
+@test "allows mix in the body of a heredoc" {
+  guard $'cat > Makefile <<\'EOF\'\nserve:\n\tiex -S mix phx.server\nEOF\nls'
+  allowed
+  guard $'cat >> Makefile <<-EOF\n\tmix test\n\tEOF'
+  allowed
+}
+
+@test "refuses mix test after a heredoc" {
+  guard $'cat > notes.txt <<EOF\nmix test\nEOF\nmix test'
+  refused
+}
+
+@test "allows a variable whose path ends in mix" {
+  guard 'E=~/.asdf/installs/elixir/1.20.4/lib/mix/lib/mix; sed -n 1,9p $E/project.ex'
+  allowed
+}
+
+@test "refuses a one-file mix test and a mix run --no-start" {
+  guard "mix test test/x_test.exs"
+  refused
+  [[ "$output" == *"one test file"* ]]
+  guard "mix run --no-start priv/script.exs"
+  refused
+}

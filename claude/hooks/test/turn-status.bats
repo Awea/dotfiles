@@ -354,6 +354,80 @@ ci_end() {
   [ "$(sed -n 2p "$MARK")" = wait ]
 }
 
+# The Stop input of a board worker that waits for CI while a dev server runs in a background
+# shell: Claude Code keeps its root record on working.
+CI_SHELL='{"hook_event_name":"Stop","last_assistant_message":"I wait for the CI.","background_tasks":[{"id":"b1","type":"shell","status":"running"}],"session_crons":[]}'
+
+@test "a board worker that waits for CI while a background shell runs gets the message: the turn record says working" {
+  BOARD=perso BOARD_ROLE=worker hook end "$CI_SHELL"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;id=wait:state=working\033\\\033]7501;id=turn:state=working:app=claude-code\033\\' ]
+  [ "$(sed -n 2p "$MARK")" = "wait turn" ]
+}
+
+@test "a board worker that waits for CI with a session cron gets the turn record too" {
+  BOARD=perso BOARD_ROLE=worker hook end '{"hook_event_name":"Stop","last_assistant_message":"I wait for the CI.","background_tasks":[],"session_crons":[{"id":"c1"}]}'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=working:app=claude-code' "$REX_TURN_TTY"
+}
+
+@test "the start after a wait for CI with a background shell clears both records" {
+  BOARD=perso BOARD_ROLE=worker hook end "$CI_SHELL"
+  : >"$REX_TURN_TTY"
+  hook start '{"hook_event_name":"UserPromptSubmit","prompt":"The CI is green."}'
+  [ "$status" -eq 0 ]
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=wait\033\\\033]7501;state=clear:id=turn\033\\' ]
+  [ ! -e "$MARK" ]
+}
+
+@test "a done turn after a wait for CI with a background shell clears the wait record" {
+  BOARD=perso BOARD_ROLE=worker hook end "$CI_SHELL"
+  : >"$REX_TURN_TTY"
+  hook end '{"hook_event_name":"Stop"}'
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=wait\033\\\033]7501;id=turn:state=done:app=claude-code\033\\' ]
+  [ "$(sed -n 2p "$MARK")" = turn ]
+}
+
+@test "a wait for CI with no background work after one with a background shell clears the turn record" {
+  BOARD=perso BOARD_ROLE=worker hook end "$CI_SHELL"
+  : >"$REX_TURN_TTY"
+  ci_end
+  [ "$(cat "$REX_TURN_TTY")" = $'\033]7501;state=clear:id=turn\033\\\033]7501;id=wait:state=working\033\\' ]
+  [ "$(sed -n 2p "$MARK")" = wait ]
+}
+
+@test "a board worker that waits for the answer of another worker while a background shell runs gets the turn record" {
+  BOARD=perso BOARD_ROLE=worker hook end '{"hook_event_name":"Stop","last_assistant_message":"I wait for the answer of signal-bot.","background_tasks":[{"id":"b1","type":"shell","status":"running"}],"session_crons":[]}'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=working:app=claude-code' "$REX_TURN_TTY"
+}
+
+@test "a board worker that waits for its own job in a background shell writes no record: the shell wakes it" {
+  BOARD=perso BOARD_ROLE=worker hook end '{"hook_event_name":"Stop","last_assistant_message":"I wait for deploy-web-4fb7f80.","background_tasks":[{"id":"b1","type":"shell","status":"running"}],"session_crons":[]}'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+  [ ! -e "$MARK" ]
+}
+
+@test "a board worker that waits for its own job that checks the output writes no record: the shell wakes it" {
+  BOARD=perso BOARD_ROLE=worker hook end '{"hook_event_name":"Stop","last_assistant_message":"I wait for the test run to check the output.","background_tasks":[{"id":"b1","type":"shell","status":"running"}],"session_crons":[]}'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+}
+
+@test "a board worker that waits for the deploy label while a background shell runs gets the turn record" {
+  BOARD=perso BOARD_ROLE=worker hook end '{"hook_event_name":"Stop","last_assistant_message":"I wait for the deploy label of https://github.com/o/r/pull/7.","background_tasks":[{"id":"b1","type":"shell","status":"running"}],"session_crons":[]}'
+  [ "$status" -eq 0 ]
+  grep -qF 'id=turn:state=working:app=claude-code' "$REX_TURN_TTY"
+}
+
+@test "a board worker that waits for CI while a background subagent runs writes no record: the subagent wakes it" {
+  BOARD=perso BOARD_ROLE=worker hook end '{"hook_event_name":"Stop","last_assistant_message":"I wait for the CI.","background_tasks":[{"id":"a1","type":"subagent","status":"running"}],"session_crons":[]}'
+  [ "$status" -eq 0 ]
+  [ ! -s "$REX_TURN_TTY" ]
+  [ ! -e "$MARK" ]
+}
+
 @test "a board worker that waits for another worker shows working" {
   ci_end 'I wait for the answer of signal-bot.'
   [ "$status" -eq 0 ]

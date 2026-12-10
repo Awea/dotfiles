@@ -9,7 +9,7 @@
   reverted alone.
 - A worker does not push master. It gives the unpushed commits of master in its report.
   The user tells when to squash and push. Squash when the user asks, then stop. Never ask
-  when to push master and never offer to push it.
+  when to squash or push master, and never offer it.
 
 # UI
 

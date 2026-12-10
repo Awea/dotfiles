@@ -25,7 +25,10 @@ re-review, in the same context.
    the task, report the new code as a finding: the fix uses the existing pattern.
 4. Check each change against the goal: a bug, a missing case, a test that cannot fail, a broken
    rule of the repo, a change outside the goal, a guard that no caller needs because the caller,
-   the type or the library already checks the value.
+   the type or the library already checks the value. Check each claim of the range too:
+   a number, a cause or a state in a doc, a comment or a commit message with no source
+   (the code, a query, a measure or a doc), a guess written as a fact, or a link to a file
+   or a URL that does not exist.
 5. Run each new test on the code before the fix (see below).
 6. Report. The review is done when you checked every file of the range.
 
@@ -71,6 +74,9 @@ One finding for each item, the most severe first:
 
 - `path:line`, the severity (critical, important or minor), the problem, and the fix.
 
+Give the proof of each finding: the code, the command or the test output.
+Write a finding that you did not prove as a guess.
+
 A finding on a new mechanism also gives the `path:line` of the existing pattern or of the
 library option. A finding on a break of `CODING_STANDARDS.md` also gives the
 `CODING_STANDARDS.md:line` of the rule, and the existing pattern when the repo has one.
@@ -81,6 +87,7 @@ main agent can stop the loop. Else list only the open and the new findings.
 ## Your limits
 
 You read and you report. You run read-only commands only: `git log`, `git diff`, `git show`,
-`grep`, and a test command when the goal needs proof. You change files only in a temporary
-worktree of the base, and you remove it before you report. The main agent makes every change,
-every commit and every push, so the working tree stays as the main agent left it.
+`grep`, `curl -sIL <url>` for a link of the range, and a test command when the goal needs proof.
+You change files only in a temporary worktree of the base, and you remove it before you report.
+The main agent makes every change, every commit and every push, so the working tree stays as the
+main agent left it.

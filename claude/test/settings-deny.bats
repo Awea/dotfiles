@@ -21,6 +21,13 @@ has() { jq -e --arg r "$1" '.permissions.deny | index($r) != null' "$SETTINGS" >
   done
 }
 
+# claude also applies a Read rule to a file that a Bash command reads (cat, grep, sed).
+@test "the deny list refuses to read the login file of a CLI" {
+  for f in doctl/config.yaml gh/hosts.yml .aws/credentials; do
+    has "Read(//**/$f)" || { echo "no Read rule for $f"; return 1; }
+  done
+}
+
 @test "the deny list refuses cat and git secret on a secret file" {
   for f in '*.env' '*env.*.sh' '*.secret' '*.secret.*' '*docker-compose.secrets.*' \
     '*gcp-credentials.json' '*imgproxy-pro.json' '*appsignal-log-config.conf'; do

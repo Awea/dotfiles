@@ -11,6 +11,15 @@
 # and pushes it to Grafana. The file goes to $CLAUDE_USAGE_STATE_DIR, by default
 # ~/.local/state/claude-usage. With no rate_limits, the old file stays. A temp file and a
 # mv keep a half-written file from Alloy. An error of this write does not change the line.
+# Claude Code stops a running status line at each new update, and a stop before the mv
+# leaves the temp file. So each write removes the temp files older than 1 minute: a write
+# of another session lasts less than 1 second.
+# All sessions share the file, and an idle session keeps its old rate_limits. A stale
+# write after a reset moves the gauge up and down, and the Grafana increase() counts each
+# drop as a counter reset. So for each window the file keeps its own sample when the input
+# has an older reset time, the same reset time and a lower percent, or a missing value. A
+# window that the input leaves out stays. A file reset time more than 8 days ahead is
+# wrong, as the longest window is 7 days, and does not count.
 #
 # It also writes "<cost> <tokens>" of the session to claude-budget/<session_id> in the
 # state folder, for the hook budget-warn.sh: the model does not see the status line.
@@ -18,26 +27,44 @@
 input=$(cat)
 
 dir=${CLAUDE_USAGE_STATE_DIR:-$HOME/.local/state/claude-usage}
-plan=$(jq -r '
-  def samples($name):
-    [(.rate_limits // {}) | to_entries[]
-     | select(.key == "five_hour" or .key == "seven_day")
-     | (.value // {})[$name] as $v | select($v | type == "number")
-     | "\(.key)\t\($v)"];
-  def block($metric; $rows):
-    if ($rows | length) == 0 then empty
-    else "# TYPE \($metric) gauge",
-      ($rows[] | split("\t") | "\($metric){window=\"\(.[0])\"} \(.[1])")
-    end;
-  block("claude_plan_used_percent"; samples("used_percentage")),
-  block("claude_plan_resets_at_seconds"; samples("resets_at"))' <<<"$input" 2>/dev/null)
-if [ -n "$plan" ]; then
+old=$(cat "$dir/plan.prom" 2>/dev/null)
+plan=$(jq -r --arg old "$old" '
+  (try ($old | split("\n") | map(select(startswith("claude_plan_")) | split(" ")
+     | (.[0] | split("{window=\"")) as [$m, $w]
+     | {w: ($w | rtrimstr("\"}")), v: (.[1] | tonumber? // null),
+        k: (if $m == "claude_plan_used_percent" then "used_percentage"
+            else "resets_at" end)})
+   | reduce .[] as $s ({}; .[$s.w][$s.k] = $s.v)) catch {}) as $file
+  | (.rate_limits // {}) as $rl
+  | select($rl | has("five_hour") or has("seven_day"))
+  | def full: [.resets_at, .used_percentage] | all(type == "number");
+    reduce ($rl | to_entries[] | select(.key == "five_hour" or .key == "seven_day")) as $e
+      ($file | with_entries(select((.key == "five_hour" or .key == "seven_day")
+         and (.value | full) and .value.resets_at <= now + 8 * 86400));
+       ($e.value // {}) as $new | .[$e.key] as $o
+       | if $o == null or (($new | full) and ($new.resets_at > $o.resets_at
+             or ($new.resets_at == $o.resets_at
+                 and $new.used_percentage >= $o.used_percentage)))
+         then .[$e.key] = $new else . end)
+  | . as $windows
+  | def samples($name):
+      [$windows | to_entries[] | .value[$name] as $v | select($v | type == "number")
+       | "\(.key)\t\($v)"];
+    def block($metric; $rows):
+      if ($rows | length) == 0 then empty
+      else "# TYPE \($metric) gauge",
+        ($rows[] | split("\t") | "\($metric){window=\"\(.[0])\"} \(.[1])")
+      end;
+    block("claude_plan_used_percent"; samples("used_percentage")),
+    block("claude_plan_resets_at_seconds"; samples("resets_at"))' <<<"$input" 2>/dev/null)
+if [ -n "$plan" ] && [ "$plan" != "$old" ]; then
   {
     mkdir -p "$dir" &&
       tmp=$(mktemp "$dir/.plan.XXXXXX") &&
       printf '%s\n' "$plan" >"$tmp" &&
       mv -f "$tmp" "$dir/plan.prom"
   } 2>/dev/null || rm -f "${tmp:-}" 2>/dev/null
+  find "$dir" -maxdepth 1 -name '.plan.*' -mmin +1 -delete 2>/dev/null
 fi
 
 jq -r '

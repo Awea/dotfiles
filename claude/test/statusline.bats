@@ -168,6 +168,108 @@ claude_plan_resets_at_seconds{window="five_hour"} 1765000000' ]
   [ "$output" = "ctx 46k/200k 23%" ]
 }
 
+@test "a plan file write removes the temp files of a stopped write, not of a running one" {
+  mkdir -p "$CLAUDE_USAGE_STATE_DIR"
+  echo old >"$CLAUDE_USAGE_STATE_DIR/.plan.Stop01"
+  touch -t 202001010000 "$CLAUDE_USAGE_STATE_DIR/.plan.Stop01"
+  echo new >"$CLAUDE_USAGE_STATE_DIR/.plan.Run001"
+  line "{$CTX,$BOTH}" >/dev/null
+  [ ! -e "$CLAUDE_USAGE_STATE_DIR/.plan.Stop01" ]
+  [ -e "$CLAUDE_USAGE_STATE_DIR/.plan.Run001" ]
+  [ -s "$PLAN" ]
+}
+
+# plan FIVE_PCT FIVE_RESET WEEK_PCT WEEK_RESET: the status line input with these rate_limits.
+plan() {
+  echo "{$CTX,\"rate_limits\":{\"five_hour\":{\"used_percentage\":$1,\"resets_at\":$2},
+    \"seven_day\":{\"used_percentage\":$3,\"resets_at\":$4}}}"
+}
+
+@test "a sample with an older reset time does not replace the plan file" {
+  line "$(plan 10 1797000000 13 1797508800)" >/dev/null
+  line "$(plan 80 1796900000 92 1796904000)" >/dev/null
+  grep -qx 'claude_plan_used_percent{window="seven_day"} 13' "$PLAN"
+  grep -qx 'claude_plan_resets_at_seconds{window="seven_day"} 1797508800' "$PLAN"
+  grep -qx 'claude_plan_used_percent{window="five_hour"} 10' "$PLAN"
+  grep -qx 'claude_plan_resets_at_seconds{window="five_hour"} 1797000000' "$PLAN"
+}
+
+@test "a lower percent with the same reset time does not replace the plan file" {
+  line "$(plan 23.5 1765000000 61 1765400000)" >/dev/null
+  line "$(plan 20 1765000000 50 1765400000)" >/dev/null
+  grep -qx 'claude_plan_used_percent{window="five_hour"} 23.5' "$PLAN"
+  grep -qx 'claude_plan_used_percent{window="seven_day"} 61' "$PLAN"
+}
+
+@test "a later reset time or a percent that is not lower replaces the plan file" {
+  line "$(plan 80 1796900000 92 1796904000)" >/dev/null
+  line "$(plan 2 1796918000 13 1797508800)" >/dev/null
+  grep -qx 'claude_plan_used_percent{window="seven_day"} 13' "$PLAN"
+  grep -qx 'claude_plan_used_percent{window="five_hour"} 2' "$PLAN"
+  line "$(plan 2 1796918000 13.5 1797508800)" >/dev/null
+  grep -qx 'claude_plan_used_percent{window="seven_day"} 13.5' "$PLAN"
+}
+
+@test "each window keeps the newer of the file and the input" {
+  line "$(plan 40 1797000000 13 1797508800)" >/dev/null
+  line "$(plan 5 1797018000 92 1796904000)" >/dev/null
+  [ "$(cat "$PLAN")" = '# TYPE claude_plan_used_percent gauge
+claude_plan_used_percent{window="five_hour"} 5
+claude_plan_used_percent{window="seven_day"} 13
+# TYPE claude_plan_resets_at_seconds gauge
+claude_plan_resets_at_seconds{window="five_hour"} 1797018000
+claude_plan_resets_at_seconds{window="seven_day"} 1797508800' ]
+}
+
+@test "a stale sample leaves the plan file untouched" {
+  line "$(plan 10 1797000000 13 1797508800)" >/dev/null
+  touch -t 202001010000 "$PLAN"
+  touch -t 202001020000 "$BATS_TEST_TMPDIR/mark"
+  line "$(plan 9 1797000000 12 1797508800)" >/dev/null
+  [ ! "$PLAN" -nt "$BATS_TEST_TMPDIR/mark" ]
+  [ "$(ls -A "$CLAUDE_USAGE_STATE_DIR")" = plan.prom ]
+}
+
+@test "a window that the input leaves out stays in the plan file" {
+  line "$(plan 10 1797000000 13 1797508800)" >/dev/null
+  line "{$CTX,\"rate_limits\":{\"five_hour\":{\"used_percentage\":2,\"resets_at\":1797018000}}}" >/dev/null
+  grep -qx 'claude_plan_used_percent{window="five_hour"} 2' "$PLAN"
+  grep -qx 'claude_plan_used_percent{window="seven_day"} 13' "$PLAN"
+  line "$(plan 2 1797018000 92 1796904000)" >/dev/null
+  grep -qx 'claude_plan_used_percent{window="seven_day"} 13' "$PLAN"
+  grep -qx 'claude_plan_resets_at_seconds{window="seven_day"} 1797508800' "$PLAN"
+}
+
+@test "an input window with a missing value does not replace a full sample" {
+  line "$(plan 10 1797000000 13 1797508800)" >/dev/null
+  for week in '{"resets_at":1796904000}' '{"used_percentage":null,"resets_at":null}' null; do
+    line "{$CTX,\"rate_limits\":{\"seven_day\":$week}}" >/dev/null
+    grep -qx 'claude_plan_used_percent{window="seven_day"} 13' "$PLAN" || { echo "$week"; return 1; }
+    grep -qx 'claude_plan_resets_at_seconds{window="seven_day"} 1797508800' "$PLAN"
+  done
+}
+
+@test "a file reset time more than 8 days ahead does not block the plan file" {
+  soon=$(($(date +%s) + 3 * 86400))
+  mkdir -p "$CLAUDE_USAGE_STATE_DIR"
+  printf '%s\n' '# TYPE claude_plan_used_percent gauge' \
+    'claude_plan_used_percent{window="seven_day"} 50' \
+    '# TYPE claude_plan_resets_at_seconds gauge' \
+    'claude_plan_resets_at_seconds{window="seven_day"} 1797508800000' >"$PLAN"
+  line "{$CTX,\"rate_limits\":{\"seven_day\":{\"used_percentage\":10,\"resets_at\":$soon}}}" >/dev/null
+  grep -qx 'claude_plan_used_percent{window="seven_day"} 10' "$PLAN"
+  grep -qx "claude_plan_resets_at_seconds{window=\"seven_day\"} $soon" "$PLAN"
+}
+
+@test "a plan file with bad lines is replaced" {
+  mkdir -p "$CLAUDE_USAGE_STATE_DIR"
+  printf '%s\n' bad 'claude_plan_used_percent 5' \
+    'claude_plan_used_percent{window="seven_day"} x' >"$PLAN"
+  line "{$CTX,$BOTH}" >/dev/null
+  grep -qx 'claude_plan_used_percent{window="seven_day"} 61' "$PLAN"
+  [ "$(grep -c bad "$PLAN")" -eq 0 ]
+}
+
 @test "the plan file write leaves no temp file" {
   line "{$CTX,$BOTH}" >/dev/null
   line "{$CTX,$BOTH}" >/dev/null

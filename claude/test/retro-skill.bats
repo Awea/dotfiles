@@ -39,6 +39,7 @@ SKILL="$REPO/claude/skills/retro/SKILL.md"
   grep -q 'in order of gain' "$SKILL"
   grep -q 'at most 5 cards' "$SKILL"
   grep -q 'one card for all the small fixes' "$SKILL"
+  grep -qF 'The global `CLAUDE.md` must stay under 15,000 B' "$SKILL"
   run grep -q 'in order of severity' "$SKILL"
   [ "$status" -eq 1 ]
 }

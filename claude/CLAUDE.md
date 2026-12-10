@@ -15,14 +15,15 @@
   that asks for the most capable model: the hook `implementer-model.sh` refuses it. When
   Sonnet is stuck on a task, do the task in the main agent.
 - Set the subagent effort level: `high` for Explore and other search subagents, `low` for
-  implementation subagents, `medium` for a `reviewer` of a small range (see Verification).
+  implementation subagents, `medium` for a `reviewer` of a small range (see the
+  `branch-review` skill).
 - Run the focused checks first and the full check at the end. During a task, run only the
   checks of its files: its tests, and the format and lint of the changed files. Run the
   full check (the whole test suite, `make quality` and similar) after the last task and
   before the final whole-branch review. Run it again before a push only when the code
   changed after it. An implementer never runs the full check, also when its prompt
   template asks for it: write this in each implementer prompt.
-- Review with the `reviewer` agent type. Its file sets its model, tools and default effort.
+- Review with the `reviewer` agent type. Its file sets its tools, default model and effort.
 
 # Glossary and ADRs
 
@@ -47,6 +48,7 @@
 - Write a comment only for a reason that the code does not show. Do not repeat the code.
 - A comment tells what the code does now. Do not name the task, the card, the review or
   the past change in it, for example "after the reorg". The commit message tells these.
+- Write no comment in a migration.
 
 # Risk choices
 
@@ -60,6 +62,9 @@
 - When a measure breaks a target number of the card, the issue or the spec, stop and ask
   the user before you continue. Give the target, the measure and the options. For example, a
   view takes 57 to 105 ms for a 5 ms target.
+- A step that stops or changes live money gets a cost line: the money at risk and the
+  cost of the stop.
+- Check each fix or design option against the tests of the repo before you recommend it.
 - When you propose a task, give it one line of cost and gain: the work, and what the user
   gets.
 
@@ -78,14 +83,6 @@
   `[PR #659](https://forge.example/owner/repo/pulls/659)`. This applies to chat replies,
   notes, docs and PR bodies. Comments on the forge and commit messages keep a bare `#N`,
   because the forge makes the link.
-- A squash puts each fix into the commit of the branch that added that code. Do not keep
-  the fixes as one new commit. A squash rule in the repo `CLAUDE.md` comes first.
-- Make each fix with `git commit --fixup=<commit>`. When a fix changes the code of 2
-  commits, make one fixup commit for each. Then run
-  `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash <base>`. After a conflict, run
-  `GIT_EDITOR=true git rebase --continue`.
-- When the branch is already on the remote, push the squash with
-  `git push --force-with-lease`. Never pull the old commits back.
 
 # Verification
 
@@ -94,31 +91,21 @@
 - Read the live state before you claim a cause, a fix or a state that the user did not
   state: the code, `git fetch`, the host, the issue. Memory, notes and cached refs go
   stale.
+- A value that you choose, for example a time or a limit, names its source: a measure, a
+  doc or the code. Else mark it as a guess. Write an absence as
+  "not found in N lines over T", never as "no".
+- Before a schema change, read the git history and the users of each field that it
+  overlaps.
 - Before you claim the state of an issue or a PR (open, closed, merged), run
   `forge-find -i <N>`. Before you claim a draft, review or CI state, for example "ready
   for review" or "waits for your merge", read the PR with the forge MCP.
-- Watch each new test fail before the fix. Stash the fix or change the code to prove it.
-- Run a final whole-branch review once for each branch, before its first push or merge.
-  Start one `reviewer` on `base..HEAD` with the goal, and fix its findings.
-  This review is the final whole-branch review of a superpowers skill. In native
+- Watch each new test fail before the fix. Put the fix in a temporary commit or change the
+  code to prove it.
+- Run a final whole-branch review once for each branch, before its first push or merge,
+  and review the new code before each push. Load the `branch-review` skill before a
+  review, a fix commit, a squash or a push: it holds the steps. In native
   execution, run no review per task: the final review and the review before each push
   are the only reviews.
-- Before each push, review the new code that no reviewer saw, for example your fixes of
-  the findings of the final review. Send the commit range of that code to the same
-  reviewer with `SendMessage` when it is still open. Else start a new `reviewer` on that
-  range. Wait for its answer. Do this check also when the user did not ask for the review
-  loop. When it gives new findings, fix them and send them once more. When it still gives
-  findings, report them and ask the user before the push.
-- A small range has 200 inserted and deleted lines or less, the sum of the 2 numbers of
-  `git diff --shortstat <range>`. Pass `effort: "medium"` to a new `reviewer` of a small
-  range. Else pass no effort: the reviewer file sets `high`.
-- Push in a call of its own, with no git commit, merge, cherry-pick, revert or am in it.
-- Skip the review when no new code exists since the last review: a rebase with an equal
-  `git range-diff`, fixes that the reviewer checked in the loop, or fixes of the user
-  comments from reviewr. Write "no new review: <reason>" in the report.
-- Resume a reviewer at most 2 times with `SendMessage`. Each resume reads its whole
-  context again: one reviewer grew to 330k. After 2 resumes, start a new `reviewer` on the
-  new range, with the goal and the open findings.
 - Load the `review-loop` skill when the user asks for the review loop, a Fable review or a
   review of a branch by hand (reviewr). Do not offer the Fable review.
 
@@ -126,9 +113,11 @@
 
 - The Bash tool runs zsh. An unquoted `$VAR` does not split into words, and an unquoted
   glob such as `--include=*.ex` fails. Quote globs. Run loops in `bash -c`.
+  Quote a URL with `?`. Write `${VAR}:lib`: zsh reads `$VAR:l` as a modifier.
 - Keep long command output out of the context. Write an output that can be long (a test
   run, a log, a build, an API reply, a query) to a file in the scratchpad, then read it
   with `head`, `tail` or `grep`. Read the full file only when the parts do not answer.
+  Read a large file in `sed -n` ranges. Grep a saved output: never read it twice.
 - Write the temporary files of a command to the scratchpad, not to `/tmp`, and leave
   them there. Do not remove them with `rm` in the command. An `rm` of a path with a
   variable, or in a command that Claude Code cannot parse, makes Claude Code ask the user.
@@ -152,6 +141,10 @@
   shell, so on Linux `pkill -f` kills that shell. List the processes with
   `pgrep -fa <pattern>` (`pgrep -fl` on macOS). Then run `kill <pid>` on the target. On
   Linux the list also shows the Bash tool shell: its command line holds `pgrep`.
+  Wait on a PID, not on a `pgrep -f` loop: the loop matches itself.
+- git on Linux is 2.34: it has no `git merge-tree --write-tree`. For a conflict check, run
+  `git merge-tree $(git merge-base A B) A B | grep -c '^+<<<<<<<'`: 0 is a clean merge.
+- Write the clipboard only when the user asks for a copy.
 - The `!` prefix of the prompt gives the command no keyboard input. Never suggest `!` for
   a command that asks for input, for example `aws configure`, a login or a password
   prompt. In Rex, type it in the pane below (`rex-workflow` skill). Outside Rex, tell the
@@ -192,11 +185,13 @@
   `git -C <dir>`, not `cd <dir> &&`. When the tool has no such flag, use a subshell:
   `(cd <dir> && <cmd>)`.
 - When you ask for a PR or a PR body edit, show the title and the body first. Keep them
-  short: the body is a list. When you ask for a push, also after a squash, list the
-  commits with `git log --oneline <base>..HEAD`.
+  short: the body is a list, or the PR style of the repo when it has one. When you ask for
+  a push, also after a squash, list the commits with `git log --oneline <base>..HEAD`.
+- Keep docs short. Add a doc section only when a sibling repo has one like it.
 - Explain each name that the user did not use or see before. Explain it in the sentence
   where it first appears: a tool, a skill, an ADR, a code name or a term of yours. For
   example, write "the ADR (the decision note in `docs/adr/`)", not "the ADR" alone.
+  Name the repo of a plan label such as "PR 1". Explain each domain word of a UI.
 - When the user must pick items from a set, show the set in the same reply as a numbered
   list: its items are the answer options. Do not ask "what to leave out?" with no list.
 - When a reply asks the user to choose, number only the answer options. Write the steps

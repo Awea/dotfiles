@@ -328,7 +328,10 @@
       "Read(//**/docker-compose.secrets.*)",
       "Read(//**/gcp-credentials.json)",
       "Read(//**/imgproxy-pro.json)",
-      "Read(//**/appsignal-log-config.conf)"
+      "Read(//**/appsignal-log-config.conf)",
+      "Read(//**/doctl/config.yaml)",
+      "Read(//**/gh/hosts.yml)",
+      "Read(//**/.aws/credentials)"
     ]
   },
   "autoMode": {

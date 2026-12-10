@@ -106,7 +106,8 @@ vault_push() {
 vault_usage() {
   [ "$(vault_os)" = linux ] || return 0
   if [ "$1" = on ]; then
-    systemctl --user enable --now claude-usage-alloy.service
+    # The unit waits up to 60 s for the clock sync before it starts: take does not wait.
+    systemctl --user enable --now --no-block claude-usage-alloy.service
   else
     systemctl --user disable --now claude-usage-alloy.service
   fi

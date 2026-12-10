@@ -43,15 +43,22 @@ When your human partner asks for a cheaper subagent-driven-development run, read
   yourself. Do not ask the user which approach to use. When the user already gave an
   approach, use it. Pick subagent-driven when the tasks are mostly independent and the
   plan is long, or when a shipped mistake costs much. Else pick native. Tell the choice
-  and its reason in one sentence, and still ask the user to review the plan.
+  and its reason in one sentence.
+- At the handoff of a spec or a plan, give the goal in one line, the calls (each choice
+  that the user did not state, with its reason) and a read flag:
+  "Read needed: no" or "Read needed: yes, because <trigger>". A trigger is a call that is
+  hard to reverse (a data model, a public API, a migration, a delete, a money or security
+  rule), a scope change, a question of the builder check, or work on production, a shared
+  database or another repo. A yes to this message approves the doc. For a plan, list
+  only the decisions that the spec does not hold.
 - When the user approves a plan, run `~/.bin/self-compact "<focus>"` before you execute
   it. The focus gives the plan path, the spec path, the execution choice and the
   decisions of the user that the plan does not hold. Then end the turn with the line that
   it prints: at the end of the turn, it types `/compact <focus>` in your pane, and after
   the compact a line that tells you to continue. Outside Renux, it tells you to ask the
   user for the `/compact`.
-- After native execution, the final whole-branch review of the Verification section of
-  the global `CLAUDE.md` replaces the Final Review of executing-plans. Start one
-  `reviewer` on `base..HEAD` with the goal, the plan path, the Review Focus section of
-  the plan and the `Ruling:` lines of the ledger. Do not pass a `model`: its file sets
-  it. The Fable review runs only when the user asks for it.
+- After native execution, the final whole-branch review of the `branch-review` skill
+  replaces the Final Review of executing-plans. Start one `reviewer` on `base..HEAD` with
+  the goal, the plan path, the Review Focus section of the plan and the `Ruling:` lines of
+  the ledger. Do not pass a `model`: its file sets it. The Fable review runs only when the
+  user asks for it.
