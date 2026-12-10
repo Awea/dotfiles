@@ -6,10 +6,16 @@
 #                                  (default 10) by bytes written in SEC seconds (default 2),
 #                                  grouped by name, the processes in D state, and the new
 #                                  store copies of the last IO_TOP_NIX_MIN minutes (60)
-#          io-top --watch              wait for an IO pressure spike (some avg10 of at least
+#          io-top --watch          wait for an IO pressure spike (some avg10 of at least
 #                                  IO_TOP_PCT %, default 25, the when-free limit), save
 #                                  the disk state to a spike folder, and go on until
 #                                  ctrl+c. Linux only.
+#
+# The IO pressure can be false: the kernel counts a thread that waits in io_uring (a
+# Ghostty window) as a task that waits for the disk. So, as when-free does, over the IO
+# limit the watch samples the disk busy share for IO_TOP_BUSY_SAMPLE seconds (default 1),
+# and saves a spike only when the busiest disk is at least IO_TOP_BUSY % busy (default 20,
+# the when-free limit). With no disk numbers, the IO pressure alone counts.
 #
 # A spike folder (~/.local/state/io-top/spike-DATE-TIME) holds psi.txt, report.txt (the
 # io-top report), pidstat.txt (pidstat -d), iostat.txt (iostat -x) and, when sudo needs
@@ -54,6 +60,8 @@ psi_file=${IO_TOP_PSI:-/proc/pressure/io}
 store=${IO_TOP_STORE:-/nix/store}
 nix_min=${IO_TOP_NIX_MIN:-60}
 pct=${IO_TOP_PCT:-25}
+min_busy=${IO_TOP_BUSY:-20}
+busy_sample=${IO_TOP_BUSY_SAMPLE:-1}
 state=${IO_TOP_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/io-top}
 poll=${IO_TOP_POLL:-2}
 gap=${IO_TOP_GAP:-60}
@@ -111,6 +119,20 @@ disk_numbers() {
     <(ls /sys/block | grep -Ev '^(loop|ram|zram|dm-|md|sr)') /proc/diskstats
 }
 
+# disk_busy: print the busy share in % of the busiest whole disk over IO_TOP_BUSY_SAMPLE
+# seconds. Nothing with no disk numbers.
+disk_busy() {
+  local before after
+  before=$(disk_numbers)
+  [ -n "$before" ] || return 0
+  sleep "$busy_sample"
+  after=$(disk_numbers)
+  awk -v ms="$busy_sample" 'FNR == NR { t[$1] = $4; next }
+    ($1 in t) { b = ($4 - t[$1]) / ((ms > 0 ? ms : 1) * 10); if (b > busy) busy = b; found = 1 }
+    END { if (found) printf "%d\n", (busy > 100 ? 100 : busy) }' \
+    <(printf '%s\n' "$before") <(printf '%s\n' "$after")
+}
+
 # store_copies: print the new store paths, newest first. No .drv, .lock or hidden entry:
 # they are not copies.
 store_copies() {
@@ -137,22 +159,28 @@ store_kb() {
 
 # watch: save the disk state of each IO pressure spike.
 watch() {
-  local some dir n=0
+  local some busy dir n=0
   if [ ! -r "$psi_file" ]; then
     say "--watch reads /proc/pressure/io: Linux only."
     exit 2
   fi
-  printf 'io-top: waits for an IO pressure of %s %% or more. Stop with ctrl+c.\n' "$pct"
+  printf 'io-top: waits for an IO pressure of %s %% or more, with a disk %s %% busy or more. Stop with ctrl+c.\n' \
+    "$pct" "$min_busy"
   while :; do
     some=$(psi_numbers | awk '{ print $1 }')
     if ! awk -v s="${some:-0}" -v p="$pct" 'BEGIN { exit !(s + 0 >= p + 0) }'; then
       sleep "$poll"
       continue
     fi
+    busy=$(disk_busy)
+    if [ -n "$busy" ] && awk -v b="$busy" -v m="$min_busy" 'BEGIN { exit !(b + 0 < m + 0) }'; then
+      sleep "$poll"
+      continue
+    fi
     dir="$state/spike-$(date +%Y%m%d-%H%M%S)"
     mkdir -p "$dir"
     { date +%T; cat "$psi_file"; } >"$dir/psi.txt"
-    # The tools sample the same 6 s as the report.
+    # The tools sample 3 times 2 s. The report samples the first 2 s.
     if command -v pidstat >/dev/null; then pidstat -d -h -l 2 3 >"$dir/pidstat.txt" 2>&1 & fi
     if command -v iostat >/dev/null; then iostat -x 2 3 >"$dir/iostat.txt" 2>&1 & fi
     if sudo -n true 2>/dev/null; then

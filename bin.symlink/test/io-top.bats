@@ -165,10 +165,18 @@ disk() { printf '%s %s %s %s\n' "${@:2}" >>"$T/disk$1"; }
   [[ "$output" != *.links* && "$output" != *.drv* && "$output" != *.lock* ]]
 }
 
-@test "the report says none for a store with no new copy or no store" {
+@test "the report says none for a store with no store" {
   run "$IT" -s 0
   [ "$status" -eq 0 ]
   [[ "$output" == *"New $T/store copies in 60 min: none."* ]]
+}
+
+@test "the report says none for a store with no new copy" {
+  mkdir -p "$T/store/aaa-source"
+  # -cmin -0 finds no path: each path of the store is then an old copy.
+  IO_TOP_NIX_MIN=0 run "$IT" -s 0
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"New $T/store copies in 0 min: none."* ]]
 }
 
 @test "the report says none when a store path goes away before its sort" {
@@ -210,6 +218,7 @@ echo "sudo $*"
 SUDO
   chmod +x "$T/bin/pidstat" "$T/bin/iostat" "$T/bin/sudo"
   export PATH="$T/bin:$PATH" IO_TOP_STATE="$T/state" IO_TOP_POLL=0 IO_TOP_GAP=0 IO_TOP_SPIKES=1
+  export IO_TOP_BUSY_SAMPLE=0
 }
 
 @test "--watch saves a spike folder at the limit of 25 %" {
@@ -217,7 +226,7 @@ SUDO
   psi 25.00 20.00
   run "$IT" --watch
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "io-top: waits for an IO pressure of 25 % or more. Stop with ctrl+c." ]
+  [ "${lines[0]}" = "io-top: waits for an IO pressure of 25 % or more, with a disk 20 % busy or more. Stop with ctrl+c." ]
   dir=$(echo "$T"/state/spike-*)
   [ -d "$dir" ]
   [[ "${lines[1]}" =~ ^io-top:\ spike\ at\ [0-9:]{8},\ IO\ pressure\ 25\.0\ %:\ $dir$ ]]
@@ -252,4 +261,47 @@ SUDO
   run "$IT" --watch
   [ "$status" -eq 2 ]
   [ "$output" = "io-top: --watch reads /proc/pressure/io: Linux only." ]
+}
+
+@test "--watch saves a spike when the disk is busy" {
+  watch_env
+  psi 75.00 20.00
+  disk 1 nvme0n1 0 0 0
+  disk 2 nvme0n1 0 0 200
+  run "$IT" --watch
+  [ "$status" -eq 0 ]
+  [[ "${lines[1]}" == "io-top: spike at "* ]]
+  [ -d "$(echo "$T"/state/spike-*)" ]
+}
+
+@test "--watch skips an IO pressure with an idle disk, as when-free does" {
+  watch_env
+  psi 75.00 20.00
+  disk 1 nvme0n1 0 0 0
+  disk 2 nvme0n1 0 0 190
+  IO_TOP_POLL=1 run timeout 3 "$IT" --watch
+  [ "$status" -eq 124 ]
+  [ "${#lines[@]}" -eq 1 ]
+  [ ! -e "$T/state" ]
+}
+
+@test "--watch takes the busy limit from IO_TOP_BUSY" {
+  watch_env
+  psi 75.00 20.00
+  disk 1 nvme0n1 0 0 0
+  disk 2 nvme0n1 0 0 50
+  IO_TOP_BUSY=5 run "$IT" --watch
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "io-top: waits for an IO pressure of 25 % or more, with a disk 5 % busy or more. Stop with ctrl+c." ]
+  [[ "${lines[1]}" == "io-top: spike at "* ]]
+}
+
+@test "--watch reads a busy limit with a decimal point" {
+  watch_env
+  psi 75.00 20.00
+  disk 1 nvme0n1 0 0 0
+  disk 2 nvme0n1 0 0 190
+  IO_TOP_BUSY=20.5 IO_TOP_POLL=1 run timeout 3 "$IT" --watch
+  [ "$status" -eq 124 ]
+  [ ! -e "$T/state" ]
 }
