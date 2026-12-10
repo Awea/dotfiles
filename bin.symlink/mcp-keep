@@ -71,6 +71,12 @@ AUTH_GAP = env_float("MCP_KEEP_AUTH_GAP", 60.0)
 # A server that was up this long and then exits starts again at once. A shorter run counts
 # as a failed start, so a server that exits after each start gets the backoff.
 STABLE = env_float("MCP_KEEP_STABLE", 60.0)
+# A child of the server can keep its stdout open after the server exits: the exit then
+# counts this long after it, with no stdout EOF.
+EXIT_GRACE = 1.0
+# The most pages of tools/list that mcp-keep reads for the cache: a server that gives the
+# same cursor again must not keep it busy.
+MAX_PAGES = 100
 
 _log_lock = threading.Lock()
 
@@ -106,9 +112,13 @@ class Keeper:
         self.init_sent = False
         self.server_init = None
         self.last_stderr = None
-        # The requests of mcp-keep to the server: id -> kind.
+        # The requests of mcp-keep to the server: id -> kind. The tools of the pages so far.
         self.own_seq = 0
         self.own_pending = {}
+        self.own_tools = []
+        self.own_pages = 1
+        # The ids (JSON) of the requests of the current server start that wait for Claude.
+        self.server_requests = set()
         # Requests of Claude that the server has, by id, and the ones that wait for a start.
         self.forwarded = {}
         self.queued = []
@@ -121,6 +131,8 @@ class Keeper:
         self.client_init = None
         self.init_waiting = None
         self.sent_tools = None
+        # The stopped server processes whose KILL can still come from a thread.
+        self.stopping = []
         # Timers: [when, callback, live].
         self.timers = []
         self.cache_path = os.path.join(
@@ -168,6 +180,7 @@ class Keeper:
     def answer_down(self, msg):
         """Answer a request that the server cannot answer now. A tools/list gets the tools
         of the cache, so that a later start can tell Claude that the tools changed."""
+        self.resent.discard(json.dumps(msg.get("id")))
         if msg.get("method") == "tools/list":
             self.sent_tools = list((self.cache or {}).get("tools") or [])
             self.to_claude({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": self.sent_tools}})
@@ -224,7 +237,7 @@ class Keeper:
 
     def save_cache(self, tools):
         init = self.server_init or {}
-        cache = {"capabilities": init.get("capabilities") or {}, "serverInfo": init.get("serverInfo") or {},
+        cache = {"capabilities": as_dict(init.get("capabilities")), "serverInfo": as_dict(init.get("serverInfo")),
                  "instructions": init.get("instructions"), "tools": tools}
         tmp = "%s.%d.tmp" % (self.cache_path, os.getpid())
         try:
@@ -252,12 +265,14 @@ class Keeper:
                 continue
             if isinstance(msg, dict):
                 self.events.put(("claude", msg))
+            else:
+                self.log("skipped a line from Claude that is not a JSON object")
 
     def read_server(self, gen, proc):
         while True:
             line = proc.stdout.readline()
             if not line:
-                break
+                return
             try:
                 msg = json.loads(line)
             except ValueError:
@@ -265,7 +280,15 @@ class Keeper:
                 continue
             if isinstance(msg, dict):
                 self.events.put(("server", gen, msg))
-        self.events.put(("server_exit", gen, proc.wait()))
+            else:
+                self.log("skipped a server line that is not a JSON object: %s"
+                         % line.decode(errors="replace").strip())
+
+    def wait_server(self, gen, proc, reader):
+        code = proc.wait()
+        # The lines of the server before its exit come first.
+        reader.join(EXIT_GRACE)
+        self.events.put(("server_exit", gen, code))
 
     def read_stderr(self, gen, proc):
         while True:
@@ -285,6 +308,9 @@ class Keeper:
         self.retry = None
         self.gen += 1
         self.own_pending = {}
+        self.server_requests = set()
+        # Only the old start can answer these ids: drop them.
+        self.cancelled = set()
         self.init_sent = False
         try:
             self.proc = subprocess.Popen(
@@ -300,8 +326,10 @@ class Keeper:
         self.state = "starting"
         gen = self.gen
         self.log("started the server (start %d, pid %d)" % (gen, self.proc.pid))
-        for target in (self.read_server, self.read_stderr):
-            threading.Thread(target=target, args=(gen, self.proc), daemon=True).start()
+        reader = threading.Thread(target=self.read_server, args=(gen, self.proc), daemon=True)
+        reader.start()
+        threading.Thread(target=self.read_stderr, args=(gen, self.proc), daemon=True).start()
+        threading.Thread(target=self.wait_server, args=(gen, self.proc, reader), daemon=True).start()
         if self.client_init is not None:
             self.send_init()
         else:
@@ -335,23 +363,21 @@ class Keeper:
         if self.state == "down":
             self.start_server()
 
-    def stop_server(self):
+    def stop_server(self, wait=False):
+        """Stop the process group of the server: TERM, and KILL after KILL_AFTER seconds.
+        The group goes too after an exit of the server: a child can still run. With no
+        wait, the KILL comes from a thread, so that the main loop goes on."""
         proc, self.proc = self.proc, None
         self.state = "down"
-        if proc is None or proc.poll() is not None:
+        if proc is None:
             return
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except OSError:
-            proc.terminate()
-        try:
-            proc.wait(KILL_AFTER)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                proc.kill()
-            proc.wait()
+        signal_group(proc, signal.SIGTERM)
+        if wait:
+            kill_after(proc)
+        else:
+            self.stopping = [p for p in self.stopping if p.poll() is None or group_alive(p)]
+            self.stopping.append(proc)
+            threading.Thread(target=kill_after, args=(proc,), daemon=True).start()
 
     def server_up(self, result):
         self.server_init = result
@@ -361,6 +387,8 @@ class Keeper:
         self.log("the server is up")
         if self.init_waiting is not None:
             self.answer_initialize(self.init_waiting)
+        self.own_tools = []
+        self.own_pages = 1
         self.own_request("tools/list", None, "tools")
         queued, self.queued = self.queued, []
         for msg, timer in queued:
@@ -370,8 +398,7 @@ class Keeper:
     def server_exit(self, code):
         was_up = self.state == "up"
         self.log("the server exited with %s" % code)
-        self.proc = None
-        self.state = "down"
+        self.stop_server()
         self.fail_forwarded()
         if was_up and time.monotonic() - self.up_since >= STABLE:
             # The first try after an exit of a server that ran a while runs at once.
@@ -419,8 +446,8 @@ class Keeper:
                 result["instructions"] = self.cache["instructions"]
         else:
             result = {"capabilities": {}, "serverInfo": {"name": self.opts.name, "version": "mcp-keep"}}
-        caps = dict(result.get("capabilities") or {})
-        tools = dict(caps.get("tools") or {})
+        caps = as_dict(result.get("capabilities"))
+        tools = as_dict(caps.get("tools"))
         tools["listChanged"] = True
         caps["tools"] = tools
         result["capabilities"] = caps
@@ -443,9 +470,13 @@ class Keeper:
     def on_claude(self, msg):
         method = msg.get("method")
         if method is None:
-            # An answer to a request of the server.
-            if self.state == "up":
+            # An answer to a request of the server. A request of an old start is gone with it.
+            key = json.dumps(msg.get("id"))
+            if key in self.server_requests and self.state == "up":
+                self.server_requests.discard(key)
                 self.to_server(msg)
+            else:
+                self.log("dropped an answer of Claude to a request of an old server start")
         elif method == "initialize":
             self.client_init = msg
             if self.state == "starting":
@@ -485,6 +516,7 @@ class Keeper:
             if m.get("id") == rid:
                 self.cancel(timer)
         self.queued = [(m, t) for m, t in self.queued if m.get("id") != rid]
+        self.resent.discard(json.dumps(rid))
         if rid in self.forwarded:
             del self.forwarded[rid]
             self.cancelled.add(json.dumps(rid))
@@ -503,11 +535,24 @@ class Keeper:
                     self.stop_server()
                     self.schedule_retry()
             elif kind == "tools" and isinstance(msg.get("result"), dict):
-                tools = msg["result"].get("tools") or []
+                tools = self.own_tools + (msg["result"].get("tools") or [])
+                cursor = msg["result"].get("nextCursor")
+                if isinstance(cursor, str) and cursor and self.own_pages < MAX_PAGES:
+                    self.own_tools = tools
+                    self.own_pages += 1
+                    self.own_request("tools/list", {"cursor": cursor}, "tools")
+                    return
+                if isinstance(cursor, str) and cursor:
+                    self.log("tools/list gave more than %d pages: the cache keeps the first %d"
+                             % (MAX_PAGES, MAX_PAGES))
+                self.own_tools = []
+                self.own_pages = 1
                 self.save_cache(tools)
                 if self.sent_tools is not None and tools != self.sent_tools:
                     self.to_claude({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
             return
+        if "id" in msg and "method" in msg:
+            self.server_requests.add(json.dumps(rid))
         if "method" not in msg:
             if json.dumps(rid) in self.cancelled:
                 self.cancelled.discard(json.dumps(rid))
@@ -522,7 +567,11 @@ class Keeper:
                     self.auth_restart(sent)
                     return
                 if sent.get("method") == "tools/list" and isinstance(msg.get("result"), dict):
-                    self.sent_tools = msg["result"].get("tools") or []
+                    # A page after the first one adds to the tools that Claude has.
+                    page = msg["result"].get("tools") or []
+                    params = sent.get("params")
+                    cursor = params.get("cursor") if isinstance(params, dict) else None
+                    self.sent_tools = list(self.sent_tools or []) + page if cursor else list(page)
         self.to_claude(msg)
 
     def run(self):
@@ -547,7 +596,10 @@ class Keeper:
                 except Exception as e:  # noqa: BLE001
                     self.log("error, skipped: %s: %s" % (type(e).__name__, e))
         finally:
-            self.stop_server()
+            self.stop_server(wait=True)
+            # The exit ends the threads: their KILL comes here.
+            for proc in self.stopping:
+                kill_after(proc)
 
     def on_event(self, event):
         kind = event[0]
@@ -562,6 +614,44 @@ class Keeper:
             self.on_server(event[2])
         elif kind == "server_exit":
             self.server_exit(event[2])
+
+
+def as_dict(value):
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def signal_group(proc, sig):
+    try:
+        os.killpg(proc.pid, sig)
+    except OSError:
+        if proc.poll() is None:
+            try:
+                proc.send_signal(sig)
+            except OSError:
+                pass
+
+
+def group_alive(proc):
+    try:
+        os.killpg(proc.pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def kill_after(proc):
+    """KILL the process group of proc when it is not gone KILL_AFTER seconds after a TERM."""
+    deadline = time.monotonic() + KILL_AFTER
+    try:
+        proc.wait(KILL_AFTER)
+    except subprocess.TimeoutExpired:
+        pass
+    # A child can clean up after the exit of the server: it gets the rest of the time.
+    while group_alive(proc) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if proc.poll() is None or group_alive(proc):
+        signal_group(proc, signal.SIGKILL)
+    proc.wait()
 
 
 def main():

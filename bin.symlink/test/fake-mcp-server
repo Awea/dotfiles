@@ -20,13 +20,26 @@ Env:
   FAKE_BAD_INIT=1        answer initialize with the result "bad", at each start.
   FAKE_TOOLS             comma list of the tool names (default "echo").
   FAKE_BANNER=1          print "not json" on stdout at start.
-  FAKE_ROOTS=1           send a roots/list request (id "fake-1") after initialized.
+  FAKE_ROOTS=1           send a roots/list request (id "fake-<start number>") after
+                         initialized.
+  FAKE_ARRAY=1           print the JSON line [1] on stdout at start.
+  FAKE_BAD_CAPS=1        answer initialize with the capabilities "bad".
+  FAKE_PAGES=1           give tools/list in pages of one tool, with a nextCursor. With
+                         FAKE_PAGES=loop, each page has the nextCursor "0".
+  FAKE_IGNORE_TERM=1     ignore SIGTERM.
+  FAKE_STAY=1            stay 60 s after the end of stdin.
+  FAKE_ORPHAN=1          start a child "sleep 60" that keeps stdout open, and write its
+                         pid to FAKE_DIR/orphans. With FAKE_ORPHAN=trap, the child
+                         cleans up on TERM: it writes FAKE_DIR/cleaned after 0.3 s, then
+                         exits.
 
 The tool echo answers "<arguments.text> start=<start number>". The tool slow answers
 "slow done" after 1 s, in a thread, so the next message does not wait.
 """
 import json
 import os
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -82,6 +95,15 @@ if START <= int(os.environ.get("FAKE_FAIL_STARTS", "0")):
     sys.exit(1)
 if os.environ.get("FAKE_BANNER"):
     print("not json", flush=True)
+if os.environ.get("FAKE_ARRAY"):
+    print("[1]", flush=True)
+if os.environ.get("FAKE_IGNORE_TERM"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if os.environ.get("FAKE_ORPHAN"):
+    child = ["sleep", "60"]
+    if os.environ["FAKE_ORPHAN"] == "trap":
+        child = ["sh", "-c", 'trap "sleep 0.3; : >\\"$FAKE_DIR/cleaned\\"; exit 0" TERM; sleep 60 & wait']
+    append("orphans", str(subprocess.Popen(child, stdin=subprocess.DEVNULL).pid))
 
 
 def slow(mid):
@@ -96,6 +118,8 @@ TOOLS = [
 while True:
     line = sys.stdin.readline()
     if not line:
+        if os.environ.get("FAKE_STAY"):
+            time.sleep(60)
         break
     msg = json.loads(line)
     method = msg.get("method")
@@ -113,7 +137,7 @@ while True:
             continue
         result(mid, {
             "protocolVersion": "2025-11-25",
-            "capabilities": {"tools": {"listChanged": True}},
+            "capabilities": "bad" if os.environ.get("FAKE_BAD_CAPS") else {"tools": {"listChanged": True}},
             "serverInfo": {"name": "fake", "version": "1"},
             "instructions": "fake rules",
         })
@@ -121,13 +145,22 @@ while True:
         if os.environ.get("FAKE_EXIT_AFTER_INIT"):
             sys.exit(3)
         if os.environ.get("FAKE_ROOTS"):
-            send({"jsonrpc": "2.0", "id": "fake-1", "method": "roots/list"})
+            send({"jsonrpc": "2.0", "id": "fake-%d" % START, "method": "roots/list"})
     elif method == "tools/list":
         if (os.environ.get("FAKE_EXIT_ON_CLAUDE_TOOLS_LIST") and not isinstance(mid, str)
                 and counter("tlist") == 0):
             bump("tlist")
             sys.exit(3)
-        result(mid, {"tools": TOOLS})
+        if os.environ.get("FAKE_PAGES"):
+            i = int((msg.get("params") or {}).get("cursor") or 0)
+            page = {"tools": TOOLS[i:i + 1]}
+            if i + 1 < len(TOOLS):
+                page["nextCursor"] = str(i + 1)
+            if os.environ["FAKE_PAGES"] == "loop":
+                page["nextCursor"] = "0"
+            result(mid, page)
+        else:
+            result(mid, {"tools": TOOLS})
     elif method == "tools/call":
         if bump("calls") == int(os.environ.get("FAKE_EXIT_AFTER_CALLS", "0")):
             sys.exit(3)

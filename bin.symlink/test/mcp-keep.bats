@@ -30,6 +30,8 @@ teardown() {
   fi
   local pid
   while read -r pid; do kill -9 "$pid" 2>/dev/null || true; done <"$FAKE_DIR/starts"
+  [ ! -e "$FAKE_DIR/orphans" ] ||
+    while read -r pid; do kill -9 "$pid" 2>/dev/null || true; done <"$FAKE_DIR/orphans"
 }
 
 # start_keep ARGS...: run mcp-keep ARGS... -- fake-mcp-server as the coproc KEEP.
@@ -537,4 +539,171 @@ no_id() {
   MCP_KEEP_DIRECT=1 run timeout 5 "$KEEP_BIN" --name x </dev/null
   [ "$status" -eq 2 ]
   [[ "$output" == *usage* ]]
+}
+
+@test "sees the exit of a server whose child keeps stdout open, and kills the child" {
+  export MCP_KEEP_DELAYS=0.3
+  fast
+  export FAKE_ORPHAN=1 FAKE_EXIT_AFTER_INIT=1
+  start_keep --wait 2
+  handshake 3
+  wait_for 4 starts_at_least 2
+  wait_for 3 gone "$(head -n 1 "$FAKE_DIR/orphans")"
+}
+
+@test "a server that ignores TERM gets KILL, and mcp-keep answers during the wait" {
+  fast
+  export MCP_KEEP_KILL_AFTER=2 FAKE_INIT_HANG=1 FAKE_IGNORE_TERM=1
+  write_cache "[$CACHE_TOOL]"
+  start_keep --wait 2
+  handshake 0.5
+  pid=$(first_pid)
+  wait_for 3 grep -q 'no initialize answer' "$ERR"
+  send '{"jsonrpc":"2.0","id":9,"method":"ping"}'
+  expect_id 9 0.5
+  kill -0 "$pid"
+  wait_for 3 gone "$pid"
+}
+
+@test "logs a JSON line that is not an object, from the server and from Claude" {
+  export FAKE_ARRAY=1
+  start_keep
+  handshake
+  send '[2]'
+  [ "$(tools 2)" = '["echo"]' ]
+  grep -q '^mcp-keep fake-mcp-server: skipped a server line that is not a JSON object: \[1\]' "$ERR"
+  grep -q '^mcp-keep fake-mcp-server: skipped a line from Claude that is not a JSON object' "$ERR"
+}
+
+@test "drops an answer of Claude to a request of an old server start" {
+  export MCP_KEEP_DELAYS=0.3
+  fast
+  export FAKE_ROOTS=1 FAKE_EXIT_AFTER_CALLS=1
+  start_keep --wait 2
+  handshake 3
+  [ "$(expect_method roots/list | jq -c .id)" = '"fake-1"' ]
+  call 3 echo hi
+  expect_id 3 3
+  [ "$(expect_method roots/list 3 | jq -c .id)" = '"fake-2"' ]
+  send '{"jsonrpc":"2.0","id":"fake-1","result":{"roots":[{"uri":"file:///old"}]}}'
+  send '{"jsonrpc":"2.0","id":"fake-2","result":{"roots":[{"uri":"file:///new"}]}}'
+  wait_for 3 grep -q '^answer .*/new' "$FAKE_DIR/received"
+  run grep -q '^answer .*/old' "$FAKE_DIR/received"
+  [ "$status" -ne 0 ]
+}
+
+@test "a cancelled id does not stay after the server exits" {
+  export MCP_KEEP_DELAYS=0.3
+  fast
+  export FAKE_EXIT_AFTER_CALLS=2
+  start_keep --wait 2
+  handshake 3
+  call 40 slow x
+  send '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":40}}'
+  call 41 echo bye
+  no_id 40 0.5
+  wait_for 3 starts_at_least 2
+  call 40 echo again
+  [ "$(expect_id 40 3 | text_of)" = "again start=2" ]
+}
+
+@test "an auth resend id does not stay after Claude cancels the call" {
+  fast
+  export MCP_KEEP_AUTH_GAP=0 FAKE_AUTH_ERRORS=2 FAKE_INIT_DELAY=0.6
+  start_keep --wait 3
+  handshake 3
+  call 50 echo hi
+  wait_for 2 grep -q "auth error" "$ERR"
+  send '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":50}}'
+  no_id 50 1.5
+  call 50 echo again
+  [ "$(expect_id 50 5 | text_of)" = "again start=3" ]
+}
+
+@test "the cache and the tool change check read each page of tools/list" {
+  export MCP_KEEP_DELAYS=0.3
+  fast
+  export FAKE_PAGES=1 FAKE_TOOLS=echo,slow FAKE_EXIT_AFTER_CALLS=1
+  start_keep --wait 2
+  handshake 3
+  wait_for 3 cache_tools_are '["echo","slow"]'
+  [ "$(tools 2)" = '["echo"]' ]
+  send '{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"cursor":"1"}}'
+  [ "$(expect_id 3 | jq -c '[.result.tools[].name]')" = '["slow"]' ]
+  call 4 echo hi
+  expect_id 4 3
+  wait_for 3 starts_at_least 2
+  no_method notifications/tools/list_changed 2
+}
+
+@test "answers the initialize of Claude when the server capabilities are not an object" {
+  export FAKE_BAD_CAPS=1
+  start_keep
+  handshake 3
+  [ "$(jq -c .result.capabilities <<<"$INIT")" = '{"tools":{"listChanged":true}}' ]
+  [ "$(tools 2)" = '["echo"]' ]
+}
+
+@test "an old cache format counts as no cache" {
+  fast
+  mkdir -p "${XDG_CACHE_HOME}/mcp-keep/fake-mcp-server"
+  printf '{"tools":[]}\n' >"$(cache_file)"
+  start_keep --wait 2
+  handshake 3
+  [ "$(jq -r .result.serverInfo.name <<<"$INIT")" = fake ]
+  grep -q '^mcp-keep fake-mcp-server: the cache .* has an old format, so no cache' "$ERR"
+}
+
+@test "a message that makes a handler fail does not stop mcp-keep" {
+  start_keep
+  handshake
+  send '{"jsonrpc":"2.0","id":[1],"method":"tools/call","params":{"name":"echo","arguments":{"text":"x"}}}'
+  wait_for 3 grep -q '^mcp-keep fake-mcp-server: error, skipped: TypeError' "$ERR"
+  call 2 echo hi
+  [ "$(expect_id 2 | text_of)" = "hi start=1" ]
+}
+
+@test "a child of the server gets the KILL_AFTER time to clean up after a TERM" {
+  export MCP_KEEP_DELAYS=0.3
+  fast
+  export FAKE_ORPHAN=trap FAKE_EXIT_AFTER_INIT=1
+  start_keep --wait 2
+  handshake 3
+  wait_for 3 test -e "$FAKE_DIR/cleaned"
+  wait_for 3 gone "$(head -n 1 "$FAKE_DIR/orphans")"
+}
+
+@test "a server that ignores TERM gets KILL when Claude leaves during the wait" {
+  fast
+  export MCP_KEEP_KILL_AFTER=2 MCP_KEEP_DELAYS=30 FAKE_INIT_HANG=1 FAKE_IGNORE_TERM=1 FAKE_STAY=1
+  write_cache "[$CACHE_TOOL]"
+  start_keep --wait 2
+  handshake 0.5
+  pid=$(first_pid)
+  wait_for 3 grep -q 'no initialize answer' "$ERR"
+  exec {KEEP_IN}>&-
+  wait_for 4 keep_gone
+  gone "$pid"
+}
+
+@test "logs a tools/list with more than 100 pages and keeps the first 100" {
+  export FAKE_PAGES=loop
+  start_keep
+  handshake
+  wait_for 5 grep -q '^mcp-keep fake-mcp-server: tools/list gave more than 100 pages: the cache keeps the first 100' "$ERR"
+  [ "$(jq '.tools | length' "$(cache_file)")" -eq 100 ]
+}
+
+@test "the exit waits only the rest of the KILL_AFTER time of a stopped server" {
+  fast
+  export MCP_KEEP_KILL_AFTER=2 MCP_KEEP_DELAYS=30 FAKE_INIT_HANG=1 FAKE_IGNORE_TERM=1 FAKE_STAY=1
+  write_cache "[$CACHE_TOOL]"
+  start_keep --wait 2
+  handshake 0.5
+  pid=$(first_pid)
+  wait_for 3 grep -q 'no initialize answer' "$ERR"
+  sleep 1.5
+  exec {KEEP_IN}>&-
+  wait_for 1.2 keep_gone
+  gone "$pid"
 }
