@@ -320,8 +320,8 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
   grep -qF '<rex from="0b0a2d00 board-view">start <card title></rex>' <<<"$flat"
   awk '/^6\. \*\*/ { on = 1 } on && /^7\. \*\*/ { exit } on' "$SKILL_DIR/SKILL.md" | tr '\n' ' ' | tr -s ' ' |
     grep -qF 'Read `view.md` and follow its steps.'
-  # The steps are in view.md only, so that the core stays small.
-  run grep -qF 'dispatch.sh inbox-clear' "$SKILL_DIR/SKILL.md"
+  # The steps of the board view are in view.md only, so that the core stays small.
+  run grep -qF 'dispatch.sh inbox-clear' < <(awk '/^6\. \*\*/ { on = 1 } on && /^7\. \*\*/ { exit } on' "$SKILL_DIR/SKILL.md")
   [ "$status" -eq 1 ]
 }
 
@@ -370,15 +370,16 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
   grep -qF 'An exit 1 with "is gone from the vault" is no error' <<<"$vflat"
   grep -qF 'I removed the inbox message <file>.' <<<"$vflat"
   # The close of a skip moves the card to Done, so its Done step deletes the note.
-  grep -qF 'then move its `Answer:` card to `## ✅ Done` when it is not there, and do "Done".' <<<"$vflat"
+  grep -qF 'then move its `Answer:` card to `## ✅ Done` when it is not there, with the `note-done` step of rule 7.4, and do "Done".' <<<"$vflat"
   # A failed or refused add, start or move keeps the note.
   grep -qF 'Close only after the action worked: the insert of the card, the send to the other board, or the `inbox-clear` of the skip. After a failed or refused action, the note and its worker stay.' <<<"$vflat"
   grep -qF "bash ~/.claude/skills/board-orchestrator/dispatch.sh inbox-clear '_inbox/NAME.md'" "$SKILL_DIR/view.md"
   core=$(tr '\n' ' ' <"$SKILL_DIR/SKILL.md" | tr -s ' ')
-  grep -qF 'For an `Answer:` card from the inbox, also do "Done" of `view.md`.' <<<"$core"
-  # The steps are in view.md only, so that the core stays small.
-  run grep -qF 'dispatch.sh inbox-clear' "$SKILL_DIR/SKILL.md"
-  [ "$status" -eq 1 ]
+  # report removes the notes of a done inbox worker. Rule 7.4 runs inbox-clear when it
+  # removed none.
+  grep -qF 'For an inbox `Answer:` card, run `dispatch.sh inbox-clear '"'<file>'"'` when `report` gave no `inbox-clear:` line, and do "Done" of `view.md`.' <<<"$core"
+  grep -qF 'Do it when you move the card there with "Close". Rule 7.4 runs it when `report` printed no `inbox-clear:` line: a done report of the inbox worker removes its notes.' <<<"$vflat"
+  grep -qF 'For each `inbox-clear: <file>` line of `report` or of the command, tell the user "I removed the inbox message <file>."' <<<"$vflat"
 }
 
 @test "the start part runs board-scan.sh start once for rules 1 to 4" {
@@ -394,8 +395,13 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
 
 @test "an Answer card of a research question is a read card with no policy step" {
   grep -qF 'It is a read card, with no rule 5.1.' <<<"$(flat_of cards.md)"
+}
+
+@test "the orchestrator resumes the closed workers with no question, and asks only about the due tasks" {
   flat=$(tr '\n' ' ' <"$SKILL_DIR/start.md" | tr -s ' ')
-  grep -qF 'The numbers of `Due board tasks` go on after them' <<<"$flat"
+  grep -qF 'Resume each numbered line, with no question' <<<"$flat"
+  grep -qF 'ask only the question of rule 4, with the numbers of `Due board tasks`' <<<"$flat"
+  ! grep -qF 'which workers to resume' <<<"$flat"
 }
 
 @test "a quiet turn ends with one fixed line, not with no text" {
@@ -449,6 +455,29 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
   grep -qF 'The vault changes question is the one exception: each of its pairs approves its change' <<<"$flat"
 }
 
+# On 2026-12-07 and 2026-12-08 a report had a start that the worker offered and the user
+# did not answer, and the orchestrator said "Nothing for you".
+@test "an offer line of close gets a start question, also with no other line" {
+  flat=$(flat_of changes.md)
+  grep -qF '**Offer**: a line `offer: repo=<repo> title=<title>` after the session ID that `dispatch.sh close` prints.' <<<"$flat"
+  grep -qF '"start a worker in <repo> for <title>?" and the options "start" and "card only"' <<<"$flat"
+  grep -qF 'Ask it also after "Write nothing": the question is the line of this close.' <<<"$flat"
+  grep -qF 'dispatch it with rule 5 in `<repo>` and `--answer K`' <<<"$flat"
+  grep -qF 'Put the report path of the asking worker in the prompt' <<<"$flat"
+  flat=$(tr '\n' ' ' <"$SKILL_DIR/SKILL.md" | tr -s ' ')
+  grep -qF 'and on an `approved:` or `offer:` line.' <<<"$flat"
+  grep -qF 'except an `offer:` line of `close` (rule 7.9).' <<<"$flat"
+  grep -qF 'Each `offer:` line: follow `changes.md`.' <<<"$flat"
+}
+
+@test "changes.md adds each open item of a report to the project note, with no card" {
+  flat=$(flat_of changes.md)
+  grep -qF '**Open items**' <<<"$flat"
+  grep -qF 'under `## Open items` of `Projects/<project>.md`' <<<"$flat"
+  grep -qF 'No card, no question.' <<<"$flat"
+  grep -qF 'A project with no note `Projects/<project>.md`, or with a `/` or `..` in it, goes to the project of the card.' <<<"$flat"
+}
+
 @test "an approved send follows boards.md, and changes.md only points to it" {
   grep -qF '**Approved send**: a line `approved: send=<start|save> from=<session> board=<board> title=<title>` after the `full report:` line of `report`: follow "Approved send" of `boards.md`.' <<<"$(flat_of changes.md)"
   flat=$(tr '\n' ' ' <"$SKILL_DIR/boards.md" | tr -s ' ')
@@ -491,7 +520,7 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
   grep -qF 'On exit 1, no note waits' <<<"$vflat"
   grep -qF 'No answer is not a skip here' <<<"$vflat"
   grep -qF 'No answer is not a skip here' "$SKILL_DIR/start.md"
-  [ "$(wc -c <"$SKILL_DIR/SKILL.md")" -le 24700 ]
+  [ "$(wc -c <"$SKILL_DIR/SKILL.md")" -le 24950 ]
   grep -qF "dispatch.sh inbox-read --check '_inbox/NAME.md'" "$SKILL_DIR/view.md"
   grep -qF "dispatch.sh inbox-read '_inbox/NAME.md' 'TITLE'" "$SKILL_DIR/view.md"
 }
@@ -508,7 +537,7 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
   [ "$status" -eq 1 ]
   flat=$(tr '\n' ' ' <"$SKILL_DIR/SKILL.md" | tr -s ' ')
   grep -qF 'says that the service does not answer, tell the user' <<<"$flat"
-  [ "$(wc -c <"$SKILL_DIR/SKILL.md")" -le 24700 ]
+  [ "$(wc -c <"$SKILL_DIR/SKILL.md")" -le 24950 ]
 }
 
 @test "boards.md tells that a card that the start of the session took gives no error" {
@@ -563,12 +592,12 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
   grep -qF '~/.claude/skills/board-orchestrator/chain.md' <<<"$flat"
   grep -qF 'on a `chain:` line' <<<"$flat"
   grep -qF -- '--chain' <<<"$flat"
-  [ "$(wc -c <"$SKILL_DIR/SKILL.md")" -le 24700 ]
+  [ "$(wc -c <"$SKILL_DIR/SKILL.md")" -le 24950 ]
 }
 
 @test "chain.md names each chain command" {
   flat=$(flat_of chain.md)
-  for c in 'chain draft' 'chain set' 'chain next' 'chain skip' 'chain stop' 'chain show' '--chain'; do
+  for c in 'chain draft' 'chain set' 'chain next' 'chain skip' 'chain stop' 'chain show' 'chain keep' 'chain revert' '--chain' 'chain: close' 'chain: report of' 'chain: report «' 'chain: paused'; do
     grep -qF -- "$c" <<<"$flat" || { echo "missing: $c"; return 1; }
   done
   grep -qF 'chain.md' "$SKILL_DIR/words.md"
@@ -592,9 +621,41 @@ flat_of() { tr '\n' ' ' <"$SKILL_DIR/$1" | tr -s ' '; }
   done
 }
 
+@test "chain.md keeps the words of the title in the NAME of a chain start" {
+  flat=$(flat_of chain.md)
+  for c in 'NAME is TITLE with its `[project]` tag' 'remove only backticks, quotes and `$`' 'change no word' 'add the word `chain` in the tag'; do
+    grep -qF -- "$c" <<<"$flat" || { echo "missing: $c"; return 1; }
+  done
+}
+
 @test "the auto mode rule names start --chain and chain set --answer K" {
   rule=$(jq -r '.autoMode.allow[]? // empty, .. | strings' "$SKILL_DIR/../../settings.json" | grep -F 'Board Orchestrator Checked Approval' | head -n 1)
   [[ "$rule" == *'dispatch.sh chain set BOARD --answer K'* ]]
   [[ "$rule" == *'--chain'* ]]
   [[ "$rule" == *'chain/'* ]]
+}
+
+@test "after the merge of its PR, new work of a worker goes to a follow-up card" {
+  [[ "$(worker_rules Merge)" == *"After the PR of your card merged, new work goes to a new task (a follow-up card) in your report, not to your card."* ]]
+}
+
+@test "cards that change one live job get one deploy card after the last merge" {
+  flat=$(sed -n '/^## Follow-up work/,/^## Research/p' "$SKILL_DIR/cards.md" | tr '\n' ' ' | tr -s ' ')
+  grep -qF 'When 2 or more cards change one live job, add one deploy card that runs after the last merge, not a deploy step on each card.' <<<"$flat"
+}
+
+@test "an exit with no report records the result of the last text and starts no new worker" {
+  flat=$(tr '\n' ' ' <"$SKILL_DIR/SKILL.md" | tr -s ' ')
+  grep -qF 'when `dispatch.sh last <address>` gives the result of the card, record it as the report (rule 7, no `report` call): start no new worker.' <<<"$flat"
+  grep -qF 'goes to `## ⏳ Waiting On`. In both cases, run `dispatch.sh close <address>`' <<<"$flat"
+}
+
+@test "a card that goes to Done sets the status of its task note with note-done" {
+  rule=$(awk 'index($0, "   4. **Done**:") == 1 { on = 1; print; next } on && /^   [0-9]+\. / { exit } on' \
+    "$SKILL_DIR/SKILL.md" | tr '\n' ' ' | tr -s ' ')
+  [ -n "$rule" ]
+  grep -qF "dispatch.sh note-done '<task>'" <<<"$rule"
+  grep -qF 'also for rule 7.9' <<<"$rule"
+  grep -qF 'when `task_exists` is true' <<<"$rule"
+  grep -qF 'move its `Answer:` card to `## ✅ Done` when it is not there, with the `note-done` step of rule 7.4' <<<"$(flat_of view.md)"
 }

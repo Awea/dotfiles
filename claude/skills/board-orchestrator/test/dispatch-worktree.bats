@@ -69,6 +69,7 @@ start() { run bash "$SKILL_DIR/dispatch.sh" start "${1:-task}" "${2:-$REPO}" "${
   start task "$HOME/.workspace/app"
   [ "$status" -eq 0 ]
   touch "$BATS_TEST_TMPDIR/ws/.worktrees/app/fix-login/work"
+  end_workers
   start task "$HOME/.workspace/app"
   [ "$status" -eq 0 ]
   rex_args window-new 2
@@ -99,6 +100,7 @@ start() { run bash "$SKILL_DIR/dispatch.sh" start "${1:-task}" "${2:-$REPO}" "${
 @test "start task uses the worktree again for the same card" {
   start
   [ "$status" -eq 0 ]
+  end_workers
   touch "$WT/work"
   start
   [ "$status" -eq 0 ]
@@ -129,6 +131,7 @@ PAGE="Fix login bug in the signup page"
 @test "start task gives each card its slug again after another card took the next one" {
   start task "$REPO" "$FORM"
   start task "$REPO" "$PAGE"
+  end_workers
   start task "$REPO" "$FORM"
   [ "$status" -eq 0 ]
   rex_args window-new 3
@@ -141,6 +144,7 @@ PAGE="Fix login bug in the signup page"
 
 @test "start task gives a card its slug again when its title comes in another case or with other marks" {
   start task "$REPO" "$FORM"
+  end_workers
   start task "$REPO" "fix login bug in the signup form. "
   [ "$status" -eq 0 ]
   rex_args window-new 2
@@ -165,7 +169,7 @@ PAGE="Fix login bug in the signup page"
   start task "$REPO" "$PAGE"
   [ "$status" -eq 0 ]
   rex_args window-new 2
-  [[ "${RUN_ARGS[-1]}" == *"(push policy ask, worktree $WTS/api/fix-login-bug-in-the-signup-2, base origin/HEAD)"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"(push policy ask, deploy policy ask, worktree $WTS/api/fix-login-bug-in-the-signup-2, base origin/HEAD)"* ]]
   [[ "${RUN_ARGS[-1]}" == *"worktree add -b fix-login-bug-in-the-signup-2 <worktree> <base>,"* ]]
 }
 
@@ -270,7 +274,8 @@ board_vault() {
   rex_args window-new
   prompt=${RUN_ARGS[-1]}
   [[ "$prompt" == *"Change only the repo of your card: $REPO and its git worktrees, and the other repos of your board below. When the work needs a repo that is not in that list, do not change that repo: stop that work."* ]]
-  [[ "$prompt" == *"The other repos of your board: $OTHER (push policy ask, worktree $WTS/api/fix-login, base origin/HEAD)."* ]]
+  [[ "$prompt" == *"Propose it to the user as a new card"*"and write it under ## Vault changes only after a yes."* ]]
+  [[ "$prompt" == *"The other repos of your board: $OTHER (push policy ask, deploy policy ask, worktree $WTS/api/fix-login, base origin/HEAD)."* ]]
   [[ "$prompt" == *"run git -C <repo> worktree add -b fix-login <worktree> <base>, with the worktree and the base of that repo, or use that worktree when it exists."* ]]
   [[ "$prompt" == *"Follow the push policy of that repo, not the policy of your card. Give the PR"* ]]
   [[ "$prompt" == *"Each push policy: allow, push and open a PR; ask, push, open, close or edit a PR only when the user asks, and never write a comment or a review on the forge; deny, missing or invalid, do not push"* ]]
@@ -281,13 +286,32 @@ board_vault() {
   [[ "$prompt" != *"$REPO (push policy"* ]]
 }
 
-@test "start task gives HEAD as the base of a repo with no origin/HEAD" {
+@test "start task sets origin/HEAD of the card repo when it has none" {
+  git -C "$REPO" remote set-head origin -d
+  start
+  [ "$status" -eq 0 ]
+  [ "$(git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/main ]
+  [ "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$REPO" rev-parse origin/main)" ]
+}
+
+@test "start task sets origin/HEAD of another repo of the board when it has none" {
   board_vault
   git -C "$OTHER" remote set-head origin -d
   start
   [ "$status" -eq 0 ]
   rex_args window-new
-  [[ "${RUN_ARGS[-1]}" == *"(push policy ask, worktree $WTS/api/fix-login, base HEAD)"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"(push policy ask, deploy policy ask, worktree $WTS/api/fix-login, base origin/HEAD)"* ]]
+  [ "$(git -C "$OTHER" symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/main ]
+}
+
+@test "start task gives HEAD as the base of a repo with no origin/HEAD and no reachable origin" {
+  board_vault
+  git -C "$OTHER" remote set-head origin -d
+  git -C "$OTHER" remote set-url origin "$BATS_TEST_TMPDIR/gone.git"
+  start
+  [ "$status" -eq 0 ]
+  rex_args window-new
+  [[ "${RUN_ARGS[-1]}" == *"(push policy ask, deploy policy ask, worktree $WTS/api/fix-login, base HEAD)"* ]]
 }
 
 @test "start task from a linked worktree does not list the card repo as another repo" {
@@ -308,6 +332,7 @@ board_vault() {
   [ "$status" -eq 0 ]
   rex_args window-new
   [[ "${RUN_ARGS[-1]}" == *"Change only the repo of your card: $REPO and its git worktrees. When the work needs another repo"* ]]
+  [[ "${RUN_ARGS[-1]}" == *"Propose it to the user as a new card"*"and write it under ## Vault changes only after a yes."* ]]
   [[ "${RUN_ARGS[-1]}" != *"other repos of your board"* ]]
 }
 
@@ -428,6 +453,7 @@ setup_index() {
   with_setup_target
   start
   [ "$status" -eq 0 ]
+  end_workers
   start
   [ "$status" -eq 0 ]
   rex_args window-new 2
@@ -588,6 +614,7 @@ fork_index() {
   old_session
   start
   [ "$status" -eq 0 ]
+  end_workers
   start_from
   [ "$status" -eq 0 ]
   rex_args window-new 2
@@ -724,4 +751,49 @@ fork_index() {
     origin: {kind: "human"}, promptSource: "typed"}' >>"$HOME/.claude/projects/-wt/$new.jsonl"
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$report"
   [[ "$output" == *"approved: policy=ask repo=$REPO from=$new title=Fix login"* ]]
+}
+
+@test "start task refuses a second worker in the worktree of a live worker of the card" {
+  start
+  [ "$status" -eq 0 ]
+  first=$(sed -n 3p <<<"$output")
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" start task "$REPO" "Fix login" "$BATS_TEST_TMPDIR/p.md"
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"the worker $first still works on Fix login."* ]]
+  [ ! -f "$FAKE_DIR/rex/rex-window-new-2.args" ]
+  [ "$(wc -l <"$XDG_STATE_HOME/board-orchestrator-hc/workers")" -eq 1 ]
+}
+
+@test "start task refuses a second worker when only the Rex record names the live worker of the card" {
+  start
+  [ "$status" -eq 0 ]
+  first=$(sed -n 3p <<<"$output")
+  : >"$XDG_STATE_HOME/board-orchestrator-hc/workers"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" start task "$REPO" "Fix login" "$BATS_TEST_TMPDIR/p.md"
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"the worker $first still works on Fix login"* ]]
+  [ ! -f "$FAKE_DIR/rex/rex-window-new-2.args" ]
+}
+
+@test "start task refuses a second worker in the worktree of a live worker whose record has another slug" {
+  start
+  [ "$status" -eq 0 ]
+  first=$(sed -n 1p <<<"$output")
+  rec="$XDG_STATE_HOME/board-orchestrator-hc/rex/$first.json"
+  jq -c '.slug = "other" | .name = "other"' "$rec" >"$rec.new" && mv "$rec.new" "$rec"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" start task "$REPO" "Fix login" "$BATS_TEST_TMPDIR/p.md"
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"the worker ${first: -8} still works on Fix login in $WT."* ]]
+}
+
+@test "start task gives a card a new worker while the worker of the card with the next slug runs" {
+  start task "$REPO" "$FORM"
+  form=$(sed -n 1p <<<"$output")
+  start task "$REPO" "$PAGE"
+  [ "$status" -eq 0 ]
+  cp "$SKILL_DIR/test/fixtures/rex/process-shell.json" "$FAKE_DIR/rex/process-$form.json"
+  start task "$REPO" "$FORM"
+  [ "$status" -eq 0 ]
+  rex_args window-new 3
+  [ "$(arg_after --cwd)" = "$WTS/repo/fix-login-bug-in-the-signup" ]
 }

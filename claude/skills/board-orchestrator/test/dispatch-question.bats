@@ -167,6 +167,51 @@ ask() {
   [[ "${lines[2]}" =~ ^«2»\ [0-9]+s\ Second\?\ —\ 3\.\ C$ ]]
 }
 
+@test "a second quiet of a session gives one line with the numbers and the oldest age" {
+  export CLAUDE_CODE_SESSION_ID=s1
+  ask 'First?\n\nA\n'
+  ask 'Second?\n\nB\n'
+  dispatch quiet garden
+  [ "${#lines[@]}" -eq 3 ]
+  dispatch quiet garden
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ ^Nothing\ for\ you\.\ Open\ questions:\ «1»\ «2»,\ the\ oldest\ [0-9]+s\.$ ]]
+  dispatch question-done garden 1
+  dispatch quiet garden
+  [[ "$output" =~ ^Nothing\ for\ you\.\ Open\ questions:\ «2»,\ the\ oldest\ [0-9]+s\.$ ]]
+  dispatch asks garden
+  [ "${#lines[@]}" -eq 1 ]
+  [[ "${lines[0]}" =~ ^«2»\ [0-9]+s\ Second\?\ —\ 2\.\ B$ ]]
+}
+
+@test "quiet gives the full list again for a new question, another session or no session" {
+  export CLAUDE_CODE_SESSION_ID=s1
+  ask 'First?\n\nA\n'
+  dispatch quiet garden
+  dispatch quiet garden
+  [ "${#lines[@]}" -eq 1 ]
+  ask 'Second?\n\nB\n'
+  dispatch quiet garden
+  [ "${#lines[@]}" -eq 3 ]
+  CLAUDE_CODE_SESSION_ID=s2 dispatch quiet garden
+  [ "${#lines[@]}" -eq 3 ]
+  unset CLAUDE_CODE_SESSION_ID
+  dispatch quiet garden
+  dispatch quiet garden
+  [ "${#lines[@]}" -eq 3 ]
+}
+
+@test "quiet gives the full list again after a compact of the session" {
+  export CLAUDE_CODE_SESSION_ID=s1
+  ask 'First?\n\nA\n'
+  dispatch quiet garden
+  dispatch quiet garden
+  [ "${#lines[@]}" -eq 1 ]
+  REX_BLOCK=b1 BOARD=garden BOARD_ROLE=orchestrator run bash "$SKILL_DIR/hooks/compact.sh" <<<'{"session_id":"s1"}'
+  dispatch quiet garden
+  [ "${#lines[@]}" -eq 2 ]
+}
+
 @test "asks and quiet need a board" {
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" asks
   [ "$status" -eq 2 ]

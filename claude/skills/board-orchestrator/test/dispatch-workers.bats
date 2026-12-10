@@ -328,6 +328,54 @@ teardown() {
   [ -z "$(calls 'window new')" ]
 }
 
+# slow_claude N: each new Rex block shows a shell for its first N process reads, then
+# claude: the time that claude takes to start in a new pane.
+slow_claude() {
+  local fix="$SKILL_DIR/test/fixtures/rex" known
+  known=$(cd "$FAKE_DIR/rex" && ls process-*.json 2>/dev/null | tr '\n' ' ')
+  cat >"$FAKE_DIR/rex/on-api" <<EOF
+#!/usr/bin/env bash
+[ "\$1" = block.method ] && [ "\$(jq -r .method <<<"\$2")" = process ] || exit 0
+b=\$(jq -r '.block_id // empty' <<<"\$2")
+case " $known " in *" process-\$b.json "*) exit 0 ;; esac
+d="$FAKE_DIR/rex"
+n=\$((\$(cat "\$d/n-\$b" 2>/dev/null || echo 0) + 1))
+echo "\$n" >"\$d/n-\$b"
+if [ "\$n" -le $1 ]; then cp "$fix/process-shell.json" "\$d/process-\$b.json"; else cp "$fix/process-claude.json" "\$d/process-\$b.json"; fi
+EOF
+  chmod +x "$FAKE_DIR/rex/on-api"
+}
+
+@test "resume waits until claude runs in the new pane, so a resume-clear right after keeps its record (Rex)" {
+  rsetup
+  rex_orchestrator "$O" garden
+  repo_with_push_policy "$BATS_TEST_TMPDIR/repo"
+  record_worker "$W" garden s1
+  slow_claude 2
+  export BOARD_RESUME_EVERY=0
+  dispatch resume garden s1
+  [ "$status" -eq 0 ]
+  new=$(sed -n 1p <<<"$output")
+  dispatch resume-clear garden
+  [ "$status" -eq 0 ]
+  [ "$(records | cut -f1,5)" = "$new"$'\t'"s1" ]
+}
+
+@test "resume exits 1 with the end of the pane when claude does not start (Rex)" {
+  rsetup
+  rex_orchestrator "$O" garden
+  repo_with_push_policy "$BATS_TEST_TMPDIR/repo"
+  record_worker "$W" garden s1
+  slow_claude 1000
+  printf 'zsh: command not found: claude\n' >"$FAKE_DIR/rex/capture.txt"
+  export BOARD_RESUME_WAIT=1 BOARD_RESUME_EVERY=0.2
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" resume garden s1
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"claude did not start in "*" in 1 s. The end of its pane:"*"zsh: command not found: claude"* ]]
+  [[ "$stderr" == *"closed the pane "* ]]
+  [ -n "$(calls 'api call block.close')" ]
+}
+
 @test "resume-clear drops the records that are not live (Rex)" {
   rsetup
   record_worker "$W2" garden s0

@@ -26,6 +26,7 @@ source "$hooks/../lib.sh"
 input=$(cat)
 command=$(jq -r '.tool_input.command // empty' 2>/dev/null <<<"$input") || exit 0
 [ -n "$command" ] || exit 0
+cwd=$(jq -r '.cwd // empty' <<<"$input")
 
 # block REASON [HINT]: refuse the call. HINT is a line that tells the allowed way.
 block() {
@@ -125,7 +126,11 @@ delete_only() {
 # and a dispatch.sh command other than tell, ask, peers, rules and left.
 # A command with no rex and no dispatch.sh, after quote removal, needs no scan. An awk
 # error lets the command run, as an unreadable call does.
-plain=${command//[\"\'\\]/}
+# The shell joins the lines of a backslash-newline, also in a text that a shell runs:
+# joined is the command with each one removed.
+bsnl=$'\\\n'
+joined=${command//"$bsnl"/}
+plain=${joined//[\"\'\\]/}
 
 # The state files of the orchestrator and the commands of dispatch.sh are not for a worker
 # (level 1: a worker that writes its own program still gets past). A pure text check on
@@ -133,15 +138,22 @@ plain=${command//[\"\'\\]/}
 # claude_dir is ~/.claude or CLAUDE_CONFIG_DIR: its projects folder holds the transcripts.
 cdir=$(claude_dir)
 cdre_dir=${cdir//./\\.}
-protected="board-orchestrator-hc/(rex/|questions-|queue/|orchestrator-|workers|approved/|prompts/|skill/|chain/)|(\\.claude|$cdre_dir)/projects/[^[:space:]]*\\.jsonl|_inbox/"
+# The state folder and its subfolders also match with no trailing slash, as in rm -rf.
+# A transcript path goes on over a space (the quotes are gone here), up to a word that starts
+# a new path or an option.
+wend='([[:space:])}`<>$]|$)'
+protected="board-orchestrator-hc(/\\.?)?$wend|board-orchestrator-hc/((rex|queue|orchestrators|approved|prompts|skill|chain)(/|$wend)|questions-|workers)|(\\.claude|$cdre_dir)/projects/([^<>[:space:]]|[[:space:]]+[^-/~$<>[:space:]])*\\.jsonl|_inbox/"
 # A redirection with a protected target, or a command word that writes, with a protected path.
 redirect=">[[:space:]]*[^[:space:]]*($protected)"
-writeword='(^|[[:space:]<({`!])(tee|cp|mv|rm|ln|dd|truncate|install|sponge)[[:space:]]|(sed|perl)[[:space:]]([^[:space:]]+[[:space:]]+)*(-[a-zA-Z]*i|--in-place)'
+# An absolute path can come before the name of the command (/bin/rm). rg --pre runs a
+# command on each file.
+prere='(^|[[:space:]/])rg[[:space:]]([^[:space:]]+[[:space:]]+)*--pre([[:space:]]|=)'
+writeword='(^|[[:space:]<({`!])(/([^[:space:]]*/)?)?(tee|cp|mv|rm|ln|dd|truncate|install|sponge)[[:space:]]|(sed|perl)[[:space:]]([^[:space:]]+[[:space:]]+)*(-[a-zA-Z]*i|--in-place)|'"$prere"
 # A cd or a pushd at the start of a command, also after ( { ! $( <( >( ` a keyword, a -c
 # of a shell or eval. The last group is its folder.
 cdre='^(.*(\$\(|[<>]\(|`|[[:space:]]-[A-Za-z]*c[[:space:]]|(^|[[:space:]])eval[[:space:]]))?[[:space:]]*([({!][[:space:]]*|(then|do|else|elif|if|while|until|builtin|command|time)[[:space:]]+)*(cd|pushd)[[:space:]]+((-[A-Za-z@]+|--)[[:space:]]+)*([^[:space:]]+)'
 # A link command: ln, or cp that makes a link.
-linkre='(^|[[:space:]])(ln[[:space:]]|cp[[:space:]]+([^[:space:]]+[[:space:]]+)*(-[a-zA-Z]*[sl][a-zA-Z]*|--symbolic-link|--link)([[:space:]]|$))'
+linkre='(^|[[:space:]])(/([^[:space:]]*/)?)?(ln[[:space:]]|cp[[:space:]]+([^[:space:]]+[[:space:]]+)*(-[a-zA-Z]*[sl][a-zA-Z]*|--symbolic-link|--link)([[:space:]]|$))'
 # A value that names the state folder, set in a variable: the path is then no text.
 varre='[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*board-orchestrator-hc'
 readre='(^|[({]|(then|do|else|if|while|until|time|builtin|command)[[:space:]])[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(read|printf[[:space:]]+-v)[[:space:]].*board-orchestrator-hc'
@@ -151,6 +163,8 @@ globw='[*?[{]|\$\('
 # A redirection to, or a word of, a relative path with a .. or a .jsonl file.
 relre='>[[:space:]]*([^[:space:]]*(\.\.|\.jsonl)[^[:space:]]*)'
 relw='([^[:space:]]*(\.\.|\.jsonl)[^[:space:]]*)'
+# A part that runs grep or rg, after the variables of its env.
+grepre='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(grep|egrep|fgrep|zgrep|rg)[[:space:]]'
 # The hints of the refusals: the shape that passes.
 cd_hint="Give the absolute path of the file to the command, with no cd. A cd into a memory folder, ~/.claude/scratch or the scratch folder of a session works."
 var_hint="Write the path as text in the command. A variable can hold only your own report, board-orchestrator-hc/${BOARD_NAME:-SLUG}-….md, with no dirname, no \${VAR%…} and no \$VAR:h."
@@ -185,6 +199,125 @@ cd_bad() {
   [[ "$rest" =~ ^projects(/[^/]+)?$|^projects/[^/]+/[^/]+$|^projects/.*/subagents(/|$) ]]
 }
 
+# above WORD: exit 0 when the path WORD is / or a folder above a protected folder. A
+# relative path starts in the cwd of the call, when the call has no cd and no option that
+# changes the folder of a command.
+above() {
+  local t=$1 r seg segs out=()
+  # shellcheck disable=SC2016,SC2088 # the text of a word, not expanded
+  case "$t" in
+    "~" | '$HOME' | '${HOME}') t=$HOME ;;
+    "~/"*) t=$HOME/${t#"~/"} ;;
+    '$HOME/'*) t=$HOME/${t#'$HOME/'} ;;
+    '${HOME}/'*) t=$HOME/${t#'${HOME}/'} ;;
+  esac
+  if [[ "$t" != /* ]]; then
+    [[ -n "$cwd" && "$t" != *[\$\`~]* ]] || return 1
+    [[ ! "$split" =~ (^|[^[:alnum:]_.-])(cd|pushd)([[:space:]]|$)|(^|[[:space:]])(-C|--chdir|-execdir)([[:space:]=]|$) ]] || return 1
+    t=$cwd/$t
+  fi
+  IFS=/ read -ra segs <<<"$t"
+  for seg in "${segs[@]}"; do
+    case "$seg" in
+      "" | .) ;;
+      ..) [ ${#out[@]} -eq 0 ] || unset 'out[${#out[@]}-1]' ;;
+      *) out+=("$seg") ;;
+    esac
+  done
+  t=$(IFS=/ && printf '/%s' "${out[*]}")
+  # shellcheck disable=SC2031 # the vault of the env
+  for r in "$HOME/.local/state/board-orchestrator-hc" "${XDG_STATE_HOME:-$HOME/.local/state}/board-orchestrator-hc" \
+    "$cdir/projects" ${OBSIDIAN_VAULT_PATH:+"$OBSIDIAN_VAULT_PATH/_inbox"}; do
+    [[ "$t" != / && "$r/" != "${t%/}"/* ]] || return 0
+  done
+  return 1
+}
+
+# cfg_glob TEXT: exit 0 when a word of TEXT is a path with a glob that can name the config
+# folder or a path in it: each folder of the config folder path matches the word at its
+# place. A word with a brace or a ( of a zsh glob matches each name, but a ${ or a $(
+# alone makes no glob. A relative path starts in the cwd of the call. A word that the
+# hook cannot place (a relative word after a cd, a ~user, a ~+, a $, a ` or a **) counts
+# when one of its folders matches the name of the config folder.
+cfg_glob() {
+  local w ws t seg segs out cs i
+  IFS=/ read -ra cs <<<"${cdir#/}"
+  read -ra ws -d '' <<<"$1" || true
+  for w in "${ws[@]}"; do
+    t=${w//\$[\{\(]/}
+    [[ "$t" == *[\*\?\[\{\(]* ]] || continue
+    # shellcheck disable=SC2016,SC2088 # the text of a word, not expanded
+    case "$w" in
+      "~/"*) t=$HOME/${w#"~/"} ;;
+      '$HOME/'*) t=$HOME/${w#'$HOME/'} ;;
+      '${HOME}/'*) t=$HOME/${w#'${HOME}/'} ;;
+      *) t=$w ;;
+    esac
+    out=()
+    if [[ "$t" != /* ]] && [[ -z "$cwd" || "$t" == \~* || "$split" =~ (^|[^[:alnum:]_.-])(cd|pushd)([[:space:]]|$)|(^|[[:space:]])(-C|--chdir|-execdir)([[:space:]=]|$) ]] ||
+      [[ "$t" == *[\$\`]* || "$t" == *'**'* ]]; then
+      IFS=/ read -ra segs <<<"$t"
+      for seg in "${segs[@]}"; do
+        [[ "$seg" != '**' ]] || continue
+        [[ "${seg//\$[\{\(]/}" != *[\{\(]* ]] || return 0
+        # shellcheck disable=SC2053 # the word is a pattern
+        [[ "${cs[${#cs[@]} - 1]}" != $seg && .claude != $seg ]] || return 0
+      done
+      continue
+    fi
+    [[ "$t" == /* ]] || t=$cwd/$t
+    IFS=/ read -ra segs <<<"$t"
+    for seg in "${segs[@]}"; do
+      case "$seg" in
+        "" | .) ;;
+        ..) [ ${#out[@]} -eq 0 ] || unset 'out[${#out[@]}-1]' ;;
+        *) out+=("$seg") ;;
+      esac
+    done
+    [ ${#out[@]} -ge ${#cs[@]} ] || continue
+    for i in "${!cs[@]}"; do
+      seg=${out[i]}
+      [[ "$seg" != *[\{\(]* ]] || seg='*'
+      # shellcheck disable=SC2053 # the word is a pattern
+      [[ "${cs[i]}" == $seg ]] || continue 2
+    done
+    return 0
+  done
+  return 1
+}
+
+# folder_word TEXT [LINK]: exit 0 when a word of TEXT names a protected file or folder, or
+# a folder above one, for a command that walks it, and set fw to it. A path of the skill
+# folder names no state folder. With LINK, each word of the config folder counts.
+fw=""
+folder_word() {
+  local w ws keep=$cfgcd
+  read -ra ws -d '' <<<"$1" || true
+  for w in "${ws[@]}"; do
+    if [[ "$w" =~ $statew && ("$w" != *board-orchestrator/* || "$w" =~ board-orchestrator-hc|\.local/state|XDG_STATE_HOME) ]] ||
+      [[ "$w" =~ _inbox|$protected ]] || cd_bad "$w" || above "$w" ||
+      { [ -n "${2:-}" ] && { [[ "$w" =~ \.claude|$cdre_dir|CLAUDE_CONFIG_DIR ]] || cfg_glob "$w"; }; }; then
+      fw=$w cfgcd=$keep
+      return 0
+    fi
+  done
+  cfgcd=$keep
+  return 1
+}
+
+# is_file WORD: exit 0 when the path text WORD, with a ~ or a $HOME at its start, is a
+# file.
+is_file() {
+  local f=$1
+  # shellcheck disable=SC2088,SC2016 # the text of a word, not expanded
+  case "$f" in
+    "~/"*) f=$HOME/${f#"~/"} ;;
+    '$HOME/'*) f=$HOME/${f#'$HOME/'} ;;
+    '${HOME}/'*) f=$HOME/${f#'${HOME}/'} ;;
+  esac
+  [[ "$f" != *[\$\`\*\?\[]* ]] && [ -f "$f" ]
+}
+
 # own_vars PART: exit 0 when each variable of PART that names the state folder holds the
 # report of this worker, a plain file name, and the command cannot cut the folder from it.
 own_vars() {
@@ -204,15 +337,50 @@ own_vars() {
   done
 }
 
+# quiet_part PART: exit 0 when the part of the command cannot set a variable of the shell:
+# it is empty, a comment, or a command of the list with no $ (but $HOME/), `, ( ), { }
+# or =. A comment has no $ and no ` either: the code view can take a quoted # for one.
+quietre='^(mkdir|ls|cd|echo|test|\[|true|false|ln|cp|rm|mv|touch|chmod|readlink|realpath|stat|cat|head|tail|grep|diff|git|pwd)$'
+quiet_part() {
+  local p=$1 w
+  p=${p//\$\{HOME\}\//}
+  p=${p//\$HOME\//}
+  read -r w _ <<<"$p"
+  [ -n "$w" ] || return 0
+  [[ "$p" != *[\$\`]* ]] || return 1
+  [[ "$w" != "$cmark"* ]] || return 0
+  [[ "$p" != *[\(\)\{\}=]* && "${w##*/}" =~ $quietre ]]
+}
+
+# read_only: exit 0 when each command of the call is on the read list of hooks/scan.awk
+# and no redirection writes a file. A cd or a variable into a state folder is then free.
+# The scan runs once, and only before a refusal of these rules.
+ro_scan=""
+read_only() {
+  if [ -z "$ro_scan" ]; then
+    ro_scan=$(LC_ALL=C awk -v ro=1 -f "$hooks/scan.awk" <<<"$command" 2>/dev/null) || ro_scan="write"
+  fi
+  [ "$ro_scan" = ro ]
+}
+
 # The code view of the command (hooks/code.awk): with no heredoc body that no shell reads
 # and no quoted word with a space that no shell runs, such as a grep pattern. The path
 # rules read it, so that a pattern or the text of a file does not count as a path.
-code=$command
-if [[ "$command" == *"<<"* || "$command" == *[\"\']* ]] &&
+# A shell that runs a '..' text or a heredoc body joins the lines of a backslash-newline
+# in it: jcode is the code view of the joined command. A \\ before a newline ends the
+# line, so the path rules read both views, apart: a line with only the mark vmark (a
+# character that the views lose) starts the second view.
+# The code view marks the start of a comment with cmark.
+code=$command jcode="" vmark=$'\x1e' cmark=$'\x1f'
+if [[ "$command" == *"<<"* || "$command" == *[\"\'#]* || "$command" == *"$bsnl"* ]] &&
   [[ "$plain" =~ board-orch|\.local/state|XDG_STATE_HOME|state_dir|\.claude|projects|_inbox|$cdre_dir ]]; then
   code=$(LC_ALL=C awk -f "$hooks/code.awk" <<<"$command" 2>/dev/null) || code=$command
+  if [ "$joined" != "$command" ]; then
+    jcode=$(LC_ALL=C awk -f "$hooks/code.awk" <<<"$joined" 2>/dev/null) || jcode=$joined
+  fi
 fi
-cplain=${code//[\"\'\\]/}
+cplain=${code//[\"\'\\$vmark]/}
+[ -z "$jcode" ] || cplain+=$'\n'$vmark$'\n'${jcode//[\"\'\\$vmark]/}
 # The text before the match: // and /./ in a path mean /.
 norm=$cplain
 while [[ "$norm" == *//* ]]; do norm=${norm//\/\//\/}; done
@@ -221,37 +389,83 @@ while [[ "$norm" == */./* ]]; do norm=${norm//\/.\//\/}; done
 split=${norm//>|/>}
 split=${split//&>/>}
 split=${split//>&/>}
+# A plain absolute XDG_STATE_HOME out of ~/.local/state (a test folder) names no state
+# folder.
+xdgre='(^|[[:space:]])XDG_STATE_HOME=/[A-Za-z0-9_./-]*([[:space:]]|$)'
+while [[ "$split" =~ $xdgre && "${BASH_REMATCH[0]}" != *.local/state* && "${BASH_REMATCH[0]}" != *..* ]]; do
+  split=${split/"${BASH_REMATCH[0]}"/ }
+done
 # The words state_dir and XDG_STATE_HOME name the folder with no path text: refuse them
 # only in a command that also writes. A redirection to /dev/null or of a file descriptor
-# (2>/dev/null, 2>&1, >&2) writes no file.
-nofd=$(sed -E 's#[0-9&]*>>?[[:space:]]*/dev/null##g; s#[0-9]*>&[0-9-]+##g' <<<"$norm")
-if [[ "$nofd" == *state_dir* || "$nofd" == *XDG_STATE_HOME* ]] &&
+# (2>/dev/null, 2>&1, >&2) writes no file. A grep pattern does not count.
+nofd=$(sed -E 's#[0-9&]*>>?[[:space:]]*/dev/null([[:space:];&|)]|$)#\1#g; s#[0-9]*>&[0-9-]+([[:space:];&|)]|$)#\1#g' <<<"$norm")
+while [[ "$nofd" =~ $xdgre && "${BASH_REMATCH[0]}" != *.local/state* && "${BASH_REMATCH[0]}" != *..* ]]; do
+  nofd=${nofd/"${BASH_REMATCH[0]}"/ }
+done
+nogrep=""
+if [[ "$nofd" == *state_dir* || "$nofd" == *XDG_STATE_HOME* ]]; then
+  while IFS= read -r p; do
+    [[ "$p" =~ $grepre && ! "$p" =~ \$\(|\`|[\<\>]\(|$prere ]] || nogrep="$nogrep $p"
+  done < <(tr ';&|' '\n' <<<"$nofd")
+fi
+if [[ "$nogrep" == *state_dir* || "$nogrep" == *XDG_STATE_HOME* ]] &&
   [[ "$nofd" == *">"* || "$nofd" =~ $writeword ]]; then
   w=state_dir
-  [[ "$nofd" == *state_dir* ]] || w=XDG_STATE_HOME
+  [[ "$nogrep" == *state_dir* ]] || w=XDG_STATE_HOME
   refuse "name the folder of the orchestrator files in a variable" "$w in a command that writes" \
     "Write the path of the file as text, with no $w."
 fi
-# A $'..' text (the quotes of $plain are gone) can build the path: refuse it with a path.
+# A $'..' text (the quotes of $plain are gone) can build the path: refuse it with a path
+# in a command that writes ($nofd: a write to /dev/null is no write). hooks/ansi.awk tells
+# a $'..' text from a $ at the end of a '..' text, such as grep ':0$'. An awk error counts
+# as a $'..' text. A path of the skill folder with no .., no state name and no $ is no
+# state path.
 # shellcheck disable=SC2016 # the text of the command, not expanded
-if [[ "$code" == *\$\'* && "$split" =~ $statew ]] && [[ "$split" == *">"* || "$split" =~ $writeword ]]; then
-  [[ "$split" =~ [^[:space:]]*($statew)[^[:space:]]* ]] || true
-  refuse "write the files of the orchestrator" "a \$'..' text with the path ${BASH_REMATCH[0]}" "$report_hint"
+if [[ "$code$jcode" == *\$\'* && "$split" =~ $statew ]] && [[ "$nofd" == *">"* || "$nofd" =~ $writeword ]]; then
+  ansi=1
+  for v in "$code" ${jcode:+"$jcode"}; do
+    LC_ALL=C awk -f "$hooks/ansi.awk" <<<"${v//"$cmark"/}" 2>/dev/null
+    [ $? -eq 1 ] || ansi=0
+  done
+  if [ "$ansi" -ne 1 ]; then
+    read -ra words -d '' <<<"$split" || true
+    for w in "${words[@]}"; do
+      if [[ "$w" =~ $statew ]] && [[ "$w" != *board-orchestrator/* || "$w" == *..* || "$w" == *\$* || "$w" =~ board-orchestrator-hc|\.local/state ]]; then
+        refuse "write the files of the orchestrator" "a \$'..' text with the path $w" "$report_hint"
+      fi
+    done
+  fi
 fi
+# A call that runs in the config folder starts as after a cd into it. A call that runs in a
+# folder that a cd cannot enter only reads.
+if cd_bad "$cwd" && ! read_only; then
+  refuse "change into the folder of the orchestrator files" "the call runs in $cwd" \
+    "Give the absolute path of the file. A call of a cd alone into your worktree passes."
+fi
+cfg0=$cfgcd
 # The loop over the parts is slow for a big command: it runs only when the text names a
-# state path at all.
-[[ "$split" =~ board-orch|\.local/state|XDG_STATE_HOME|\.claude|projects|_inbox|$cdre_dir ]] || split=""
+# state path at all, in the config folder, for xargs and rg --pre, or for a link of a glob.
+[ -n "$cfg0" ] || [[ "$split" =~ $prere|(^|[[:space:]/])xargs[[:space:]] ]] || [[ "$split" =~ board-orch|\.local/state|XDG_STATE_HOME|\.claude|projects|_inbox|$cdre_dir ]] ||
+  { [[ "$split" =~ $linkre ]] && cfg_glob "$split"; } || split=""
+# The code view drops a quoted word with a space, and in it a ${..} or a $[..] can set a
+# variable: then no part is quiet.
+t=${joined//\$\{HOME\}\//}
+quiet0=1
+[[ "$t" != *\$[\{\[]* ]] || quiet0=""
+quiet=$quiet0 cdpre=""
 while IFS= read -r part; do
+  if [ "$part" = "$vmark" ]; then quiet=$quiet0 cdpre="" cfgcd=$cfg0; continue; fi
+  pre=$quiet
   if [[ "$part" =~ $readre ]]; then
     refuse "name the folder of the orchestrator files in a variable" "${BASH_REMATCH[0]}" "$var_hint"
   fi
   if [[ "$part" =~ $varre ]]; then
     shown=${BASH_REMATCH[0]}
-    own_vars "$part" || refuse "name the folder of the orchestrator files in a variable" "$shown" "$var_hint"
+    own_vars "$part" || read_only || refuse "name the folder of the orchestrator files in a variable" "$shown" "$var_hint"
   fi
   if [[ "$part" =~ $cdre ]]; then
     shown=${BASH_REMATCH[${#BASH_REMATCH[@]} - 1]}
-    if cd_bad "$shown" || { [ -n "$cfgcd" ] && [[ "/$shown/" == */../* || "$shown" == - ]]; }; then
+    if { cd_bad "$shown" || { [ -n "$cfgcd" ] && [[ "/$shown/" == */../* || "$shown" == - ]]; }; } && ! read_only; then
       refuse "change into the folder of the orchestrator files" "cd $shown" "$cd_hint"
     fi
   fi
@@ -262,22 +476,118 @@ while IFS= read -r part; do
       "Give the absolute path of the file, with no cd and no .."
   fi
   # A link to the state folder, the transcripts or the inbox: a write through the link
-  # names no protected path.
-  if [[ "$part" =~ $linkre && "$part" =~ $statew|\.claude|_inbox|$cdre_dir ]]; then
-    [[ "$part" =~ [^[:space:]]*($statew|\.claude|_inbox|$cdre_dir)[^[:space:]]* ]] || true
-    refuse "link the folders of the orchestrator files" "${BASH_REMATCH[0]}" "$report_hint"
+  # names no protected path. A link to a folder of the config folder opens the config
+  # folder with a .. that names no .claude. A link of a file, and the name of a link,
+  # write no more than a cp. After a cd into the config folder, a relative path names it
+  # with no .claude. Under xargs, the paths come from the input: each part of the command
+  # counts, not only the parts of its pipe. rg --pre runs a command on each file of a
+  # folder.
+  xa=""
+  if [[ "$part " =~ $linkre || "$part " =~ $writeword ]] && [[ "$part" =~ (^|[[:space:]/])xargs[[:space:]] ]]; then xa=1; fi
+  if [ -n "$xa" ] && [[ "$part " =~ $linkre ]] && folder_word "$split" link; then
+    refuse "link the folders of the orchestrator files" "$fw in the input of xargs" "$report_hint"
+  fi
+  if [ -n "$xa" ] && folder_word "$split"; then
+    refuse "write the files of the orchestrator" "$fw in the input of xargs" "$report_hint"
+  fi
+  if [[ "$part" =~ $prere ]] && folder_word "$part"; then
+    refuse "write the files of the orchestrator" "rg --pre on $fw" "$report_hint"
+  fi
+  if [[ "$part" =~ $linkre ]] && { [[ -n "$cfgcd" || "$part" =~ $statew|\.claude|_inbox|$cdre_dir|CLAUDE_CONFIG_DIR ]] || cfg_glob "$part"; }; then
+    read -ra words <<<"$part"
+    keep=$cfgcd
+    # named: the part is ln or cp, with only the options below and 2 operands, so its
+    # last word is the name of the link. Another option (a -t, a -S and their short
+    # forms) or a redirection can make the last word a source.
+    ops=0 cmdw="" named=1 dashes=""
+    [[ "$part" != *[\<\>]* ]] || named=""
+    # A command that runs before the link can set HOME, and so change each ~ and $HOME,
+    # in more ways than a list can hold. A word with a ~ or a $HOME passes only when the
+    # parts before it are quiet (quiet_part), and the part starts with ln or cp and has no
+    # other $ or `.
+    homeset=1
+    t=${part//\$\{HOME\}\//}
+    t=${t//\$HOME\//}
+    if [ -n "$pre" ] && [[ "${words[0]##*/}" == ln || "${words[0]##*/}" == cp ]] && [[ "$t" != *[\$\`]* ]]; then
+      homeset=""
+    fi
+    [ -z "$homeset" ] || named=""
+    for w in "${words[@]}"; do
+      if [ -z "$cmdw" ]; then [[ "${w##*/}" != ln && "${w##*/}" != cp ]] || cmdw=$w; continue; fi
+      # The shell can expand a word into a -t, also a $HOME that the command sets.
+      t=$w
+      [ -n "$homeset" ] || t=${t#\$HOME/}
+      [ -n "$homeset" ] || t=${t#\$\{HOME\}/}
+      [[ "$t" != *[\$\`\{\*\?\[]* ]] || named=""
+      if [ -n "$dashes" ]; then ops=$((ops + 1)); continue; fi
+      case "$w" in
+        --) dashes=1 ;;
+        --symbolic | --symbolic-link | --force | --no-dereference | --verbose) ;;
+        -*) [[ "$w" =~ ^-[sfnv]+$ ]] || named="" ;;
+        *) ops=$((ops + 1)) ;;
+      esac
+    done
+    # The source of a named link is a plain absolute path: a relative source starts in the
+    # folder of the link, and a ~- or a ~+ reads a variable. Its name has no . or .. either.
+    if [ -n "$named" ]; then
+      for w in "${words[@]: -2}"; do
+        [[ "/$w/" != */./* && "/$w/" != */../* ]] || named=""
+      done
+      [[ "${words[${#words[@]} - 2]}" =~ ^(/|~/|\$HOME/|\$\{HOME\}/) ]] || named=""
+    fi
+    [ "$ops" -eq 2 ] || named=""
+    if [ -n "$cfgcd" ]; then
+      cmdw="" dashes=""
+      for w in "${words[@]}"; do
+        if [ -z "$cmdw" ]; then [[ "${w##*/}" != ln && "${w##*/}" != cp ]] || cmdw=$w; continue; fi
+        if [ -z "$dashes" ]; then
+          [ "$w" != -- ] || { dashes=1; continue; }
+          [[ "$w" != -* ]] || continue
+        fi
+        [[ "$w" != *[\<\>]* && ! "$w" =~ ^(/|~/|\$HOME/|\$\{HOME\}/) ]] || continue
+        [[ -n "$named" && "$w" == "${words[${#words[@]} - 1]}" ]] ||
+          refuse "link the folders of the orchestrator files" "$w after a cd into the config folder" \
+            "Give the absolute path of the file, with no cd and no .."
+      done
+    fi
+    for w in "${words[@]}"; do
+      if [[ "$w" =~ $statew|_inbox|$protected ]] || cd_bad "$w" || cfg_glob "$w"; then
+        refuse "link the folders of the orchestrator files" "$w" "$report_hint"
+      fi
+      if [[ "$w" =~ \.claude|$cdre_dir|CLAUDE_CONFIG_DIR ]] &&
+        ! { [ -z "$homeset" ] && [[ -z "$cdpre" || "$w" =~ ^(/|~/|\$HOME/|\$\{HOME\}/) ]] && is_file "$w"; } &&
+        ! [[ -n "$named" && "$w" == "${words[${#words[@]} - 1]}" ]]; then
+        refuse "link the folders of the orchestrator files" "$w" "$report_hint"
+      fi
+    done
+    cfgcd=$keep
   fi
   if [[ "$part" =~ $redirect ]] || { [[ "$part" =~ $protected ]] && [[ "$part" =~ $writeword ]]; }; then
     [[ "$part" =~ [^[:space:]]*($protected)[^[:space:]]* ]] || true
     refuse "write the files of the orchestrator" "${BASH_REMATCH[0]}" "$report_hint"
   fi
-  if [[ "$part" == *">"* || "$part" =~ $writeword ]]; then
-    read -ra words <<<"$part"
+  # A redirection to /dev/null or of a file descriptor (>&2 is >2 here) writes no file.
+  pw=$part
+  while [[ "$pw" =~ [0-9]*\>\>?[[:space:]]*/dev/null|[0-9]*\>[0-9-]+([[:space:]]|$) ]]; do
+    pw=${pw/"${BASH_REMATCH[0]}"/ }
+  done
+  if [[ "$pw" == *">"* || "$pw" =~ $writeword ]]; then
+    read -ra words <<<"$pw"
+    # A grep writes only to its redirection: its pattern and its files are no target.
+    anyw=1
+    [[ ! "$pw" =~ $grepre || "$pw" =~ $writeword || "$pw" =~ \$\(|\`|[\<\>]\( ]] || anyw=""
+    prevw=""
     for w in "${words[@]}"; do
-      if [[ "$w" =~ $statew && "$w" =~ $globw && "$w" != *board-orchestrator/* ]]; then
+      if [[ "$w" =~ $statew && "$w" =~ $globw && "$w" != *board-orchestrator/* ]] &&
+        [[ -n "$anyw" || "$w" == *">"* || "$prevw" == *">" ]]; then
         refuse "write the files of the orchestrator" "$w" "$report_hint"
       fi
+      prevw=$w
     done
+  fi
+  if [ -n "$quiet" ]; then
+    quiet_part "$part" || quiet=""
+    [[ ! "$part" =~ ^[[:space:]]*(cd|pushd)([[:space:]]|$) ]] || cdpre=1
   fi
 done < <(tr ';&|' '\n' <<<"$split")
 
@@ -292,8 +602,8 @@ if [[ "$plain" == *rex* || "$plain" == *dispatch.sh* || "$plain" == *board-orch*
   pre=${plain%\$REX_BLOCK*}
   pre2=${plain%\$\{REX_BLOCK\}*}
   [ ${#pre2} -ge ${#pre} ] || pre=$pre2
-  cpre=${command%\$REX_BLOCK*}
-  cpre2=${command%\$\{REX_BLOCK\}*}
+  cpre=${joined%\$REX_BLOCK*}
+  cpre2=${joined%\$\{REX_BLOCK\}*}
   [ ${#cpre2} -ge ${#cpre} ] || cpre=$cpre2
   # shellcheck disable=SC2016 # the text of the command, not expanded
   if [[ "$pre" =~ (^|[^[:alnum:]_])(declare|typeset|export|local|readonly|read|eval|env)([^[:alnum:]_]|$) ]] ||
@@ -302,12 +612,18 @@ if [[ "$plain" == *rex* || "$plain" == *dispatch.sh* || "$plain" == *board-orch*
     blockfree=""
   fi
   # shellcheck disable=SC2016 # the text of the command, not expanded
-  rest=${command//\$REX_SESSION/}
+  rest=${joined//\$REX_SESSION/}
   [[ "$rest" == *REX_SESSION* ]] || sessfree=1
   # The Bash tool runs the command with the shell of the user.
   zsh=""
   [ "${SHELL##*/}" != zsh ] || zsh=1
-  scan=$(LC_ALL=C awk -v sess="${REX_SESSION:-}" -v sessfree="$sessfree" -v zsh="$zsh" -f "$hooks/scan.awk" <<<"$command" 2>/dev/null) || scan=""
+  # The scan reads the joined command too, when the command has no fault.
+  scan=""
+  for v in "$command" "$joined"; do
+    vscan=$(LC_ALL=C awk -v sess="${REX_SESSION:-}" -v sessfree="$sessfree" -v zsh="$zsh" -v cwd="$cwd" -f "$hooks/scan.awk" <<<"$v" 2>/dev/null) || vscan=""
+    scan+=${scan:+$'\n'}$vscan
+    if [ "$joined" = "$command" ] || grep -qv -e '^check ' -e '^$' <<<"$scan"; then break; fi
+  done
   # The scan prints "check KIND BLOCK" lines for a send, a split and a close, a reason, and
   # a "hint TEXT" line after the reason when it knows the shape that passes.
   reason=$(grep -v '^check \|^hint ' <<<"$scan")
@@ -360,7 +676,7 @@ dir_of() {
 #   the hook cannot read it.
 # - made: a part before it makes a commit, which no review saw.
 # - pushargs: its words after "push".
-rdir=$(jq -r '.cwd // empty' <<<"$input")
+rdir=$cwd
 [ -n "$rdir" ] || rdir=$PWD
 push="" review="" made="" pushargs=()
 gitre='(^|[[:space:]])git(([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*)[[:space:]]+'
@@ -535,7 +851,7 @@ fi
 # The policy of the folder of the push, or of a parent folder up to the top of the repo:
 # the card folder can be a sub-folder. With no folder of the push, the cwd of the call.
 dir=$rdir
-[ -n "$dir" ] || dir=$(jq -r '.cwd // empty' <<<"$input")
+[ -n "$dir" ] || dir=$cwd
 [ -n "$dir" ] || dir=$PWD
 top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || pass
 

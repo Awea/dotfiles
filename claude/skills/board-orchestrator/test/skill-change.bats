@@ -11,11 +11,11 @@ P=block:01a1ef2a-0000-7000-8000-000000000001
 setup() {
   rex_setup
   STATE="$XDG_STATE_HOME/board-orchestrator-hc"
-  mkdir -p "$STATE" "$HOME/.claude"
+  mkdir -p "$STATE" "$STATE/orchestrators" "$HOME/.claude"
   printf 'rules\n' >"$HOME/.claude/CLAUDE.md"
   fake_block session:fake-1 "$P" window:p-1 orchestrator claude
   rex_record_file "$P" '{"board":"garden","role":"orchestrator","rex_session":"session:fake-1","window":"window:p-1"}'
-  printf '%s\tgarden\n' "$P" >"$STATE/orchestrator-garden"
+  printf '%s\tgarden\n' "$P" >"$STATE/orchestrators/garden"
   rex_worker "$W" garden s1
 }
 
@@ -65,6 +65,23 @@ text() { sed -n "${1}p" "$OUTBOX" | jq -r .text; }
   [[ "$(text 2)" == *"report fix-login /r.md"* ]]
   [ "$(sed -n 1p "$OUTBOX" | jq -r '.to + " " + (has("from") | tostring)')" = "garden:orchestrator false" ]
   tell_as_worker
+  [ "$(wc -l <"$OUTBOX")" -eq 3 ]
+}
+
+@test "a tell holds the skill notice while CLAUDE.md changed in the last 30 minutes" {
+  cp -R "$SKILL_DIR" "$BATS_TEST_TMPDIR/skill"
+  find "$BATS_TEST_TMPDIR/skill" -exec touch -t 202001010000 {} +
+  export BOARD_NOTICE_SETTLE=30
+  mkdir -p "$STATE/skill"
+  printf '000000000000 000000000000\n' >"$STATE/skill/garden"
+  export REX_SESSION=session:fake-1 REX_BLOCK=$W BOARD=garden BOARD_NAME=fix-login BOARD_ORCHESTRATOR=$P
+  fake_caller "$W"
+  run --separate-stderr bash "$BATS_TEST_TMPDIR/skill/dispatch.sh" tell "report fix-login /r.md"
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$OUTBOX")" -eq 1 ]
+  [ "$(cat "$STATE/skill/garden")" = "000000000000 000000000000" ]
+  touch -t 202001010000 "$HOME/.claude/CLAUDE.md"
+  run --separate-stderr bash "$BATS_TEST_TMPDIR/skill/dispatch.sh" tell "report fix-login /r.md"
   [ "$(wc -l <"$OUTBOX")" -eq 3 ]
 }
 
@@ -162,7 +179,7 @@ text() { sed -n "${1}p" "$OUTBOX" | jq -r .text; }
   export REX_BLOCK=block:00000000-0000-0000-0000-000000000001 REX_SESSION=session:fake-0 REX_CLIENT=client:c1
   fake_block session:fake-2 "$RX" window:fake-2 orchestrator shell
   rex_record_file "$RX" '{"board":"home","role":"orchestrator","rex_session":"session:fake-2","window":"window:fake-2"}'
-  printf '%s\thome\n' "$RX" >"$STATE/orchestrator-home"
+  printf '%s\thome\n' "$RX" >"$STATE/orchestrators/home"
   printf '000000000000 000000000000\n' >"$STATE/skill/home"
   run bash "$SKILL_DIR/board.sh" open home
   [ "$status" -eq 0 ]

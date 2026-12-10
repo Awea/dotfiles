@@ -4,6 +4,7 @@ This part of the board-orchestrator skill gives rule 8. All the rules of `SKILL.
 here. Run the command of this part in this form only:
 
 ```bash
+bash ~/.claude/skills/board-orchestrator/dispatch.sh note-name TITLE
 bash ~/.claude/skills/board-orchestrator/dispatch.sh note-add NOTE BOARD LINE TITLE
 ```
 
@@ -28,9 +29,12 @@ bash ~/.claude/skills/board-orchestrator/dispatch.sh note-add NOTE BOARD LINE TI
       `context_long` is now false, the user changed the card: leave it.
    2. When `task_exists` is false, make the task note first with
       `mcp__plugin_obsidian-second-brain_vault__obsidian_save_note`. The path is `task`
-      of the `card` line of step 1, or `Tasks/<title with no [project] part>.md` when
-      `task` is null. Give `type` `task`, `tags` `["task"]`, the title with no `[project]` part, a
-      `summary` of one sentence, and as `content` only the title heading. The tool writes
+      of the `card` line of step 1. When `task` is null, it is the output of
+      `bash ~/.claude/skills/board-orchestrator/dispatch.sh note-name '<title>'`: the
+      title with no `[project]` part and no `#`, `/`, `\`, `[`, `]`, `|`, `^` or `:`,
+      which cut a wikilink or make a folder. Give `type` `task`, `tags` `["task"]`, the
+      title with no `[project]` part, a `summary` of one sentence, and as `content` only
+      the title heading. The tool writes
       the frontmatter from `type` and `tags`: put no frontmatter in `content`, or the note
       gets a second block in its body. Do not put the card text in it. Then run
       `obsidian_update_note` on the note with `set_fields`

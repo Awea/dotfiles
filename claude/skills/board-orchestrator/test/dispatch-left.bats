@@ -69,6 +69,16 @@ left() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" left "$@"; }
   [ -f "$WT/new.txt" ]
 }
 
+@test "left does not write the index of the worktree that it checks" {
+  start_worker
+  touch -t 200001010000 "$WT/README"
+  index=$(git -C "$WT" rev-parse --path-format=absolute --git-path index)
+  before=$(cksum <"$index")
+  left "$W"
+  [ "$status" -eq 0 ]
+  [ "$(cksum <"$index")" = "$before" ]
+}
+
 @test "left gives a missing report" {
   start_worker
   rm "$REPORT"

@@ -24,8 +24,9 @@ human. The agent reads `SKILL.md`, and the other parts (`start.md`, `shorten.md`
 | `chain.md` | The chain: run approved cards one worker at a time, and start the next card when the current worker closes. |
 | `worker-rules.md` | The rare rules of a worker: stacked PR, merge, CI, label, waits, deploy steps, shared job, other board, relayed close and new repo. The footer of the prompt names the case of each section, and the worker reads a section on need. The orchestrator does not read it. |
 | `triage-worker.md` | The brief of a triage worker. `dispatch.sh triage` puts it in the first prompt. The orchestrator does not read it. |
-| `chain.sh` | The chain functions of `dispatch.sh`: the chain file, `chain draft`, `set`, `next`, `skip`, `stop`, `show`, and the `--chain` proof of `start`. |
+| `chain.sh` | The chain functions of `dispatch.sh`: the chain files, `chain draft`, `set`, `next`, `skip`, `stop`, `show`, and the `--chain` proof of `start`. |
 | `triage.sh` | The triage functions of `dispatch.sh`: the card-count check, the apply of the changes, the permissions of a triage worker. |
+| `gh-get.sh` | A GET of the GitHub API for a triage or read worker: `gh api` with the method fixed and no option that writes. |
 | `board-scan.sh` | Reads the board, the task notes, the project notes and the inbox. The switchboard service answers its card scans. |
 | `dispatch.sh` | Starts, lists and closes the workers, and writes reports, runs and logs. |
 | `lib.sh` | Shared shell functions. |
@@ -39,6 +40,7 @@ human. The agent reads `SKILL.md`, and the other parts (`start.md`, `shorten.md`
 | `hooks/guard.sh` | Blocks a `rex` call that changes the window. A worker leaves the tabs as they are, but it can open a job tab with `rex run --focus=false` in its session. It can split a pane with `rex split`, type into a tab with `rex send` or `rex block send`, and close a tab with `rex block close`, but only with a full block ID (`-b` for split and send) of a block of its session. It cannot act on a block in the window of the orchestrator, type into or close another agent, or act on the focused block. The guard asks Rex for the blocks of the session. To show a file to the user, it runs `~/.bin/rex-pane open PATH [LINE]`: a `rex run --split` gets that hint. For the deploy steps of the user, it runs `~/.bin/rex-pane shell DIR`. Checks that a review of the session saw each worker push: it refuses the push, or adds the reason to a push question. A squash or a rebase that keeps the changes of the branch, or a rebase that keeps the diff of each commit (also onto a local master that is ahead of origin), needs no new review. |
 | `hooks/scan.awk` | The command scan of `hooks/guard.sh`, in POSIX awk: bash reads a big command too slowly. |
 | `hooks/code.awk` | The code view of a command for the path rules of `hooks/guard.sh`: it drops a heredoc body that no shell reads and a quoted word with a space that no shell runs. |
+| `hooks/ansi.awk` | The `$'..'` scan of `hooks/guard.sh`: it follows the quotes, the `$( )` and the comments, so that the `$` at the end of a `'..'` text, as in `grep ':0$'`, is no `$'..'` text. |
 | `test/*.bats` | The bats tests. `test/skill.bats` checks the skill text. |
 
 ## Workers
@@ -59,6 +61,10 @@ human. The agent reads `SKILL.md`, and the other parts (`start.md`, `shorten.md`
   worker terminal runs `worktree-setup.sh` before claude. It runs `make worktree-setup`
   in the start folder (else the worktree root) and keeps the output in a log beside the
   report. The prompt gives the worker that log. A worktree used again gets no setup.
+- `start` refuses a second worker on a card with exit 2: a live Rex worker block of the
+  board has the slug of the card in its record (`start` and `resume` write it), or a task
+  worker of the workers file still runs in the worktree. The Rex record finds that worker
+  also when its workers line is gone.
 - The worker runs in the direnv env of the main checkout. When direnv blocks its `.envrc`,
   `start` prints `dispatch: direnv blocks ...` on stderr, and the terminal runs
   `direnv-wait.sh`. The orchestrator tells the user that line.
@@ -74,7 +80,8 @@ human. The agent reads `SKILL.md`, and the other parts (`start.md`, `shorten.md`
      The target runs also for a worktree that stays (the next steps, or no report): the
      worker is gone, so its dev servers stop.
   2. When the worktree has changes that are not committed, or a detached HEAD with
-     commits that the default branch does not have (see step 4), it stays as it is.
+     commits that the default branch does not have (see step 4), it stays as it is. Spec
+     or plan files under a `docs/superpowers/` folder (ignored by git) keep it too.
   3. `git worktree remove` removes the worktree. The link to the push policy goes first.
   4. The branch goes only when the default branch (`origin/HEAD`, its local branch, or
      the branch of the main checkout) has all its commits, or a commit with the same
@@ -118,6 +125,13 @@ human. The agent reads `SKILL.md`, and the other parts (`start.md`, `shorten.md`
   4. `~/.bin/compose-sweep` runs as after a `close`, also for a worktree that the user
      removed by hand. It runs also with no `mem-top`.
 
+  Each sweep also removes the worker files of `$STATE` after 30 days: a file at the top
+  with the stamp of a worker start in its name (`SLUG-YYYYMMDD-HHMMSS-PID-N`: the report,
+  its logs, its MCP config), and a mark in `said/`, `told/` or `read/` when its report is
+  gone from the top and from `vm/`. The files of a worker in the workers file stay, so a
+  resume still works. The retro files (`retro-*.md`), the live files and the other
+  folders stay.
+
   The state and the teardown log are in `$STATE/sweep`. One sweep runs at a time.
 
   `close` keeps all the worktrees of a worker with no report: it ended before the end of
@@ -159,11 +173,12 @@ human. The agent reads `SKILL.md`, and the other parts (`start.md`, `shorten.md`
   like a task worker. `left` checks only its report.
 - A task worker in a board folder gets the SessionStart hook `hooks/logins.sh` (startup and
   resume, time-out 30 s). It runs `board-ro check` for the board MCP servers, the repo
-  `.mcp.json` servers, the board databases and the TzKT logins of the board. When a login
-  fails, the pane shows the failures, their fixes and the time of the check. When the work
-  needs that login, the worker runs `board-ro check` again, because the user can fix a login
-  after the start (`gpg-unlock` after a boot). It asks the user for the fix only when the
-  login still fails. A triage worker does not get the hook.
+  `.mcp.json` servers, the board databases and the TzKT logins of the board. After a
+  failure, it runs the check once more when the second check ends before the time-out. When
+  a login still fails, the pane shows the failures, their fixes and the time of the check.
+  When the work needs that login, the worker runs `board-ro check` again, because the user
+  can fix a login after the start (`gpg-unlock` after a boot). It asks the user for the fix
+  only when the login still fails. A triage worker does not get the hook.
 - Only one orchestrator of a board runs at a time. Each start is a new session that starts
   at rule 1. The orchestrator runs on the model `ORCHESTRATOR_MODEL` of `board.sh`
   (`claude-sonnet-5-5`), with `--effort high`.
@@ -197,7 +212,10 @@ human. The agent reads `SKILL.md`, and the other parts (`start.md`, `shorten.md`
   and folder, and the hashes of the footer code and of `CLAUDE.md`, next to its prompt
   (`.rules`, `.args`, `.hash`). The sweep sends a live worker one notice
   `<dispatch-notice>` when they changed: not a `<rex>` tag, as the footer makes a `<rex>`
-  message only information for a worker.
+  message only information for a worker. The sweep and the messages to an orchestrator carry no
+  notice while a skill file, `dispatch.sh`, `term.sh` or `CLAUDE.md` changed in the last
+  `BOARD_NOTICE_SETTLE` minutes (30, a guess; 0 turns it off): a run of edits gives one
+  notice after its end.
   `dispatch.sh rules` (each worker may run it) builds the footer again in the env of the
   worker, puts it in place of the old one in `prompts/<session>.md`, and prints it. An
   unknown `dispatch.sh` command tells to read `SKILL.md` again.
@@ -209,16 +227,19 @@ human. The agent reads `SKILL.md`, and the other parts (`start.md`, `shorten.md`
   asks it before the plan, with options. The report tells who can fake each new input.
   The worker stops and asks when a measure breaks a target number of the card. Each task
   that it proposes has one line of cost and gain.
-- The footer of a task or read worker also tells a DONE report to write each open item
-  and each live check that it did not run as a new task under `## Vault changes`, with
-  the date of a read-back. A step of the user that the card waits for stays a reason for
-  `RESULT: WAITS FOR USER`. A report that the worker writes again leaves out the tasks of
-  its earlier report, so a card that the user dropped does not come back. It keeps a task
-  that the user said yes to after that report, because `report` gives the `approved:`
-  line of a start or a send only for a task of the report. The
-  orchestrator adds each one as a card with no question, and the user drops the cards
-  that are not needed. The DONE reports of 2026-11-26 to
-  2026-12-03 left 83 such items with no card.
+- The footer of a task or read worker also tells the worker to ask the user before each
+  new card of a DONE report. It proposes a card only for a bug that the user sees, a
+  later step of the user, a read-back with a date or work in another repo, with one
+  numbered option for each card. Only the cards that the user picks go under
+  `## Vault changes`: the orchestrator adds each one with no question. Each other open
+  item goes as `- [<project>] <text>` under `## Open items`, and the orchestrator adds it
+  to the project note (`changes.md`). A step of the user that the card waits for stays a
+  reason for `RESULT: WAITS FOR USER`. A report that the worker writes again leaves out
+  the tasks of its earlier report, so a card that the user dropped does not come back. It
+  keeps a task that the user said yes to after that report, because `report` gives the
+  `approved:` line of a start or a send only for a task of the report. The DONE reports
+  of 2026-11-26 to 2026-12-03 left 83 open items with no card. From 2026-12-03 to
+  2026-12-11, a report added 1.04 cards with no question.
 - The rare rules of a worker are in `worker-rules.md`, so the prompt stays small. The
   footer gives only the case of each section (`rules_index`), and the values of the
   card: the main checkout and the other boards. A change of the file needs no notice:
@@ -229,12 +250,25 @@ human. The agent reads `SKILL.md`, and the other parts (`start.md`, `shorten.md`
   has a `waits for merge` line for the base PR, so the merge check of switchboard tells
   it when the base PR merges. When the base PR merged, the worker first changes the base
   of its PR to the default branch, then rebases its commits onto the default branch.
-- The deploy steps section of `worker-rules.md` gives the deploy pane rule. A worker does not deploy:
-  at its first deploy step, it runs `~/.bin/rex-pane shell <repo>`. That command opens a
-  shell pane below the worker in the main checkout, or gives the pane that is already
-  below. The worker types each step there with `rex-pane type`, and the user presses
-  Enter. A background `rex-pane wait` tells the worker that the step ended, so the user
-  does not have to. A read-only check is no deploy step: the worker runs it itself.
+- The deploy steps section of `worker-rules.md` gives the deploy rule. A worker writes
+  all the deploy steps in one file, and `~/.bin/deploy-run <file>` runs them after one
+  confirm: it shows the steps, reads y from `/dev/tty` (a pipe cannot confirm), runs the
+  copy that the user saw, and stops at the first failure with a `--from` line. The
+  deploy policy of the repo (`bin.symlink/lib/deploy-policy.sh`) decides who runs the
+  file. `ask`, with no rule: the worker types the deploy-run line in the pane below
+  (`~/.bin/rex-pane shell <repo>`), and the user presses Enter and answers y. `allow`, an
+  allow rule `Bash(deploy-run --yes *)` in the repo settings: after the merge, the worker
+  runs `deploy-run --yes <file>` itself. deploy-run accepts `--yes` only when the main
+  checkout (not a worktree) has the allow policy, and in a clean checkout at
+  `origin/HEAD`. `deny`, a deny rule `Bash(deploy-run*)`: the worker gives the steps in the
+  report. Who can fake `allow`: a write to the
+  `.claude/settings.json` or `.claude/settings.local.json` of the main checkout, for
+  example a merged commit or an edit of the local file. A fake lets a worker run any
+  command on production. The check covers only the folder of the call: `--yes` trusts
+  each command of the file, also one that acts on another repo or host. A read-only check is no deploy
+  step: the worker runs it itself. For the prod logs, a repo gives a read-only wrapper
+  with a command allowlist, an allow rule for it and an ask rule on the edit of the
+  wrapper, as `scripts/ssh-ro` of server-playbooks does.
 - `SKILL.md` keeps `disable-model-invocation: true`. It stops worker claudes from loading
   the skill and its `Bash(dispatch.sh *)` permission. `test/skill.bats` checks it.
 
@@ -251,16 +285,23 @@ lessons of each run stay in the vault note `Knowledge/Board triage procedure.md`
 - Worker: `dispatch.sh triage BOARD` starts one triage worker of the board, with no card
   and no worktree, in the vault. It gets `triage-worker.md`, the board, the repos of the
   board projects and a cards file (`board-scan.sh card BOARD ''`, beside the report). Its
-  permissions: the default mode of the user, the `gh` view and list calls and the git
-  reads allowed, and the push, the forge writes, the merge, `gh api`, `ssh`, `mosh` and
-  each edit of the vault and the repos denied. The board resources come by the board
+  permissions: the default mode of the user, the `gh` view and list calls, `gh pr diff`,
+  `gh pr checks`, `gh-get.sh` and the git reads allowed, and the push, the forge writes,
+  the merge, `gh api`, `ssh`, `mosh` and each edit of the vault and the repos denied.
+  `gh-get.sh PATH` is the GET of `gh api`: it fixes the method and refuses each other
+  option, because an allow rule cannot keep `gh api` from a write. The board resources come by the board
   name: the deny rules of `settings.json`, and the read rules of `settings.read.json`.
   That optional file has the same form as `settings.json`, with only rules that read,
   for example `Bash(board-ro *)` and `mcp__appsignal__get_*`. The worker gets its allow
   rules with no `Edit`, `Write` or `NotebookEdit` rule, and its deny rules. Its MCP
   servers are the forge servers of `mcp.json` and the servers that a read rule names.
-  With no valid `settings.read.json`, `board-ro` is denied and only the forge servers
-  come. `board-ro notebook` is always denied. The vault is in no board folder, so the
+  With no `settings.read.json`, the worker gets the `board-ro` allow rules of
+  `settings.json`: `board-ro` reads with read-only roles. With no such rule, or with a
+  `settings.read.json` that is not valid, `board-ro` is denied. In both cases only the
+  forge servers come. When the worker gets no `board-ro` because no file and no rule
+  exist, the start prints a warning, and the read prompt tells the worker that `board-ro`
+  is off and that the report gives the live data it could not read. `board-ro notebook`
+  is always denied. The vault is in no board folder, so the
   settings env gives `BOARD_RESOURCES_BOARD=<board>`: `board-ro` uses that board. A deny
   rule wins over an allow rule. When a board settings file makes the settings invalid,
   the start stops.
@@ -274,12 +315,22 @@ lessons of each run stay in the vault note `Knowledge/Board triage procedure.md`
 ## Chain
 
 A chain runs an ordered list of cards that the user approved, one worker at a time. The
-next card starts when the worker of the current card closes or exits.
+next card starts when the worker of the current card closes or exits. More than one chain
+can run on a board at the same time.
 
-- State: `chain/<board slug>.tsv` in the state folder, one line for each card:
+- State: `chain/<board slug>.<id>.tsv` in the state folder, one line for each card:
   `STATE<TAB>TITLE<TAB>SESSION`, with STATE `wait`, `next`, `started` or `skipped`. The
-  file stays after a compact or a restart. `hooks/guard.sh` refuses a worker write to
+  id is the id of the draft. `chain/<board slug>.<id>.policy` keeps the push policy of
+  the approval. A file with no id, `chain/<board slug>.tsv`, is the chain with id 0. The
+  files stay after a compact or a restart. `hooks/guard.sh` refuses a worker write to
   the `chain/` folder.
+- More chains: `next`, `skip`, `stop` and `show` take the id of a chain. `skip` and
+  `stop` need it when more than one chain runs. `next` and `show` with no id work on
+  each chain. A card can be in one running chain only: `draft` and `set` refuse a card
+  that is a `wait` or `next` card of a running chain. `draft` also refuses a card that
+  `start` refuses, with its name and with `chain` in its tag: a name whose slug is the
+  name of an orchestrator or of the service. A started worker belongs to the chain whose
+  `next` card it took.
 - Approval: `chain draft` copies the list of the orchestrator into the protected folder,
   with an id of its content (`cksum`). It writes the start question to
   `chain/<board slug>.draft.question`: the count, the id and one `- TITLE` line for each
@@ -288,22 +339,24 @@ next card starts when the worker of the current card closes or exits.
   question must name the count, the id and each card. Then it makes the draft the chain.
   `allow` in the pick gives the allow push policy to each start of the chain.
 - Next: `close` prints `chain: run dispatch.sh chain next BOARD` on stderr when it
-  closes the current chain worker. `chain next` waits while a worker record of the
+  closes the current chain worker, with the id of the chain when more than one chain
+  runs. `chain next` waits while a worker record of the
   started card is there (live or resumable, by session: a resume keeps it). Else it
   runs `board-scan.sh due` with `BOARD_SCAN_CHAIN=off` and takes the first due card in
   chain order. It skips the cards before it (done, gone, not due, waiting or with a
   worker), and prints a `start` line. With no card left, the chain ends (`.done.tsv`).
-- Start: `start ... --chain` starts only the `next` card, once. A failed start keeps it
+- Start: `start ... --chain` starts only a `next` card of a chain, once. A refused start
+  names the `next` card of each chain. A failed start keeps it
   `next`: the orchestrator asks the user to skip it (`chain skip`) or to start it again.
-- See: the `Chain` section of `board-scan.sh start`, the last line of `quiet` and
+- See: the `Chain` section of `board-scan.sh start`, the last lines of `quiet` and
   `chain show`. `board-scan.sh start` and `due` leave the `wait` and `next` cards out of
   the due lists, so the user does not start them next to the chain worker.
-- Stop: `chain stop` moves the file to `.stopped.tsv`. The current worker runs on.
+- Stop: `chain stop` moves the file to `.<time>.stopped.tsv`. The current worker runs on.
 - Trust: who can fake a chain? A process that writes the `chain/` folder (not a worker:
   `guard.sh`), or an orchestrator that puts other titles in its list before the draft
   (the question names each card and the id, so a new draft after the question needs a
   new question). A fake starts workers on
-  the due cards of this board only, one at a time.
+  the due cards of this board only, one at a time for each chain.
 
 ## Renux
 
@@ -353,14 +406,21 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   the question has the slug of the asker. When the worker of SLUG does not run, the
   question waits and `ask` tells it. Each worker gets the allow rules of the two commands
   and a footer line about them.
-- A worker can relay a close of the user to another worker of its board:
-  `dispatch.sh ask SLUG "The user asks you to close: WORDS"`. The footer of a task, read
-  or triage worker (`close_text`) makes this the one peer message that the worker acts
-  on. The worker does the checks of `/ok` (`claude/skills/ok`, steps 2 to 6). When no work
-  is left, it closes itself with its own `close` tell. Else it sends the left things to the
-  sender and asks the user "Close anyway?". A "close anyway" goes to the pane of that
-  worker, not through a second relay. These workers get the allow rules of the checks:
-  `dispatch.sh left` in the form of `/ok` step 3, and a read of the `/ok` skill.
+- A worker can ask for a timer: `dispatch.sh timer SECONDS TEXT` (1 to 86400 s) puts
+  `timer of SECONDS s ended: TEXT` for its own name in the outbox, with a `due` time. The
+  switchboard mailbox keeps the line until that time, then sends it as any message. The
+  outbox holds the timer, so a restart of the service keeps it. It does not run on an
+  untrusted VM: the laptop takes no message of a VM worker to itself. Each worker gets
+  the allow rule and a footer line about it.
+- A worker can relay a close of the user to another worker of its board: `dispatch.sh ask
+  SLUG 'The user asks you to close: WORDS'`, in single quotes (a `'` in WORDS is `'\''`).
+  The footer of a task, read or triage worker (`close_text`) makes this the one peer
+  message that the worker acts on. The worker does the checks of `/ok` (`claude/skills/ok`,
+  steps 2 to 6). When no work is left, it closes itself with its own `close` tell. Else it
+  sends the left things to the sender and asks the user "Close anyway?". A "close anyway"
+  goes to the pane of that worker, not through a second relay. These workers get the allow
+  rules of the checks: `dispatch.sh left` in the form of `/ok` step 3, and a read of the
+  `/ok` skill.
 - The mailbox of the switchboard service (the `board` repo) tells the orchestrator that a
   worker has exited, because Rex does not. It sends
   `<rex>SHORT NAME exited (exit CODE). See: dispatch.sh last SHORT</rex>`. This notice
@@ -379,11 +439,15 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   `<rex from="switchboard">New due cards on the board BOARD: «TITLE», «TITLE». See: board-scan.sh start BOARD</rex>`
   (10 titles at most, then `, and N more`): the orchestrator then runs
   `board-scan.sh start BOARD`.
-- The service also tells the orchestrator when a PR that a Waiting On card waits for is
-  merged or closed. It sends
+- The service also tells the live worker of a card when a PR that the Waiting On card waits
+  for is merged or closed. It sends
+  `<rex from="switchboard">The PR URL is STATE. Check it, then do the next step of the card and write your report again.</rex>`
+  to the worker, with no turn of the orchestrator. For a card with no live worker, it tells
+  the orchestrator. It sends
   `<rex from="switchboard">Merged PRs on the board BOARD: «TITLE» URL STATE, «TITLE» URL STATE. See: board-scan.sh merged BOARD</rex>`.
-  The orchestrator runs `board-scan.sh merged BOARD`, tells the live worker of the card, or
-  asks the user to move the card to Done or to start a worker.
+  The orchestrator runs `board-scan.sh merged BOARD`, tells the live worker of the card (a
+  worker that started after the check), or asks the user to move the card to Done or to
+  start a worker.
 - When the merge check fails, the service sends
   `<rex from="switchboard">The merge check of the board BOARD fails: WHAT: ERROR. Fix: see the token file of switchboard.</rex>`.
 - The service also tells the orchestrator when the CI that a Waiting On card waits for
@@ -499,7 +563,7 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   `dispatch.sh resume`. An orchestrator pane that Rex did not resume is a shell too:
   ctrl+b B opens the board again in it.
 - To see why Rex does not resume a pane, run `rex block call -b <block>
-  program_resume_records` (the guard refuses it to a worker). The server logs only
+  program_resume_records` (a worker can run it too: it only reads). The server logs only
   warnings and errors to `journalctl --user -u rex` (the drop-in of `rex.service` in
   `config/nix/home.nix`). The resume lines are INFO lines: to see them, change
   `--log-level warn` to `info` in `config/nix/home.nix` and run the home-manager switch
@@ -514,11 +578,19 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   guard does not read the text of a send, so a worker can type a blocked `rex` call into
   a shell tab and run it. A read stays free: `rex ls`, `rex wait`, `rex capture`,
   `--help`, `--version`, the `ls` and `inspect` of a block, a session, a window or a
-  client, `rex api list` and `describe`, `rex config check` and the read methods of
-  `rex api call`, also after the options of rex. The guard reads the options as rex
+  client, `rex api list` and `describe`, `rex config check`, `rex skill show` and
+  `status`, `rex server logs`, `rex block call` with a read method (`format`,
+  `input_mode`, `list_dir`, `modes`, `ports`, `process`, `program_status`,
+  `program_resume_records`, `pwd`, `size`, `title`), `rex api call block.method` with one
+  `"method"` of these, and the read methods of `rex api call`, also after the options
+  of rex. The guard reads the options as rex
   does, so an option value such as `-C --help` is not a help. In zsh, a job tab can take
   an unquoted `--cwd $PWD`, but not in a shell `-c` text or an `eval`. Quote another
-  variable: `--cwd "$B"`.
+  variable: `--cwd "$B"`. A variable that the call sets once to a plain value (no `$`,
+  quote or glob), alone at the top of the call and before any `&&`, `||`, pipe, loop or
+  condition, counts as its value: for a block ID of a send or a close, a value of a job
+  tab and a script path. A builtin that sets variables in the call (`read`, `export`,
+  `declare`, `eval`, `unset`, `source`...) turns this off.
 - `dispatch.sh tell` and `ask` take the sender from Rex, not from the env of the worker:
   they ask Rex for the block of the process (`REX_BLOCK` must be an ancestor block of it)
   and write that block in the `from` of the tag. The name in the tag comes from the state
@@ -532,32 +604,53 @@ The state folder keeps the old name `board-orchestrator-hc`: it holds live state
   switchboard refuses a line with one.
 - The guard and the worker settings protect the state files at level 1: a worker that
   writes its own program still gets past. The guard refuses a part of a command that
-  writes (`>`, `tee`, `sed -i`, `cp`, `mv`, `rm` and so on) the folders `rex/`, `queue/`,
-  `approved/` and `prompts/` and the files `questions-*`, `orchestrator-*` and `workers`
+  writes (`>`, `tee`, `sed -i`, `cp`, `mv`, `rm` and so on, also with a path before the
+  name such as `/bin/rm`, and `rg --pre`) the folders `rex/`, `queue/`,
+  `orchestrators/`, `approved/` and `prompts/` and the files `questions-*` and `workers`
   of the state folder, a transcript `.jsonl` or the vault `_inbox/`. It reads the path text
   after it replaces `//` and `/./`, and refuses a path word of the state folder with a
   glob, a brace or a `$( )` in a command that writes, a `cd` into the state folder, the
   inbox, the config folder, its `projects` folder, a folder of transcripts
-  (`projects/P`), a session folder (`projects/P/S`) or a `subagents` folder, a later `cd`
-  with a `..`, and a variable that holds the state folder. A `cd` into a memory folder,
-  `~/.claude/scratch` or the scratch folder of a session is free. A variable can hold the report of the worker (`<state>/<BOARD_NAME>-*.md`) when
+  (`projects/P`), a session folder (`projects/P/S`) or a `subagents` folder, a call that
+  runs in one of these folders and does not only read, a later `cd` with a `..`, a
+  relative path of a link after a `cd` into the config folder or in a call that runs
+  there, a link or a write of `xargs` and an `rg --pre` in a command that names these
+  folders or a folder above them, and a variable that holds the state folder. A `cd`
+  into a memory folder, `~/.claude/scratch` or the scratch folder of a session is free.
+  The `cd` and the variable rules pass when each command of the call only reads
+  (`scan.awk -v ro=1`): it
+  is on the read list (`cat`, `grep`, `rg`, `ls`, `find`, `sed`, `awk`, `jq` and so on,
+  see `ro_cmd`), it has no option that writes a file or runs a command (`sed -i`, a `w`
+  in a sed script, `awk` with `system`, `|` or `>`, `find -delete` or `-exec`,
+  `sort -o`, `rg --pre`), and no redirection writes a file other than `/dev/null` or a
+  file descriptor. A `$( )`, a `<( )` and a shell `-c` text count too. A redirection to
+  `/dev/null` or a file descriptor (`2>/dev/null`, `2>&1`) is no write for the glob rule.
+  `XDG_STATE_HOME=<path>`, with a plain absolute path out of `~/.local/state`, names no
+  state folder. A variable can hold the report of the worker (`<state>/<BOARD_NAME>-*.md`) when
   the command has no `dirname`, `realpath`, `${VAR%...}` or `$VAR:h`. For these path
   rules (`hooks/code.awk`), the guard drops a heredoc body that no shell reads and a
-  quoted word with a space that no shell runs, such as a grep pattern. A quoted text
+  quoted word with a space that no shell runs, such as a grep pattern or a commit
+  message, also a message `"$(cat <<'EOF' .. EOF)"` with a quoted delimiter. A quoted text
   after `-c`, `eval`, `<<<`, `--run` or `--exec`, or on a line that names a shell or a
   `rex send`, stays. A path
   refusal names the text it found and the shape that passes. The guard also limits
-  `dispatch.sh` to `tell`, `ask`, `peers` and `left` (it reads the state and git, and can
-  fetch origin, as a worker can do itself), and a run of `board-scan.sh` to its reads
+  `dispatch.sh` to `tell`, `ask`, `peers`, `timer`, `rules`, the reads `workers`, `questions`,
+  `policy` and `chain show`, and `left` (it reads the state and git, and can fetch
+  origin, as a worker can do itself), and a run of `board-scan.sh` to its reads
   (`start` runs the reads of `dispatch.sh`). It refuses a `source`, `.` or shell
   run of another script of the skill (`lib.sh`, `term.sh`, `triage.sh`, or a glob or `$`
   word) in a command that names `board-orch`, and a `source` of `board-scan.sh`, which
-  loads `lib.sh`. The `--settings` deny rules (`Edit`, which covers
+  loads `lib.sh`. A script of a git worktree (a path in a `/.worktrees/` folder, or a
+  relative path when the call runs in one and each `cd` stays in it) is a copy under
+  test, not the skill: it is free. The `--settings` deny rules (`Edit`, which covers
   `Write`) cover the same files in all modes. What still gets past: a script or a
   program of the worker that writes these files, a copy or a link of `dispatch.sh` or
   `lib.sh` that the worker runs (`cp .../dispatch.sh /tmp/d.sh && /tmp/d.sh send x`), a
-  path that a loop variable or a computed text builds, a glob in a transcript or inbox path (`~/.claude/pro*/...`, `_in*/`), a `cd ~/.local/state`
-  then a write to `b*/...`, a `mkdir` of `approved/<key>`, a text typed in a pane, the
+  path that a loop variable or a computed text builds, a command of the read list
+  that writes in a way that the list does not know, a `source` of the `lib.sh` of a
+  git worktree (its functions write the same state folder), a glob in a transcript or inbox path (`~/.claude/pro*/...`, `_in*/`), a `cd ~/.local/state`
+  then a write to `b*/...`, a relative path of `rg --pre` or `xargs` after a `cd` or a
+  `-C` in the same call, a `mkdir` of `approved/<key>`, a text typed in a pane, the
   reports of the other workers (they stay open), and a `REX_BIN` in the env of the worker
   that points to a fake `rex` script, which defeats the sender check (level 2). The pane
   answers go as a pane request, with the checks of a start request.
@@ -706,7 +799,10 @@ starts with no question), a false repo or a false push policy.
 - `resumable BOARD`: one JSON line for each worker that started and no longer runs (a
   stop, a closed space, a reboot): `session`, `mode`, `cwd`, `name`, `report`,
   `report_exists`, `first_line` and `done`. `resume` prints the address, the report
-  path and the short ID, and the old report path stays. The resume prompt tells the worker
+  path and the short ID, and the old report path stays. `resume` waits until claude runs in
+  the new pane (`BOARD_RESUME_WAIT`, 30 s): `resume-clear` right after would drop the
+  line of a worker that still starts. On a time-out it prints the end of the pane, closes
+  the pane and exits 1. A VM worker gets no wait. The resume prompt tells the worker
   that the orchestrator has its report file, so the worker does not send the same report
   again. `resume-clear` empties the list.
   After a reboot, a worker terminal can hold a shell in the place of its claude. `workers`
@@ -722,26 +818,30 @@ starts with no question), a false repo or a false push policy.
   `exec ~/.local/bin/switchboard view BOARD` and Enter into it, and prints `view ADDR`.
   A pane with no claude session or no shell yet is tried again every
   `BOARD_WAKE_EVERY` seconds (5), for `BOARD_WAKE_WAIT` seconds (120).
-- `report [--since-last] REPORT`: the first line, the `## Result` section, the
-  `## Vault changes` section, the `REFUSED:` lines, then `full report: REPORT (N lines)`.
-  With `--since-last`, a report file read before gives its first line, then the lines
-  that changed since that read (`-` old, `+` new) or `no change since the last read.`
-  (the `read/SESSION/` folder of the state folder keeps the last summary, for each claude session: a new orchestrator session gets full summaries). A report with an
-  `approved:` line or a say line other than `say: nothing.` still gives the full
-  summary: the done line needs the link, and an approval needs its task. It exits 0. A report with no
-  `## Result` gives its first 40 lines. A section over 60 lines is cut, with a
-  `[section cut: N more lines]` line. The last line, `say:`, tells the orchestrator what
-  to write to the user: a done line for the first `RESULT: DONE` or `STATUS: OK` of a
-  report file (a file in the `said/` folder of the state folder keeps that), a waits line
-  for each new summary of a `RESULT: WAITS FOR USER` report (the `said/` folder keeps the
-  checksum of the last summary), but not for a review or triage
-  worker, which asks its own question, else `say: nothing.`. Between `full report:` and `say:`, one line
-  `approved: policy=P repo=R title=T` for each yes that the user typed in the worker of
-  REPORT to its question `Start a worker in R for T?`, and one line
-  `approved: send=I from=S board=B title=T` for each yes to its question
-  `Send T to the board B with I?` (see "Why the rules are so"). A
-  report line that starts with `approved:`, `say:` or `full report:` gets `> ` before
-  it, so that report text cannot look like these lines.
+- `report [--since-last] REPORT`: the first line, the `## Result` section, the `## Vault
+  changes` section, the `REFUSED:` lines, then `full report: REPORT (N lines)`. With
+  `--since-last`, a report file read before gives its first line, then the lines that
+  changed since that read (`-` old, `+` new) or `no change since the last read.` (the
+  `read/SESSION/` folder of the state folder keeps the last summary, for each claude
+  session: a new orchestrator session gets full summaries). A report with an `approved:`
+  line or a say line other than `say: nothing.` still gives the full summary: the done line
+  needs the link, and an approval needs its task. It exits 0. A report with no `## Result`
+  gives its first 40 lines. A section over 60 lines is cut, with a `[section cut: N more
+  lines]` line. The last line, `say:`, tells the orchestrator what to write to the user: a
+  done line for the first `RESULT: DONE` or `STATUS: OK` of a report file (a file in the
+  `said/` folder of the state folder keeps that), a waits line for each new summary of a
+  `RESULT: WAITS FOR USER` report (the `said/` folder keeps the checksum of the last
+  summary; with `--since-last`, a new waits summary of a report read before gives the
+  changed lines and a waits line that names the change), but not for a review or triage
+  worker, which asks its own question, else `say: nothing.`. Between `full report:` and
+  `say:`, one line `approved: policy=P repo=R title=T` for each yes that the user typed in
+  the worker of REPORT to its question `Start a worker in R for T?`, and one line
+  `approved: send=I from=S board=B title=T` for each yes to its question `Send T to the
+  board B with I?` (see "Why the rules are so"). After `say:`, a `RESULT: DONE` report of
+  an inbox read worker removes the notes of its thread from the vault, as `inbox-clear`
+  does, with one `inbox-clear: _inbox/NAME.md` line for each. A report line that starts
+  with `approved:`, `offer:`, `say:`, `full report:` or `inbox-clear:` gets `> ` before
+  it, so that report text cannot look like these lines or an `offer:` line of `close`.
 - `init DIR`: makes the new repo of an approved task: `git init` and an empty first
   commit, so that `start` can make the worktree of the card. DIR is absolute or starts
   with `~/`, and its parent exists. It also makes the commit of a repo with no commit (a
@@ -750,8 +850,19 @@ starts with no question), a false repo or a false push policy.
 - `run-add NOTE REPORT`: adds the report under `## Runs`, then `### YYYY-MM-DD`, demotes
   its headings by 3 levels, sets `updated:`, and replaces an entry of the same day. Exit
   2: usage. Exit 1: no vault or no note.
+- `note-name TITLE`: prints `Tasks/<name>.md`, the path of a new task note: TITLE with no
+  `[project]` part, and a space for each `#`, `/`, `\`, `[`, `]`, `|`, `^` and `:`. Exit
+  2: no name is left.
 - `note-add NOTE BOARD LINE TITLE`: checks that the card is still at LINE, then copies its
   context text to the task note under `## Notes`.
+- `note-done NOTE`: sets `status: done`, `completed:` today and `updated:` in the
+  frontmatter of the task note of a card that goes to Done. A note that is done already
+  stays as it is. Exit 1: no vault, no note or no frontmatter.
+- `done-backfill [--apply]`: lists each task note of a `✅ Done` card of each board whose
+  status is `open`, with the date of the card, and changes nothing. `--apply` also sets
+  these notes to done, with that date as `completed:`. The task note of a card is its
+  first `[[Tasks/...]]` link. A note that a card of another column also links is not in
+  the list.
 - `policy CWD`: `deny`, `ask`, `allow` or `missing`. Only a deny of each push (`Bash(git
   push*)` or `Bash(git push:*)`) gives `deny`: a deny of a deploy remote, such as
   `Bash(git push mainnet*)`, leaves the policy to the ask and allow rules. `policy-set CWD
@@ -808,19 +919,25 @@ starts with no question), a false repo or a false push policy.
 - `asks BOARD`: the open questions as the orchestrator writes them, one line for each:
   `«N» AGE TEXT — 1. Yes | 2. No`, or `No open question.`.
 - `quiet BOARD`: the text of a quiet turn. `Nothing for you.` alone, or with open
-  questions `Nothing for you. Open questions:` and the lines of `asks`.
+  questions `Nothing for you. Open questions:` and the lines of `asks`. When the last quiet
+  of the same Claude session (`CLAUDE_CODE_SESSION_ID`) showed each open question, one line:
+  `Nothing for you. Open questions: «1» «2», the oldest 1h.` The file
+  `read/SESSION/quiet-BOARD` keeps the numbers it showed: a compact removes it.
 - `close ADDRESS [wait]`: waits up to 90 seconds for the end of the turn (no limit with
   `wait`), ends the worker and prints its session ID, or an empty line. The report stays.
   Then it removes the worktrees of a task worker (see "Workers") and tells on stderr each
-  worktree that it keeps and each failed branch delete.
+  worktree that it keeps and each failed branch delete. After the session ID, one line
+  `offer: repo=R title=T` for each start question of a task or read worker that the user
+  did not answer (see "Why the rules are so").
   Exit 1 with "no agent": not a worker. Exit 1 with "still working" or "words of the user
   wait" (a queued `answer`): it closed nothing.
 - `log BOARD FILE`: adds one line to `Dev Logs/YYYY-MM-DD - BOARD (board orchestrator).md`
   and a link to it in the daily note.
-- `inbox-clear FILE`: deletes one `_inbox/<name>.md` file. Exit 2: another path, or a
-  computer with `no-inbox`. Exit 1: no vault path, or the file is gone (the orchestrator
-  of another board took it, or an add, start, move or skip removed it before the
-  `Answer:` card went to Done).
+- `inbox-clear FILE`: deletes the `_inbox/<name>.md` file and the phone replies of its
+  thread (the notes of the marks with the slug and the report of the mark of FILE), with
+  one line for each deleted note. Exit 2: another path, or a computer with `no-inbox`.
+  Exit 1: no vault path, or no note to delete (the orchestrator of another board took it,
+  or an add, start, move or skip removed it before the `Answer:` card went to Done).
 - `inbox-read --check FILE`, `inbox-read FILE TITLE`, `inbox-read --next`: the read
   worker of a phone note, only for the board of the note. The front matter of the note
   names its board on a line `board: NAME` (a-z, 0-9, -). NAME counts only when the vault
@@ -829,7 +946,9 @@ starts with no question), a false repo or a false push policy.
   (line 1 the card slug of TITLE, line 2 the hash of the last Signal reply, line 3 the
   report path of the worker, line 4 the board slug: no line 4 is perso), writes the
   prompt to `prompts/inbox-NAME.md`, then runs `start read` in the vault with the name
-  TITLE. Only the worker with that report writes a Signal reply.
+  TITLE. A phone reply has `reply-to: NAME0` in its front matter: when the mark of NAME0
+  is of the board and its report file exists, the prompt also holds that report between
+  `<report>` lines, as data. Only the worker with that report writes a Signal reply.
   `--next` gives the first note of the board, in name order, that is not older than the
   gate `inbox-read/since` and has no mark. Exit 2: a note of another board, a computer
   with `no-inbox`, another path or a missing note. Exit 1: the note has a mark (for
@@ -837,14 +956,18 @@ starts with no question), a false repo or a false push policy.
   writes the gate (epoch seconds) when it is missing.
 - When a worker with a mark of its board runs `tell "report SLUG PATH"`, `tell` writes
   the `## Signal` section of the report (at most 2000 characters) to
-  `_inbox/replies/NAME.md` of the vault, by a temp file and a rename. The Signal bot
-  sends it to the phone and deletes it. The same section a second time gives no new
-  file. A failure gives one stderr line, and `tell` still sends the message.
+  `_inbox/replies/NAME.md` of the vault, by a temp file and a rename. NAME is the newest
+  mark with the slug, the report and the board of the worker: the switchboard service
+  copies the mark of a note to each phone reply that it gives to the same worker, so the
+  answer quotes the last reply. The Signal bot sends it to the phone and deletes it. The
+  same section a second time gives no new file. A failure gives one stderr line, and `tell` still sends the message.
 - `send BOARD start|save FILE [--answer K | --from SESSION]`: writes the card of FILE and the instruction to
   `queue/<board slug>/<id>.json` in the state folder, then sends `card <id>` to the
   orchestrator of BOARD when it runs. The card stays in the queue until that orchestrator
   adds it. Exit 2: the own board (by slug), no such board file, or FILE is not one open
-  card (a title line, then only tab-indented lines, at most 2000 bytes). `--answer K`:
+  card (a title line, then only tab-indented lines, at most 2000 bytes), or the project of
+  the card (`[project]` or `[project/sub]`) has another home board (`project_board`). A
+  project with no note has no home board. `--answer K`:
   the check of `start --answer`, with an option that starts with the instruction and a
   question that names the card and BOARD. `--from SESSION`: an `approved: send=` line of
   `report` for SESSION, BOARD, the instruction and the title. Each proof gives one send.
@@ -972,6 +1095,21 @@ workers or not a Rex host, or HOST does not answer), and the worker starts on th
   push policy. card only, or an order such as "do not start it", in the words of
   the user cancels a start line or a send line with start of its turn, and each start
   that the user approved before. "The server did not start" is no such order.
+- A start question with no answer becomes a question of the orchestrator. On 2026-12-07
+  and 2026-12-08, a worker offered a start, or the user chose a change for a new worker,
+  and the user closed the worker with no yes. The orchestrator added the card and wrote
+  "Nothing for you". Now `close` of a task or read worker gives `offer: repo=R title=T`
+  after the session ID, for each question `Start a worker in R for T?` of the worker
+  with no yes and no no (`offer_lines`), once, when the task is in `## Vault changes` of
+  its report. `close` and not `report`: `report` runs at the end of the turn that asks
+  the question, before the user can answer it in the worker. A reply that starts with a no word (no, non,
+  nope, nah, never, n, not), or card only or an order not to start, refuses it. Other
+  words keep it open. The orchestrator then asks "start a worker in R for T?" with
+  `dispatch.sh question`, so the quiet text lists it until the user answers. A worker can
+  fake an offer with its own text, but an offer only asks: the start needs a pick of the
+  user (`--answer`). The footer also tells the worker to ask the question for a change
+  that the user wants a new worker to do. An offer for each new task of a report was
+  the other choice: the reports of 2026-12-03 to 2026-12-10 had about 430 new tasks.
 - A send line in the words of the user and in the order of the worker. On 2026-11-26,
   the user typed "contrast is awfull report that to perso board" in a worker of another
   board. The prompt had no request word, so the send line got no approval. The

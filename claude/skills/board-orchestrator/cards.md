@@ -18,7 +18,9 @@ A card comes from the inbox (rule 4), from follow-up work, or from the
 2. Run `board-scan.sh home <project>`, with the project only, not the subproject. When it
    prints another board, follow "Home board" of `boards.md`: add nothing.
 3. Run `card` with the title. When the card exists, tell the user and add nothing.
-   Run `board-scan.sh like BOARD '<title>'`. When it gives `ask «X» (W)` and the user
+   Run `board-scan.sh like BOARD '<title>'`. For a card from the `## Vault changes` of
+   a report, add the title of the card of that report as SKIP: a follow-up always looks
+   like its source card. When it gives `ask «X» (W)` and the user
    did not type a request for this card in this conversation, ask alone "I ask: «X»
    (W) looks like the same work. Add the card anyway?", also in a "no question" path.
    No yes: add nothing. A request that the user typed here (also "worker on <X>")
@@ -43,6 +45,9 @@ yes to the work means "start it".
 
 When the words of the user ask for the work ("worker on <X>", also with a "?"), that is
 the yes, with no question. Only "card only", "save" or "add" give a card only.
+
+When 2 or more cards change one live job, add one deploy card that runs after the last
+merge, not a deploy step on each card.
 
 ## Research
 

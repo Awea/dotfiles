@@ -12,7 +12,7 @@ P=block:01a1ef2a-0000-7000-8000-000000000001
 setup() {
   rex_setup
   STATE="$XDG_STATE_HOME/board-orchestrator-hc"
-  mkdir -p "$STATE"
+  mkdir -p "$STATE" "$STATE/orchestrators"
   # A Unix socket path has at most about 104 bytes: use a short folder.
   SOCK_DIR=$(mktemp -d /tmp/bm.XXXX)
   export SWITCHBOARD_SOCKET="$SOCK_DIR/b.sock"
@@ -99,7 +99,7 @@ mailbox() { bash -c 'source "$1/term.sh"; switchboard_mailbox "$2"' _ "$SKILL_DI
 garden_setup() {
   fake_block session:fake-1 "$P" window:p-1 orchestrator claude
   rex_record_file "$P" '{"board":"garden","role":"orchestrator","rex_session":"session:fake-1","window":"window:p-1"}'
-  printf '%s\tgarden\n' "$P" >"$STATE/orchestrator-garden"
+  printf '%s\tgarden\n' "$P" >"$STATE/orchestrators/garden"
   rex_worker "$W" garden s1
 }
 

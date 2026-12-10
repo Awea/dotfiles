@@ -297,7 +297,7 @@ rex_send() {
 on_vm() {
   [ "${BOARD_VM:-}" = 1 ] || return 1
   [ "${BOARD_VM_TRUSTED:-}" = 1 ] ||
-    { [ ! -e "$(state_dir)/workers" ] && ! compgen -G "$(state_dir)/orchestrator-*" >/dev/null; }
+    { [ ! -e "$(state_dir)/workers" ] && ! compgen -G "$(records_dir)/*" >/dev/null; }
 }
 
 # on_trusted: true in a worker on a trusted host.
@@ -305,10 +305,17 @@ on_trusted() { [ "${BOARD_VM_TRUSTED:-}" = 1 ] && on_vm; }
 
 # rex_caller_block: REX_BLOCK, when Rex shows the caller in that block: the pid of the
 # process child of the block is this shell or one of its ancestors. Else exit 1, no output.
-# So a worker cannot send in the name of another block with a faked REX_BLOCK.
+# So a worker cannot send in the name of another block with a faked REX_BLOCK. A pass is
+# kept in _rex_caller for the subshells of this process: a tell or an ask checks 3 to 5
+# times. The file sets it empty, so a value from the env is never a pass.
+_rex_caller=""
 rex_caller_block() {
   local pid child n=0
   [ -n "${REX_SESSION:-}" ] && [ -n "${REX_BLOCK:-}" ] || return 1
+  if [ -n "$_rex_caller" ] && [ "$_rex_caller" = "$$ $REX_SESSION $REX_BLOCK" ]; then
+    printf '%s\n' "$REX_BLOCK"
+    return 0
+  fi
   # A VM worker: the laptop rebuilds and checks each line that it copies from the VM
   # (Switchboard.Mailbox.Pull), so the VM needs no check here. The laptop takes the lines
   # of a trusted host as they are: the Rex of that host shows its worker.
@@ -321,6 +328,7 @@ rex_caller_block() {
   pid=$$
   while [ "$n" -lt 64 ] && [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 0 ]; do
     if [ "$pid" = "$child" ]; then
+      _rex_caller="$$ $REX_SESSION $REX_BLOCK"
       printf '%s\n' "$REX_BLOCK"
       return 0
     fi
@@ -359,7 +367,7 @@ _rex_tag() {
       *) name=${name#*:} ;;
     esac
   else
-    # An orchestrator before its orchestrator-BOARD record: the board of its block record.
+    # An orchestrator before its record (records_dir): the board of its block record.
     board=$(rex_record "$self" | jq -r 'select(.role == "orchestrator") | .board // empty') || board=""
     [ -n "$board" ] || return 1
     name="$(board_slug "$board")-orchestrator"
@@ -392,17 +400,17 @@ outbox_file() {
 }
 
 # name_of ADDR: the name of the block ADDR. BOARD:orchestrator when the record
-# orchestrator-BOARD names the block, else BOARD:NAME from the last workers line of the
+# of BOARD (records_dir) names the block, else BOARD:NAME from the last workers line of the
 # block. Exit 1 when the block has no name.
 name_of() {
   local short f addr line
   [ -n "$1" ] || return 1
   short=$(rex_short "$1")
-  for f in "$(state_dir)"/orchestrator-*; do
+  for f in "$(records_dir)"/*; do
     [ -f "$f" ] || continue
     addr=$(cut -f1 "$f")
     [ -n "$addr" ] && [ "$(rex_short "$addr")" = "$short" ] || continue
-    printf '%s:orchestrator\n' "${f##*/orchestrator-}"
+    printf '%s:orchestrator\n' "${f##*/}"
     return 0
   done
   f="$(state_dir)/workers"
@@ -543,9 +551,10 @@ _rex_unlock() {
   [ "$(cat "$1.lock/pid" 2>/dev/null || true)" != "${BASHPID:-$$}" ] || rm -rf "$1.lock"
 }
 
-# outbox_add TO TEXT [RECEIPT]: add TEXT for the name TO to the outbox of the board of
+# outbox_add TO TEXT [RECEIPT [DUE]]: add TEXT for the name TO to the outbox of the board of
 # TO. The line has the name of the sender as from, when it has one, and RECEIPT when it is
-# given: the mailbox then sends a "delivered" line to RECEIPT. When the mailbox of the
+# given: the mailbox then sends a "delivered" line to RECEIPT. With DUE (epoch seconds),
+# the mailbox sends the line only from that time on. When the mailbox of the
 # switchboard service does not answer, stderr says that TEXT waits. Exit 1 when the lock
 # fails, or when TO is not a name BOARD:X. An orchestrator that read an older skill or
 # CLAUDE.md (skill_notice) gets a notice line before TEXT. An empty TEXT queues only that
@@ -561,14 +570,16 @@ outbox_add() {
   mkdir -p "${file%/*}"
   _rex_lock "$file" || return 1
   # Under the lock of the outbox: one notice for each change, also for 2 senders at once.
-  if [[ $1 == *:orchestrator ]] && ! on_vm && notice=$(skill_notice "$board"); then
+  if [[ $1 == *:orchestrator ]] && ! on_vm && ! notice_settling && notice=$(skill_notice "$board"); then
     jq -cn --arg t "$1" --arg x "$notice" --argjson at "$(date +%s)" '{to: $t, text: $x, at: $at}' >>"$file" &&
       skill_seen "$board" || true
   fi
   [ -z "$2" ] ||
-    jq -cn --arg t "$1" --arg x "$2" --arg f "$from" --arg r "${3:-}" --argjson at "$(date +%s)" \
+    jq -cn --arg t "$1" --arg x "$2" --arg f "$from" --arg r "${3:-}" --arg d "${4:-}" \
+      --argjson at "$(date +%s)" \
       '{to: $t, text: $x, at: $at} + (if $f != "" then {from: $f} else {} end)
-        + (if $r != "" then {receipt: $r} else {} end)' >>"$file"
+        + (if $r != "" then {receipt: $r} else {} end)
+        + (if $d != "" then {due: ($d | tonumber)} else {} end)' >>"$file"
   _rex_unlock "$file"
   # A VM has no mailbox service: the laptop copies the outbox when the worker is idle.
   if on_trusted; then
@@ -790,5 +801,6 @@ rex_tell_rule() { printf 'Bash(%s/.claude/skills/board-orchestrator/dispatch.sh 
 rex_ask_rules() {
   printf 'Bash(%s/.claude/skills/board-orchestrator/dispatch.sh peers)\n' "$HOME"
   printf 'Bash(%s/.claude/skills/board-orchestrator/dispatch.sh ask *)\n' "$HOME"
+  printf 'Bash(%s/.claude/skills/board-orchestrator/dispatch.sh timer *)\n' "$HOME"
   printf 'Bash(%s/.claude/skills/board-orchestrator/dispatch.sh rules)\n' "$HOME"
 }

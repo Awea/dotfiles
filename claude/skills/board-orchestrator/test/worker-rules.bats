@@ -12,7 +12,7 @@ RO=block:01a1ef15-4833-735e-9530-226d79648a16
 setup() {
   rex_setup
   STATE="$XDG_STATE_HOME/board-orchestrator-hc"
-  mkdir -p "$STATE/prompts" "$HOME/.claude"
+  mkdir -p "$STATE/prompts" "$STATE/orchestrators" "$HOME/.claude"
   printf 'rules\n' >"$HOME/.claude/CLAUDE.md"
   REPO="$BATS_TEST_TMPDIR/repo"
   repo_with_push_policy "$REPO"
@@ -22,7 +22,7 @@ setup() {
 garden() {
   fake_block session:fake-1 "$P" window:p-1 orchestrator claude
   rex_record_file "$P" '{"board":"garden","role":"orchestrator","rex_session":"session:fake-1","window":"window:p-1"}'
-  printf '%s\tgarden\n' "$P" >"$STATE/orchestrator-garden"
+  printf '%s\tgarden\n' "$P" >"$STATE/orchestrators/garden"
   rex_worker "$W" garden s1
 }
 
@@ -105,6 +105,40 @@ as_worker() {
   printf '000000000000 000000000000\n' >"$STATE/skill/garden"
   BOARD_OUTBOX_LOCK_TRIES=1 sweep
   [ "$(cat "$STATE/skill/garden")" = "000000000000 000000000000" ]
+}
+
+# old_skill: a copy of the skill with old files, and a sweep that waits 30 minutes after a
+# change of the skill, dispatch.sh, term.sh or CLAUDE.md.
+old_skill() {
+  cp -R "$SKILL_DIR" "$BATS_TEST_TMPDIR/skill"
+  find "$BATS_TEST_TMPDIR/skill" "$HOME/.claude/CLAUDE.md" -exec touch -t 202001010000 {} +
+  export BOARD_NOTICE_SETTLE=30
+}
+
+sweep_old() { run --separate-stderr bash "$BATS_TEST_TMPDIR/skill/dispatch.sh" sweep; }
+
+@test "sweep holds the notices while CLAUDE.md or a skill file changed in the last 30 minutes" {
+  garden
+  kept 000000000000 000000000000
+  mkdir -p "$STATE/skill"
+  printf '000000000000 000000000000\n' >"$STATE/skill/garden"
+  old_skill
+  printf 'new rules\n' >"$HOME/.claude/CLAUDE.md"
+  sweep_old
+  [ "$status" -eq 0 ]
+  [ ! -s "$OUTBOX" ]
+  [ "$(cat "$STATE/prompts/s1.hash")" = "000000000000 000000000000" ]
+  touch -t 202001010000 "$HOME/.claude/CLAUDE.md"
+  printf 'x\n' >>"$BATS_TEST_TMPDIR/skill/view.md"
+  sweep_old
+  [ ! -s "$OUTBOX" ]
+  touch -t 202001010000 "$BATS_TEST_TMPDIR/skill/view.md"
+  touch "$BATS_TEST_TMPDIR/skill/term.sh"
+  sweep_old
+  [ ! -s "$OUTBOX" ]
+  touch -t 202001010000 "$BATS_TEST_TMPDIR/skill/term.sh"
+  sweep_old
+  [ "$(wc -l <"$OUTBOX")" -eq 2 ]
 }
 
 @test "rules puts the new rules in place of the old ones in the prompt file and prints them" {

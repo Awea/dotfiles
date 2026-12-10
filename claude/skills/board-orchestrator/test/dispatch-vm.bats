@@ -173,6 +173,7 @@ vm_board() {
   run ! grep -qF 'The vault is at' <<<"$p"
   grep -qF '/home/awea/.local/share/board-orchestrator-skill/dispatch.sh tell "report fix-login ' <<<"$p"
   grep -qF 'Fix the login bug.' <<<"$p"
+  grep -qF "dispatch.sh ask SLUG 'TEXT'. Put TEXT in single quotes, and write each ' in it as '\\''." <<<"$p"
 }
 
 @test "start stops when the origin has no github.com URL" {
@@ -633,6 +634,8 @@ start_mac() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" start task "$R
   [ "$status" -eq 0 ]
   p=$(cat "$MACROOT"/Users/awea/.local/share/board-orchestrator-skill/prompts/*.md)
   grep -qF 'The push policy of your card repo is allow.' <<<"$p"
+  run ! grep -qF 'card repo has the deploy policy' <<<"$p"
+  grep -qF 'Do not merge, deploy or change production.' <<<"$p"
   grep -qF 'Some rules are in /Users/awea/.local/share/board-orchestrator-skill/worker-rules.md.' <<<"$p"
   grep -qF 'Merge, when your report waits for the merge of a PR' <<<"$p"
   grep -qF 'CI, after each push to a PR' <<<"$p"
@@ -741,9 +744,9 @@ start_mac() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" start task "$R
 trustedenv() {
   vmenv
   export BOARD_VM_TRUSTED=1
-  mkdir -p "$XDG_STATE_HOME/board-orchestrator-hc"
+  mkdir -p "$XDG_STATE_HOME/board-orchestrator-hc/orchestrators"
   : >"$XDG_STATE_HOME/board-orchestrator-hc/workers"
-  : >"$XDG_STATE_HOME/board-orchestrator-hc/orchestrator-garden"
+  : >"$XDG_STATE_HOME/board-orchestrator-hc/orchestrators/garden"
   fake_caller "$REX_BLOCK"
 }
 
@@ -758,6 +761,17 @@ trustedenv() {
   [ "$(jq -r .from "$f")" = garden:fix-login ]
   [ "$(jq -r .to "$f")" = garden:orchestrator ]
   [ "$(jq -r .text "$f")" = '<rex from="79648a99 fix-login-2">report fix-login /x/y</rex>' ]
+  [ ! -e "$XDG_STATE_HOME/board-orchestrator-hc/rex/outbox-garden.jsonl" ]
+}
+
+@test "timer on a trusted host writes a timer message to the remote outbox" {
+  trustedenv
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" timer 60 "read"
+  [ "$status" -eq 0 ]
+  f="$XDG_STATE_HOME/board-orchestrator-hc/rex/remote-outbox-garden.jsonl"
+  [ "$(wc -l <"$f")" -eq 1 ]
+  [ "$(jq -r .to "$f")" = garden:fix-login ]
+  [ "$(jq -r '.due - .at' "$f")" = 60 ]
   [ ! -e "$XDG_STATE_HOME/board-orchestrator-hc/rex/outbox-garden.jsonl" ]
 }
 

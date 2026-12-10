@@ -81,8 +81,34 @@ has_labels() {
     <<<"$labels" >/dev/null 2>&1
 }
 
+# records_dir: the folder of the orchestrator records, one file for each board. A worker
+# report SLUG-….md in the state folder can start with orchestrator- too, so the records stay
+# out of the state folder. The call that makes this folder moves each record still at
+# orchestrator-BOARD there into it. Only that call moves: a worker can write such a file,
+# and a later move would make it a record. A call at the same time can see the folder
+# with no record yet for a few milliseconds.
+records_dir() {
+  local st dir f name board
+  st=$(state_dir)
+  dir="$st/orchestrators"
+  if ! mkdir "$dir" 2>/dev/null; then
+    printf '%s\n' "$dir"
+    return 0
+  fi
+  for f in "$st"/orchestrator-*; do
+    name=${f##*/orchestrator-}
+    [ -f "$f" ] || continue
+    [[ "$name" != *.* ]] || continue
+    board=$(cut -f2 "$f")
+    [ -n "$board" ] || continue
+    [ "$(board_slug "$board")" = "$name" ] || continue
+    mv -n "$f" "$dir/$name" 2>/dev/null || true
+  done
+  printf '%s\n' "$dir"
+}
+
 # record_file BOARD: "ADDRESS<tab>BOARD" of the orchestrator of BOARD.
-record_file() { printf '%s/orchestrator-%s\n' "$(state_dir)" "$(board_slug "$1")"; }
+record_file() { printf '%s/%s\n' "$(records_dir)" "$(board_slug "$1")"; }
 
 # orchestrator_of BOARD: the address of the live orchestrator of BOARD, or exit 1.
 orchestrator_of() {
@@ -112,6 +138,12 @@ board_slug() {
     [[ "$text" != *-* ]] || text="${text%-*}"
   fi
   printf '%s\n' "$text"
+}
+
+# note_name TEXT: TEXT with a space for each character that cuts a wikilink or makes a
+# folder (# / \ [ ] | ^ :), with no double, leading or trailing space.
+note_name() {
+  tr '#/\\[]|^:' '        ' <<<"$1" | tr -s ' ' | sed 's/^ //; s/ $//'
 }
 
 # new_uuid: a lowercase UUID. uuidgen prints uppercase on macOS.
@@ -154,6 +186,92 @@ vault_path() {
   fi
   [ -n "$path" ] || return 1
   printf '%s\n' "$path"
+}
+
+# note_set_done FILE DAY: set status: done in the frontmatter of the task note FILE, with
+# completed: DAY (no completed: line when DAY is empty) and updated: today. Exit 4: the
+# note is done already, unchanged. Exit 3: no frontmatter, unchanged.
+note_set_done() {
+  local tmp rc=0
+  # cp -p gives the temp file the mode of the note.
+  tmp=$(mktemp "$(dirname "$1")/.note-done.XXXXXX") || return 1
+  cp -p "$1" "$tmp" || { rm -f "$tmp"; return 1; }
+  awk -v day="$2" -v today="$(date +%F)" '
+    { line[++n] = $0 }
+    END {
+      if (line[1] != "---") exit 3
+      for (i = 2; i <= n && line[i] != "---"; i++) {
+        if (line[i] ~ /^status:/) s = i
+        else if (line[i] ~ /^completed:/) d = i
+        else if (line[i] ~ /^updated:/) u = i
+      }
+      if (i > n) exit 3
+      st = line[s]; sub(/^status:[ \t]*/, "", st); gsub(/["\047\r \t]/, "", st)
+      if (s && st == "done") exit 4
+      if (s) line[s] = "status: done"
+      if (u) line[u] = "updated: " today
+      if (d && day != "") line[d] = "completed: " day
+      for (k = 1; k < i; k++) print line[k]
+      if (!s) print "status: done"
+      if (!d && day != "") print "completed: " day
+      for (k = i; k <= n; k++) print line[k]
+    }' "$1" >"$tmp" || rc=$?
+  if [ "$rc" -eq 0 ]; then mv "$tmp" "$1"; else rm -f "$tmp"; fi
+  return "$rc"
+}
+
+# done_notes VAULT: the task note of each card of the Done column of each board, as
+# "Tasks/NAME.md<tab>YYYY-MM-DD", with the date of the card ("-" for none). The task note
+# of a card is its first [[Tasks/NAME]] link, as in the scan of the switchboard service. A
+# note that a card of another column also has is not in the list: its work goes on.
+done_notes() {
+  local f boards=()
+  for f in "$1"/Boards/*.md; do
+    [ -f "$f" ] && ! sync_conflict "$f" && grep -qx 'kanban-plugin: board' "$f" && boards+=("$f")
+  done
+  [ ${#boards[@]} -gt 0 ] || return 0
+  awk -v today="$(date +%F)" '
+    function task(text,   i, j, c, t) {
+      if (!(i = index(text, "[[Tasks/"))) return ""
+      t = substr(text, i + 8)
+      for (j = 1; j <= length(t); j++) { c = substr(t, j, 1); if (c == "]" || c == "|" || c == "#") break }
+      t = substr(t, 1, j - 1)
+      return t == "" ? "" : "Tasks/" t ".md"
+    }
+    # A Done card has the date as " ✅ 2026-10-19" or " ✅ Oct 22", with no year: the
+    # last such day that is not after today.
+    function when(title,   d, p, mm, y) {
+      if (match(title, /✅ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/)) {
+        d = substr(title, RSTART, RLENGTH); sub(/^✅ /, "", d); return d
+      }
+      if (!match(title, /✅ [A-Z][a-z][a-z] [0-9][0-9]?/)) return "-"
+      d = substr(title, RSTART, RLENGTH); sub(/^✅ /, "", d); split(d, p, " ")
+      if (!((mm = p[1]) in mon)) return "-"
+      d = mon[mm] "-" sprintf("%02d", p[2]); y = substr(today, 1, 4)
+      if (d > substr(today, 6)) y--
+      return y "-" d
+    }
+    function flush(   t) {
+      if (card == "") return
+      t = task(card); card = ""
+      if (t == "") return
+      if (col != "✅ Done") { open[t] = 1; return }
+      if (t in seen) return
+      seen[t] = 1; dn[++nd] = t; dd[nd] = when(title)
+    }
+    BEGIN {
+      split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", m, " ")
+      for (i = 1; i <= 12; i++) mon[m[i]] = sprintf("%02d", i)
+    }
+    FNR == 1 { flush(); col = "" }
+    /^## / { flush(); col = substr($0, 4); sub(/[ \t\r]+$/, "", col); next }
+    /^- \[.\] / { flush(); card = title = $0; next }
+    /^\t/ && card != "" { card = card " " $0; next }
+    { flush() }
+    END {
+      flush()
+      for (k = 1; k <= nd; k++) if (!(dn[k] in open)) print dn[k] "\t" dd[k]
+    }' "${boards[@]}"
 }
 
 # note_board_name VAULT REL: the board that the phone note VAULT/REL names, or nothing.
@@ -520,6 +638,20 @@ skill_files() {
     case "${f##*/}" in README.md | triage-worker.md | worker-rules.md) continue ;; esac
     printf '%s\n' "$f"
   done
+}
+
+# notice_settling: exit 0 while a file of the notices (the skill, dispatch.sh, term.sh,
+# ~/.claude/CLAUDE.md) changed in the last BOARD_NOTICE_SETTLE minutes, 30 by default (a
+# guess: a run of edits gave 4 notices in 70 minutes). The notices then wait for the end of
+# the run. 0 turns the wait off.
+notice_settling() {
+  local m=${BOARD_NOTICE_SETTLE:-30} f
+  [ "$m" -gt 0 ] 2>/dev/null || return 1
+  # -L: CLAUDE.md and the skill folder can be links into the dotfiles checkout.
+  { printf '%s\n' "$board_lib_dir/dispatch.sh" "$board_lib_dir/term.sh" "$HOME/.claude/CLAUDE.md"; skill_files; } |
+    while IFS= read -r f; do
+      find -L "$f" -prune -mmin "-$m" 2>/dev/null || true
+    done | grep -q .
 }
 
 # skill_parts: one line "NAME HASH" for each file of skill_hash, HASH 12 hex characters of

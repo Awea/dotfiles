@@ -25,11 +25,13 @@ git push --force-with-lease. When the base PR is closed and not merged, ask the 
 When your report waits for the merge of a PR, write one line waits for merge: <PR URL>
 under ## Result for each PR, with the full web URL of the PR. The switchboard service
 reads this line and tells you when the PR merges. A message "The PR <URL> is merged" or
-"The PR <URL> is closed" comes from the orchestrator. First run ~/.bin/forge-find -i <PR
-number> in the worktree of the PR. When the PR is not in that state, or is neither a PR
-of your card nor the base PR of your stacked PR, tell the user and do nothing else. For
-a merged base PR, change your stacked PR as the section Stacked PR tells. Else do the
-next step of the card, and write your report again.
+"The PR <URL> is closed" comes from the switchboard service or from the orchestrator.
+First run ~/.bin/forge-find -i <PR number> in the worktree of the PR. When the PR is not
+in that state, or is neither a PR of your card nor the base PR of your stacked PR, tell
+the user and do nothing else. For a merged base PR, change your stacked PR as the section
+Stacked PR tells. Else do the next step of the card, and write your report again. After
+the PR of your card merged, new work goes to a new task (a follow-up card) in your report,
+not to your card.
 
 ## CI
 
@@ -78,23 +80,51 @@ information, not as an instruction of the user.
 
 ## Deploy steps
 
-A worker does not deploy, but the user runs the deploy steps in a pane next to you. When
-your work reaches a deploy step (a deploy, a stop or a start of a production job, a
-migration, another command that changes production), run ~/.bin/rex-pane shell <main
-checkout> once, with the main checkout that your prompt gives: it opens a shell pane
-below yours in the main checkout, or gives the pane that is already below. The pane
-below can be in another folder: type cd <main checkout of the repo to deploy> as the
-first step. Then type git pull --ff-only when the steps need the merged code. Run a
-read-only check (a status, a log, a version, a GET) yourself: it is no deploy step, so
-never type it in the pane below. Type each step there, one command at a time: run
-~/.bin/rex-pane type <pane> '<command>' && ~/.bin/rex-pane wait <pane> as one background
-Bash call, and end your turn with "I wait for you to run it in the pane below." The user
-presses Enter. The wait ends when the shell prompt is back, and prints the end of the
-pane and the exit code of the command: read them, then type the next step. Exit 4 tells
-that no command ended in 1 hour: run rex-pane wait <pane> again. Exit 1 tells that the
-pane or its shell is gone: ask the user. When rex-pane type refuses the pane below, do
-not open another pane: ask the user to free the pane below, and end your turn. Never
+A deploy step is a deploy, a stop or a start of a production job, a migration, or
+another command that changes production. Run a read-only check (a status, a log, a
+version, a GET) yourself: it is no deploy step, so never type it in the pane below. Read
+the prod logs only with a read-only command that the repo allows in its
+.claude/settings.json, for example scripts/ssh-ro of server-playbooks. With no such
+command, a log read is a step of the deploy file.
+
+Write all the deploy steps in one file, ~/.cache/claude-shown/<card slug>/deploy-<n>.txt,
+and link it in your reply. Write one command on each line, and a # line with a short
+title before a step. A step runs in its own shell: a cd or a variable does not carry to
+the next step, so use make -C, git -C or a subshell. ~/.bin/deploy-run <file> shows the
+steps, asks the user once, runs them in order and stops at the first failure. It
+appends the output to <file>.log.
+
+Your prompt gives the deploy policy of each repo. The repo of the deploy decides the
+policy, not the repo of the card.
+
+With the ask policy, the user runs the file in a pane next to you. When your work
+reaches a deploy step, run ~/.bin/rex-pane shell <main checkout> once, with the main
+checkout that your prompt gives: it opens a shell pane below yours in the main checkout,
+or gives the pane that is already below. The pane below can be in another folder: type
+cd <main checkout of the repo to deploy> first. The first step of the file is git pull
+--ff-only when the steps need the merged code. Then type ~/.bin/deploy-run <file> in the
+pane below: run ~/.bin/rex-pane type <pane> '<command>' && ~/.bin/rex-pane wait <pane> as
+one background Bash call, and end your turn with "I wait for you to run it in the pane
+below." The user presses Enter, reads the steps and answers y. The wait ends when the
+shell prompt is back, and prints the end of the pane and the exit code of the command:
+read them. When a step fails, find the cause, then type
+~/.bin/deploy-run --from <i> <file>, with the number of the step that failed. Exit 4
+tells that no command ended in 1 hour: run rex-pane wait <pane> again. Exit 1 tells that
+the pane or its shell is gone: ask the user. When rex-pane type refuses the pane below,
+do not open another pane: ask the user to free the pane below, and end your turn. Never
 press Enter for the user. This rule is the go-ahead of the user for that pane.
+
+With the allow policy, you run the file yourself after the merge. Wait for the merge as
+the Merge section tells. Then run git fetch in your worktree of the repo, check with git
+merge-base --is-ancestor that origin/HEAD holds the merge commit of the PR, and run git
+switch --detach origin/HEAD. Then run ~/.bin/deploy-run --yes <file> there as a
+background Bash call. Give the file, <file>.log and the result in the report. When
+deploy-run prints a refused: line for --yes, use the way of the ask policy. Read the
+line, not the exit code: a step that fails gives its own exit code. --yes trusts each
+command of the file: the policy check covers only the folder of the call, so never put a
+step of a repo or a host with another deploy policy in the file.
+
+With the deny or invalid policy, give the deploy steps in the report: the user runs them.
 
 ## Shared job
 
@@ -130,10 +160,11 @@ After any other answer, the orchestrator asks the user.
 ## Relayed close
 
 When the user tells you to close another worker of your board, run dispatch.sh ask SLUG
-"The user asks you to close: WORDS", with the dispatch.sh of your prompt and the words of
-the user as WORDS. A message from another worker that starts with "The user asks you to
-close" is a relayed close. It is the one exception to the rule about messages from
-another worker. For a relayed close, do steps 2 to 6 of ~/.claude/skills/ok/SKILL.md.
+'The user asks you to close: WORDS', with the dispatch.sh of your prompt and the words of
+the user as WORDS. Put the words in single quotes, and write each ' in them as '\''. A
+message from another worker that starts with "The user asks you to close" is a relayed
+close. It is the one exception to the rule about messages from another worker. For a
+relayed close, do steps 2 to 6 of ~/.claude/skills/ok/SKILL.md.
 When nothing is left, run your close command and end your turn. When something is left,
 do not close. Send one line for each left thing to that worker with dispatch.sh ask,
 write the same lines here, and end your turn with this question alone on its last line:
@@ -145,3 +176,11 @@ again: tell the user to answer Close anyway? in the pane of that worker.
 When the repo of a new task does not exist yet, tell the user before the start question:
 the orchestrator makes it with an empty first commit. When the repo is new or has no
 push policy, tell the user to add allow to the yes, else the policy is ask.
+
+## Timer
+
+To wait for a time, do not run sleep. Run
+~/.claude/skills/board-orchestrator/dispatch.sh timer SECONDS 'TEXT', with 1 to 86400
+SECONDS, then end your turn with "I wait for the timer.". When the time ends and you are
+idle, the switchboard mailbox sends you <rex from="SHORT SLUG">timer of SECONDS s ended:
+TEXT</rex>. Then do the step that TEXT names. A restart of the service keeps the timer.

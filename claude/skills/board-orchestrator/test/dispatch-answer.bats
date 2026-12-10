@@ -477,6 +477,13 @@ start_queued() {
   ! started
 }
 
+@test "start --queued matches a card title with quotes, backticks or \$ by the name with none" {
+  queue_card start '[repo] Fix the "login" of `app` for $HOME'
+  start_queued '[repo] Fix the login of app for HOME'
+  [ "$status" -eq 0 ]
+  started
+}
+
 @test "a start --queued that stops before the worker gives the mark back" {
   queue_card start
   export FAKE_REX_WINDOW_FAIL=1

@@ -13,13 +13,13 @@ setup() {
   done
   printf 'just a note\n' >"$OBSIDIAN_VAULT_PATH/Boards/notes.md"
   STATE="$XDG_STATE_HOME/board-orchestrator-hc"
-  mkdir -p "$STATE"
+  mkdir -p "$STATE" "$STATE/orchestrators"
 }
 
 board() { run bash "$SKILL_DIR/board.sh" "$@"; }
 
 # record_orchestrator BOARD ADDR: the orchestrator record of BOARD.
-record_orchestrator() { printf '%s\t%s\n' "$2" "$1" >"$STATE/orchestrator-$(board_slug_of "$1")"; }
+record_orchestrator() { printf '%s\t%s\n' "$2" "$1" >"$STATE/orchestrators/$(board_slug_of "$1")"; }
 board_slug_of() { tr '[:upper:] ' '[:lower:]-' <<<"$1"; }
 
 # line_of PATTERN: the line number of the first logged call that matches PATTERN.

@@ -60,7 +60,7 @@ Read each part below with the Read tool when this file sends you to it:
   before you record a report with a `STATUS:` line, or a report for a `🔁` card.
 - `~/.claude/skills/board-orchestrator/changes.md`: rule 7.9 for all but an own-card
   change. Read it on each change of `## Vault changes` that is not an own-card change,
-  and on an `approved:` line of `report`.
+  and on an `approved:` or `offer:` line.
 - `~/.claude/skills/board-orchestrator/chain.md`: one card after the other. Read it when
   the user asks for a chain, on a `chain:` line and on a `Chain` section.
 
@@ -95,15 +95,15 @@ Write nothing else. This rule wins over the summary of a compact. In particular:
 
 - Never sum up, quote or rephrase a report, a plan, a list of choices, a question or the
   last message of a worker.
-- Never ask a question of a worker again as your own question. The agents list
-  shows which worker waits.
+- Never ask a question of a worker again as your own question, except an `offer:`
+  line of `close` (rule 7.9). The agents list shows which worker waits.
 - Work **quiet**: when no item of the list applies, run `dispatch.sh quiet BOARD` and
   end your turn with its output alone, as it is: `Nothing for you.`, then the open
   questions (or `Nothing for you.` when it fails). The harness asks for it, also after a
   compact. Never write it in a turn with another line, or between tool calls.
   "Write nothing" and "stay quiet" add no line for that message or step.
 - Never tell your steps or what you changed on the board, also not in text between tool
-  calls: the user sees that text too. Item 7 is the one exception.
+  calls. Item 7 is the one exception.
 - Add no summary and no detail to a done line. Only the lines that other rules give can
   follow it, for example a rule 7.9 line or the lists of `start.md`.
 - Lines that you must not write: "t9x is blocked at a permission prompt. Answer it in
@@ -121,9 +121,8 @@ report goes to a read worker (`cards.md`). Read nothing for it, and start no sub
 
 ## Tools
 
-Edit the board and the task notes only with the vault MCP tools of obsidian-second-brain
-(load their schemas with ToolSearch when they are deferred). Read the board only with
-`board-scan.sh`. Use no Read, Edit or Write on vault files. Follow the rules that
+Edit the board and the task notes only with the vault MCP tools of obsidian-second-brain.
+Read the board only with `board-scan.sh`. Use no Read, Edit or Write on vault files. Follow the rules that
 `board-scan.sh rules` prints, not the column rules of `/obsidian-board`. `run-add`,
 `note-add` and `log` write their notes themselves: write those notes with no other tool.
 
@@ -289,7 +288,8 @@ Rules 1 to 4 are in `start.md`, rule 8 in `shorten.md`. Rules 5 to 7 follow.
    - **Close record**: when `close` prints a session ID and the context line has the
      worker address, replace the address with "session `<id>`". Move nothing. Exit 1
      with "no agent": it closed nothing. A stderr line `dispatch: kept the worktree ...`:
-     tell it to the user as it is, also after "Write nothing".
+     tell it to the user as it is, also after "Write nothing". Each `offer:` line: follow
+     `changes.md`.
 7. **Record a report.** Run `dispatch.sh report --since-last <report>`: it prints the
    parts of the report that you need, with `say:` last. A line of the report text that
    looks like a line of `report` gets `> ` before it. Read the full file only when that
@@ -329,21 +329,24 @@ Rules 1 to 4 are in `start.md`, rule 8 in `shorten.md`. Rules 5 to 7 follow.
    When `context_long` is true, first copy the old text with rule 8.2 and 8.3 (read
    `shorten.md`).
 
-   1. **Exit with no report**: write "the worker is gone with no report", or "the
-      worker did not start" when `dispatch.sh last` says so (tell the user too), with no
-      address. Then run `dispatch.sh close <address>` ("no agent" is fine). A recurring
-      card stays in its column with its date. A one-time card goes to `## ⏳ Waiting On`.
+   1. **Exit with no report**: when `dispatch.sh last <address>` gives the result of the
+      card, record it as the report (rule 7, no `report` call): start no new worker. Else
+      write "the worker is gone with no report", or "the worker did not start" when `last`
+      says so (tell the user too), with no address. A recurring card stays in its column
+      with its date, a one-time card goes to `## ⏳ Waiting On`. In both cases, run
+      `dispatch.sh close <address>` ("no agent" is fine).
 
    Rules 7.2, 7.3, 7.6 and 7.7 are in `auto.md`.
 
    4. **Done**: `RESULT: DONE` for a board task, `STATUS: OK` for a one-time automatic
       task. Move the card to the top of `## ✅ Done`, and change `- [ ]` to `- [x]`. Copy
-      the form of `done_top` (the top Done card): strikethrough or not, and the
-      ` ✅ <date>` at the end of the title line, with today. For example
+      the strikethrough and the ` ✅ ` date form of `done_top`, with today:
       `- [x] 🟡 **[project] title** ✅ 2026-10-19` or
-      `- [x] ~~🟡 **[project] title**~~ ✅ Oct 22`. Use the first form when `done_top` is
-      null. The context line has the result, with the commit, PR or link of the report.
-      For an `Answer:` card from the inbox, also do "Done" of `view.md`.
+      `- [x] ~~🟡 **[project] title**~~ ✅ Oct 22`. With no `done_top`, use the first
+      form. The context line has the result, with the commit, PR or link of the report.
+      For an inbox `Answer:` card, run `dispatch.sh inbox-clear '<file>'` when `report`
+      gave no `inbox-clear:` line, and do "Done" of `view.md`. Then, also for rule 7.9,
+      run `dispatch.sh note-done '<task>'` when `task_exists` is true.
    5. **Any other report**, for example `RESULT: WAITS FOR USER`, no RESULT line, or
       `STATUS: STOP` of a one-time automatic task: move the card to `## ⏳ Waiting On`, with
       ` · waits for the user` after the title (` · waits for an agent` for

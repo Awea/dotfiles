@@ -416,18 +416,38 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ "$(head -1 "$cards" | jq -r .context_line)" = "$SHIP_CTX" ]
 }
 
+@test "the triage cards file has only the Backlog cards that no running chain holds" {
+  triage_setup
+  {
+    jq -cn '{column: "📥 Backlog", title: "[alpha] Free"}'
+    jq -cn '{column: "📥 Backlog", title: "[alpha] Chained"}'
+    jq -cn '{column: "📥 Backlog", title: "[alpha] Skipped"}'
+    jq -cn '{column: "⏳ Waiting On", title: "[alpha] Waits"}'
+    printf '{"done":2,"board":"alpha"}\n'
+  } >"$FAKE_SCAN_DIR/card.out"
+  mkdir -p "$XDG_STATE_HOME/board-orchestrator-hc/chain"
+  printf 'next\t[alpha] Chained\t\nskipped\t[alpha] Skipped\t\n' \
+    >"$XDG_STATE_HOME/board-orchestrator-hc/chain/alpha.123.tsv"
+  triage
+  [ "$status" -eq 0 ]
+  report=$(sed -n 2p <<<"$output")
+  cards="${report%.md}-cards.jsonl"
+  [ "$(jq -r '.title // "summary"' "$cards" | paste -sd ',' -)" = "[alpha] Free,[alpha] Skipped,summary" ]
+}
+
 @test "the triage worker settings deny pushes, forge writes, gh api, board-ro, ssh and edits" {
   triage_setup
   triage
   wn_args
   settings=$(worker_settings)
   for rule in 'Bash(git push*)' 'Bash(gh pr merge*)' 'Bash(gh pr comment*)' 'Bash(gh issue edit*)' \
-    'Bash(gh api*)' 'Bash(board-ro*)' 'Bash(ssh*)' mcp__forgejo__create_issue_comment \
+    'Bash(gh api*)' 'Bash(board-ro notebook*)' 'Bash(ssh*)' mcp__forgejo__create_issue_comment \
     'Bash(forge-pr*)' 'Bash(~/.bin/forge-pr*)' \
     "Edit(/$V/**)" "Edit(/$REPO/**)"; do
     jq -e --arg r "$rule" '.permissions.deny | index($r)' <<<"$settings" >/dev/null || { echo "deny: $rule"; return 1; }
   done
-  for rule in 'Bash(gh pr view*)' 'Bash(git -C * log*)' 'Bash(git log*)' "Read(/$REPO/**)"; do
+  for rule in 'Bash(gh pr view*)' 'Bash(git -C * log*)' 'Bash(git log*)' "Read(/$REPO/**)" \
+    'Bash(~/.claude/skills/board-orchestrator/gh-get.sh *)'; do
     jq -e --arg r "$rule" '.permissions.allow | index($r)' <<<"$settings" >/dev/null || { echo "allow: $rule"; return 1; }
   done
   jq -e '.enabledPlugins["obsidian-second-brain@obsidian-second-brain"] == false' <<<"$settings"
@@ -459,13 +479,15 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   ! has_arg --mcp-config
 }
 
-@test "the triage worker gets the deny rules of the board, not its allow rules" {
+@test "the triage worker gets the deny rules of the board, and of its allow rules only board-ro" {
   triage_setup
   triage
   wn_args
   settings=$(worker_settings)
   jq -e '.permissions.deny | index("Bash(pass show *)")' <<<"$settings" >/dev/null
-  jq -e '.permissions.allow | (index("mcp__cloudflare-api") or index("Bash(board-ro *)")) | not' <<<"$settings" >/dev/null
+  jq -e '.permissions.allow | index("mcp__cloudflare-api") | not' <<<"$settings" >/dev/null
+  jq -e '.permissions.allow | index("Bash(board-ro *)")' <<<"$settings" >/dev/null
+  jq -e '.permissions.deny | index("Bash(board-ro*)") | not' <<<"$settings" >/dev/null
 }
 
 # read_setup: the board alpha has a settings.read.json with read rules, a deny rule and an
@@ -509,8 +531,8 @@ read_setup() {
   jq -e '.permissions.deny | index("Bash(board-ro notebook*)")' <<<"$settings" >/dev/null
 }
 
-# no_read_check: the settings and the MCP config of the last triage worker are the ones of
-# a board with no settings.read.json.
+# no_read_check: the last triage worker got no board-ro and only the forge MCP server: an
+# invalid settings.read.json gives no read rule.
 no_read_check() {
   wn_args
   settings=$(worker_settings)
@@ -519,7 +541,7 @@ no_read_check() {
   [ "$(jq -c '.mcpServers | keys' "$(arg_after --mcp-config)")" = '["forgejo"]' ]
 }
 
-@test "an empty settings.read.json gives the settings of a board with no read file" {
+@test "an empty settings.read.json gives no read rule" {
   read_setup
   : >"$BOARD_RESOURCES_HOME/alpha/settings.read.json"
   triage
@@ -528,8 +550,8 @@ no_read_check() {
   no_read_check
 }
 
-# bad_read TEXT: a triage of a board whose settings.read.json holds TEXT starts with the
-# settings of a board with no read file.
+# bad_read TEXT: a triage of a board whose settings.read.json holds TEXT starts with no
+# read rule.
 bad_read() {
   read_setup
   printf '%s\n' "$1" >"$BOARD_RESOURCES_HOME/alpha/settings.read.json"

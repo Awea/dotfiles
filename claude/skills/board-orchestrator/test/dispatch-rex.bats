@@ -14,7 +14,7 @@ setup() {
   repo_with_push_policy "$REPO"
   printf 'Fix the login bug.\n' >"$BATS_TEST_TMPDIR/p.md"
   STATE="$XDG_STATE_HOME/board-orchestrator-hc"
-  mkdir -p "$STATE"
+  mkdir -p "$STATE" "$STATE/orchestrators"
 }
 
 dispatch() { run bash "$SKILL_DIR/dispatch.sh" "$@"; }
@@ -130,11 +130,27 @@ queued_to() { tail -n 1 "$OUTBOX" | jq -r .to; }
   rex_args window-new
   st=$(source "$SKILL_DIR/lib.sh"; state_dir)
   expected=$(jq -cn --arg s "$st" --arg c "$HOME/.claude" --arg v "$OBSIDIAN_VAULT_PATH" \
-    '["Edit(/\($s)/rex/**)", "Edit(/\($s)/questions-*)", "Edit(/\($s)/queue/**)", "Edit(/\($s)/orchestrator-*)",
+    '["Edit(/\($s)/rex/**)", "Edit(/\($s)/questions-*)", "Edit(/\($s)/queue/**)", "Edit(/\($s)/orchestrators/**)",
       "Edit(/\($s)/workers)", "Edit(/\($s)/approved/**)", "Edit(/\($s)/prompts/**)",
       "Edit(/\($c)/projects/*/*.jsonl)", "Edit(/\($v)/_inbox/**)"]')
   got=$(worker_settings | jq -c '.permissions.deny')
   [ "$(jq -c --argjson e "$expected" '. as $g | $e | all(. as $r | $g | index($r) != null)' <<<"$got")" = true ]
+}
+
+@test "start gives a worker whose slug starts with orchestrator- no deny rule of its report" {
+  rex_orchestrator "$O" garden
+  export REX_BLOCK="$O"
+  dispatch start task "$REPO" "Orchestrator fix" "$BATS_TEST_TMPDIR/p.md"
+  [ "$status" -eq 0 ]
+  report=$(sed -n 2p <<<"$output")
+  [[ "$report" == */orchestrator-fix-*.md ]]
+  rex_args window-new
+  while IFS= read -r rule; do
+    pattern=${rule#Edit(/}
+    pattern=${pattern%)}
+    # shellcheck disable=SC2053
+    [[ "$report" != $pattern ]]
+  done < <(worker_settings | jq -r '.permissions.deny[]')
 }
 
 @test "start auto gives the deny rules, and no inbox rule with no vault" {
@@ -199,6 +215,16 @@ queued_to() { tail -n 1 "$OUTBOX" | jq -r .to; }
   dispatch tell "report fix-login /r.md"
   [ "$status" -eq 0 ]
   [ "$(queued_text)" = "<rex from=\"${W: -8} fix-login\">report fix-login /r.md</rex>" ]
+}
+
+@test "tell asks Rex for the process of the caller block once" {
+  fake_block session:fake-1 "$O" window:fake-1 orchestrator claude
+  record_worker "$W" garden sess-1
+  export REX_SESSION=session:fake-1 REX_BLOCK=$W BOARD=garden BOARD_ORCHESTRATOR=$O
+  fake_caller "$W"
+  dispatch tell "report fix-login /r.md"
+  [ "$status" -eq 0 ]
+  [ "$(calls "\"block_id\":\"$W\",\"method\":\"process\"" | wc -l | tr -d ' ')" = 1 ]
 }
 
 @test "tell from a block with no workers line sends nothing" {
@@ -697,7 +723,7 @@ card_setup() {
 rex_garden() {
   fake_block session:fake-1 "$P" window:p-1 orchestrator claude
   rex_record_file "$P" '{"board":"garden","role":"orchestrator","rex_session":"session:fake-1","window":"window:p-1"}'
-  printf '%s\tgarden\n' "$P" >"$STATE/orchestrator-garden"
+  printf '%s\tgarden\n' "$P" >"$STATE/orchestrators/garden"
 }
 
 @test "send to a board that runs on Rex queues the tagged card ping" {

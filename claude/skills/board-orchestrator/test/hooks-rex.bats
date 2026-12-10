@@ -220,7 +220,8 @@ rex_blocks() {
 @test "guard uses the live orchestrator of the record when the env one is old" {
   rex_blocks
   export BOARD_ORCHESTRATOR=block:00000000-0000-0000-0000-0000000000ee
-  printf '%s\tgarden\n' "$O" >"$XDG_STATE_HOME/board-orchestrator-hc/orchestrator-garden"
+  mkdir -p "$XDG_STATE_HOME/board-orchestrator-hc/orchestrators"
+  printf '%s\tgarden\n' "$O" >"$XDG_STATE_HOME/board-orchestrator-hc/orchestrators/garden"
   for c in "rex send -b $P x" "rex block close $O" "rex split -b $O -- sh"; do
     guard "$c"
     blocked 'change the orchestrator window' || { echo "not blocked: $c: $output"; return 1; }
@@ -624,6 +625,193 @@ refused() {
   [ "$status" -eq 0 ]
 }
 
+@test "guard refuses a write of an orchestrator record, and passes the report of an orchestrator- slug" {
+  rex_worker
+  guard 'cp /tmp/r.md ~/.local/state/board-orchestrator-hc/orchestrator-fix-20261210-172035-1-2.md'
+  [ "$status" -eq 0 ]
+  guard 'echo x > ~/.local/state/board-orchestrator-hc/orchestrators/garden'
+  blocked 'write the files of the orchestrator'
+}
+
+@test "guard lets a worker link the files of its config folder, but not the folders of the orchestrator files" {
+  rex_worker
+  mkdir -p "$HOME/.claude/rules" "$HOME/.claude/hooks"
+  : >"$HOME/.claude/rules/elixir.md"
+  allowed 'ln -s ~/.workspace/dotfiles/claude/skills/x ~/.claude/skills/x' \
+    'ln -sf /home/u/.workspace/dotfiles/claude/hooks/a.sh /home/u/.claude/hooks/a.sh' \
+    'cp -s ~/.claude/rules/elixir.md /tmp/e' 'ln -s "$HOME/.claude/rules/elixir.md" /tmp/e' \
+    'ln -s -- /x/a.sh ~/.claude/hooks/a.sh' 'ln --symbolic --force /x/a.sh ~/.claude/hooks/a.sh' \
+    'ln -s ~/.local/share/claude/x ~/.claude/x' 'ln -s ~/.claude/rules/elixir.md ~/.local/bin/e' \
+    "ln -sf ~/.workspace/dotfiles/claude/hooks/a.sh ~/.claude/hooks/a.sh && printf 'ok\\n'" \
+    'ln -sf ~/.workspace/dotfiles/claude/hooks/a.sh ~/.claude/hooks/a.sh && echo "read it"' \
+    'ln -sf ~/.workspace/dotfiles/claude/hooks/a.sh ~/.claude/hooks/a.sh && ls -l "$(readlink -f ~/.claude/hooks/a.sh)"' \
+    'ln -sf "$HOME/.workspace/dotfiles/claude/hooks/a.sh" "$HOME/.claude/hooks/a.sh"' \
+    'ln -sf "${HOME}/.workspace/dotfiles/claude/hooks/a.sh" "${HOME}/.claude/hooks/a.sh"' \
+    'ln -s /opt/env/x ~/.claude/x'
+  refused 'ln -s ~/.claude /tmp/c' 'ln -s ~/.claude/ /tmp/c' 'ln -s ~/.claude/projects/p /tmp/p' \
+    'ln -sf /tmp/x ~/.claude/projects/p/a/b.jsonl' 'ln -s ~/.claude/proj* /tmp/p' \
+    'ln -s ~/.claude/skills/../projects /tmp/p' 'ln -s ~/.claude/skills/board-orchestrator/dispatch.sh /tmp/d' \
+    'ln -s ~/.claude/projects/p/s1/subagents /tmp/s' 'ln -s ~/.claude/hooks /tmp/h' \
+    'ln -s ~/.claude/hooks /tmp/h; echo x >> /tmp/h/../projects/p/s1.jsonl' \
+    'ln -s ~/.claude/projects/p/memory /tmp/m' 'ln -s ~/.claude/rules/elixir.m? /tmp/e' \
+    'ln -s -t /tmp ~/.claude/hooks' 'ln -st /tmp ~/.claude/hooks' 'ln -s ~/.claude/hooks' \
+    'ln -s --target-directory=/tmp ~/.claude/hooks' 'cp -rs -t /tmp ~/.claude/hooks' \
+    'ln -s ~/.claude/projects/p/memory' 'ln -s -S .bak ~/.claude/hooks' 'ln -sS .bak ~/.claude/hooks' \
+    'ln -s --suffix .bak ~/.claude/hooks' 'cp -rs -S x ~/.claude/hooks' 'ln -s 2>/dev/null ~/.claude/hooks' \
+    'ln -s </dev/null ~/.claude/hooks' 'ln -s 2>&1 ~/.claude/hooks' 'ln -s /x ~/.claude/hooks ~/.claude/a' \
+    'ln -s --t /tmp ~/.claude/hooks' 'ln -s --ta=/tmp /x ~/.claude/hooks' 'ln -s -t/tmp /x ~/.claude/hooks' \
+    'ln -st/tmp /x ~/.claude/hooks' 'ln -s -t. /x ~/.claude/hooks' 'ln -s -b --su X ~/.claude/hooks' \
+    'ln -s -t -- ~/.claude/hooks' 'ln -s -t ~/.claude/hooks ~/.claude/rules' 'ln -s $T ~/.claude/hooks' \
+    'T=-t/tmp; ln -s $T ~/.claude/hooks' 'ln -s {-t,/tmp} ~/.claude/hooks' 'ln -s ${T:--t/tmp} ~/.claude/hooks' \
+    'ln -s -- ?t. ~/.claude/hooks' 'HOMET=-t/tmp; ln -s $HOMET ~/.claude/hooks' \
+    'HOME=-t/tmp; ln -s $HOME /home/u/.claude/hooks' 'HOME=-t/tmp; ln -s ~ /home/u/.claude/hooks' \
+    'export HOME=/x; ln -s ~/.claude/rules/elixir.md /tmp/e' "read HOME < f; ln -s ~ ~/.claude/hooks" \
+    ". ./h; ln -s ~ /home/u/.claude/hooks" "declare \$'HO\\x4dE=-t/tmp'; ln -s ~ /home/u/.claude/hooks" \
+    'ln -s .. ~/.claude/hooks/up' 'ln -s ../projects ~/.claude/hooks/p' 'ln -s projects ~/.claude/p' \
+    'OLDPWD=-t/tmp; ln -s ~- /home/u/.claude/hooks' 'PWD=-t/tmp; ln -s ~+ /home/u/.claude/hooks' \
+    'pushd /tmp; DIRSTACK[1]=-t/tmp; ln -s ~1 /home/u/.claude/hooks' 'ln -s /x/./.. ~/.claude/hooks/up' \
+    'printf -v HOME %s -t/tmp; ln -s ~ /home/u/.claude/hooks' 'HOME+=x; ln -s ~ /home/u/.claude/hooks' \
+    'x=OME; printf -vH$x %s -t/tmp; ln -s ~/ /home/u/.claude/hooks' \
+    $'ln -s \\\n ~/.claude/projects /tmp/p' $'ln -s \\\\\\\n ~/.claude/projects /tmp/p' 'print -vHOME -- -t/tmp; ln -s ~/ /home/u/.claude/hooks' 'x=OME; zformat -f H$x -t/tmp; ln -s ~/ /home/u/.claude/hooks' \
+    'x=OME; zstyle :x y -t/tmp; zstyle -s :x y H$x; ln -s ~/ /home/u/.claude/hooks' \
+    "BASH_ENV=./h bash -c 'ln -s ~/ /home/u/.claude/hooks'" "ZDOTDIR=/tmp/z zsh -c 'ln -s ~/ /home/u/.claude/hooks'" \
+    'ln -s ${HOME::=-t/tmp}x ~/ /home/u/.claude/hooks' 'ln -s /x ${HOME:=-t/tmp}/.claude/hooks' \
+    "x=HOM; env \${x}E=-t/tmp bash -c 'ln -s ~/ /home/u/.claude/hooks'" \
+    'x=HOM; bash -c "${x}E=-t/tmp; ln -s ~/ /home/u/.claude/hooks"' 'H$(echo OM)E=-t/tmp ln -s ~/ /home/u/.claude/hooks' \
+    'ln -s /tmp/h ~/.claude/hooks "#x"' 'ln -s "#x" ~/.claude/projects /tmp/p' \
+    'for HOME in -t/tmp; do ln -s ~/ /home/u/.claude/hooks; done' 'X=1 read HOME <<<-t/tmp; ln -s ~/ /home/u/.claude/hooks' \
+    'while read HOME; do ln -s ~/ /home/u/.claude/hooks; done <<<-t/tmp' \
+    'if read HOME <<<-t/tmp; then ln -s ~/ /home/u/.claude/hooks; fi' \
+    'X=1 eval H$(echo O)ME=-t/tmp; ln -s ~/ /home/u/.claude/hooks' 'X=1 source ./h; ln -s ~/ /home/u/.claude/hooks' \
+    'X=1 . ./h; ln -s ~/ /home/u/.claude/hooks' 'unset HOME; : ${HOME:=-t/tmp}; ln -s ~/ /home/u/.claude/hooks' \
+    'select HOME in -t/tmp; do ln -s ~/ /home/u/.claude/hooks; break; done'
+  export CLAUDE_CONFIG_DIR=/cfg/claude
+  allowed 'ln -s /x/a.sh /cfg/claude/hooks/a.sh'
+  refused 'ln -s /cfg/claude/projects /tmp/p' 'ln -s /cfg/claude/hooks /tmp/h'
+}
+
+@test "guard lets a worker link a config file after a command that sets no variable" {
+  rex_worker
+  mkdir -p "$HOME/.claude/rules"
+  : >"$HOME/.claude/rules/elixir.md"
+  allowed 'mkdir -p ~/.claude/hooks && ln -sf ~/.workspace/dotfiles/claude/hooks/a.sh ~/.claude/hooks/a.sh' \
+    'cd ~/repo && ln -sf ~/.workspace/dotfiles/claude/hooks/a.sh ~/.claude/hooks/a.sh' \
+    'rm -f ~/.claude/hooks/a.sh; ln -s ~/.workspace/dotfiles/claude/hooks/a.sh ~/.claude/hooks/a.sh' \
+    'ln -sf ~/x/a.sh ~/.claude/hooks/a.sh && ln -sf ~/x/b.sh ~/.claude/hooks/b.sh' \
+    'ls -l ~/.claude/rules 2>/dev/null; ln -s ~/.claude/rules/elixir.md /tmp/e' \
+    'test -d ~/.claude/hooks || mkdir -p "$HOME/.claude/hooks"; ln -sf "$HOME/x/a.sh" "$HOME/.claude/hooks/a.sh"'
+  refused 'mkdir x; HOME=-t/tmp; ln -s ~/ /home/u/.claude/hooks' 'mkdir ${HOME::=-t/tmp}; ln -s ~/ /home/u/.claude/hooks' \
+    "mkdir x(e:'HOME=-t/tmp':); ln -s ~/ /home/u/.claude/hooks" 'ls; printf -v HOME %s -t/tmp; ln -s ~/ /home/u/.claude/hooks' \
+    'ls $(HOME=1); ln -s ~/ /home/u/.claude/hooks' 'ls `x`; ln -s ~/ /home/u/.claude/hooks' \
+    'ls; ln() { :; }; ln -s /x ~/.claude/hooks/a.sh' 'mkdir x && cd ~/.claude/hooks && ln -s . /tmp/h' \
+    'cd /tmp; ln -s ~/.claude/rules/elixir.m? /tmp/e' 'cd ~; ln -s .claude/rules/elixir.md /tmp/e' \
+    'mkdir x; ln -s ~/.claude/hooks /tmp/h' 'ls; source ./h; ln -s ~/ /home/u/.claude/hooks' \
+    'ls; X=1 ls; ln -s ~/ /home/u/.claude/hooks' 'git commit -m "x ${HOME::=-t/tmp}"; ln -s ~/ /home/u/.claude/hooks' \
+    $'echo "a ${HOME::=-t/tmp}"\nln -s ~/ /home/u/.claude/hooks' $'git log -1 --grep "a $[HOME=7]"\nln -s ~/ /home/u/.claude/hooks' \
+    $'# x\necho "a ${HOME::=-t/tmp}"\nln -s ~/ /home/u/.claude/hooks'
+}
+
+@test "guard lets a worker link a config file after a comment line" {
+  rex_worker
+  allowed $'# link the hook (a.sh) of the repo\nln -sf ~/.workspace/dotfiles/claude/hooks/a.sh ~/.claude/hooks/a.sh' \
+    $'  # link a=b\n\n# then list it\nln -sf ~/x/a.sh ~/.claude/hooks/a.sh\nls -l ~/.claude/hooks' \
+    $'mkdir -p ~/.claude/hooks # the folder\n# the link\nln -sf ~/x/a.sh ~/.claude/hooks/a.sh'
+  refused $'# x\nHOME=-t/tmp; ln -s ~/ /home/u/.claude/hooks' \
+    $'\'\n#x\'y ${HOME::=-t/tmp}; ln -s ~/ /home/u/.claude/hooks' \
+    $'"\n#x"y ${HOME::=-t/tmp}; ln -s ~/ /home/u/.claude/hooks' \
+    $'x\\\n#y ${HOME::=-t/tmp}; ln -s ~/ /home/u/.claude/hooks'
+}
+
+@test "guard reads a link or a write command with a path before its name" {
+  rex_worker
+  allowed '/usr/bin/ln -sf ~/.workspace/dotfiles/claude/hooks/a.sh ~/.claude/hooks/a.sh' '/bin/ln -s /x/a.sh /tmp/a' \
+    'grep -n x scripts/install ~/.local/state/board-orchestrator-hc/workers'
+  refused '/bin/ln -s ~/.claude/projects/p /tmp/p' '/usr/bin/ln -s ~/.local/state/board-orchestrator-hc/queue /tmp/q' \
+    '/bin/cp -s ~/.claude/hooks /tmp/h' '/bin/rm ~/.local/state/board-orchestrator-hc/queue/x' \
+    '/bin/cp /tmp/x ~/.local/state/board-orchestrator-hc/queue/x' '/usr/bin/tee "$HOME/.local/state/board-orchestrator-hc/queue/a b"'
+}
+
+@test "guard refuses a link or a write of xargs in a command that names the orchestrator folders" {
+  rex_worker
+  allowed 'ls /x | xargs ln -s -t /opt/l' 'echo ~/.claude/rules/elixir.md | xargs grep -n x'
+  refused 'echo ~/.claude/projects/p | xargs ln -s -t /tmp' 'echo ~/.claude/projects | xargs -I{} ln -s {} /tmp/p' \
+    'printf %s ~/.claude/hooks | xargs /bin/ln -s -t /tmp' 'echo ~/.local/state/board-orchestrator-hc | xargs ln -s -t /tmp' \
+    'echo ~/.local/state/board-orchestrator-hc/queue/x | xargs rm' \
+    'find ~/.local/state/board-orchestrator-hc -type f | xargs rm' 'find ~/.claude/projects -name "*.jsonl" | xargs rm' \
+    'ls ~/.claude/rules; git ls-files | xargs ln -s -t /tmp' 'find ~/.local/state -type f | xargs rm' \
+    'find ~ -name "*.jsonl" | xargs rm' 'find / -name "*.jsonl" | xargs rm'
+  guard 'find . -name "*.o" | xargs rm' "$HOME/repo"
+  [ "$status" -eq 0 ]
+  guard 'find . -name "*.jsonl" | xargs rm' "$HOME"
+  blocked 'write the files of the orchestrator'
+}
+
+@test "guard refuses a link of a glob that can name the config folder" {
+  rex_worker
+  allowed 'ln -s ~/proj/a* /tmp/a' 'ln -s ~/.c*rc /tmp/r' 'ls -d ~/.c*rc | xargs ln -s -t /opt/l' \
+    'ln -s ~/.local/*/x /tmp/x' 'ln -s /x/*.sh ~/.local/bin/' 'ln -s ~/proj/**/*.md /tmp/m' 'ln -s ${X}/*.md /tmp/m'
+  refused 'ln -s ~u/.c*/projects /tmp/p' 'H=~; ln -s $H/.c*/projects /tmp/p' 'ln -s $(echo ~)/.c*/projects /tmp/p' \
+    'ln -s `echo ~`/.c*/projects /tmp/p' 'ln -s /**/.c*/projects /tmp/p' 'ln -s /$H/.c*/projects /tmp/p' 'ln -s ~/.c*/** /tmp/d'
+  guard 'ln -s ~+/.c*/projects /tmp/p' "$HOME"
+  blocked 'link the folders of the orchestrator files'
+  guard 'ln -s $PWD/.c*/projects /tmp/p' "$HOME"
+  blocked 'link the folders of the orchestrator files'
+  refused 'ln -s ~/.c*/projects /tmp/p' 'ls -d ~/.c*/projects | xargs ln -s -t /opt/l' 'ln -s ~/.c* /tmp/c' \
+    'ln -s ~/.cl?ude/projects /tmp/p' 'ln -s ~/.[c]laude/projects /tmp/p' 'ln -s ~/.{claude,x}/projects /tmp/p' \
+    'ln -s $HOME/.c*/projects /tmp/p' "ln -s ${HOME%/*}/*/.c*/projects /tmp/p" 'ln -s ~/*/projects /tmp/p' \
+    'echo ~/.c*/projects | xargs -I{} ln -s {} /tmp/p' 'cd ~ && ln -s .c*/projects /tmp/p' \
+    'ln -s ~/x/../.c*/projects /tmp/p'
+  guard 'ln -s .c*/projects /tmp/p' "$HOME"
+  blocked 'link the folders of the orchestrator files'
+  guard 'ln -s *.md /tmp/d' "$HOME/repo"
+  [ "$status" -eq 0 ]
+  export CLAUDE_CONFIG_DIR=/cfg/claude
+  allowed 'ln -s /cfg/x*/projects /tmp/p'
+  refused 'ln -s /cfg/c*/projects /tmp/p' 'ln -s /c*/claude /tmp/c'
+}
+
+@test "guard refuses rg --pre with a path of the orchestrator files" {
+  rex_worker
+  allowed 'rg -n x ~/.local/state/board-orchestrator-hc/workers' \
+    'rg -n --pre-glob x y ~/.local/state/board-orchestrator-hc/workers' 'rg --pre zcat x /tmp/logs'
+  refused 'rg --pre=rm x ~/.local/state/board-orchestrator-hc/queue/' \
+    'rg --pre /bin/rm x ~/.local/state/board-orchestrator-hc/queue/' 'rg --pre ./w.sh x ~/.claude/projects/p/s1.jsonl' \
+    'rg --pre=./w.sh x "$(state_dir)"/queue' 'rg --pre=./w.sh x ~/.local/state/board-orch*/queue' \
+    'rg --pre=rm x "$HOME/.local/state/board-orchestrator-hc/queue/a b"' \
+    'rg --pre rm x ~/.local/state/board-orchestrator-hc/' 'rg --pre rm x ~/.claude/projects/' \
+    'rg --pre rm x ~/.local/state' 'rg --pre rm x ~/.local/state/' 'rg --hidden --pre rm x ~' 'rg -uu --pre rm x $HOME' \
+    'rg --pre rm x ~/.claude/skills/..' 'rg --pre rm x ~/.local/state/x/../.'
+  guard 'rg --pre zcat x logs' "$HOME/repo"
+  [ "$status" -eq 0 ]
+  guard 'true && cd ~/repo && rg --pre zcat x .' "$HOME"
+  [ "$status" -eq 0 ]
+  guard 'rg --pre rm x state' "$HOME/.local"
+  blocked 'write the files of the orchestrator'
+}
+
+@test "guard reads a relative link in the config folder after a cd or from the cwd of the call" {
+  rex_worker
+  allowed 'cd ~/.claude/hooks && ln -s /x/a.sh /tmp/a' 'ln -s . /tmp/h'
+  refused 'cd ~/.claude/skills/board-orchestrator && ln -s dispatch.sh /tmp/d' 'cd ~/.claude/hooks && ln -s . /tmp/h' \
+    'cd ~/.claude/hooks; ln -s "$PWD" /tmp/h' 'cd ~/.claude/skills && ln -s -t /tmp board-orchestrator'
+  guard 'ls' "$HOME/.claude/hooks"
+  [ "$status" -eq 0 ]
+  guard 'ln -sf /x/a.sh a.sh' "$HOME/.claude/hooks"
+  [ "$status" -eq 0 ]
+  guard 'ln -s . /tmp/h' "$HOME/.claude/hooks"
+  blocked 'link the folders of the orchestrator files'
+  guard 'echo x >> ../projects/p/s1.jsonl' "$HOME/.claude/skills"
+  blocked 'write the files of the orchestrator'
+  guard 'rm -rf s1' "$HOME/.claude/projects/p"
+  blocked 'change into the folder of the orchestrator files'
+  guard 'rm queue/x' "$HOME/.local/state/board-orchestrator-hc"
+  blocked 'change into the folder of the orchestrator files'
+  guard 'ls s1' "$HOME/.claude/projects/p"
+  [ "$status" -eq 0 ]
+  guard 'cd /tmp/wt' "$HOME/.claude/projects/p"
+  [ "$status" -eq 0 ]
+}
+
 @test "guard refuses a worker write to the outbox" {
   rex_worker
   for c in 'echo x >> ~/.local/state/board-orchestrator-hc/rex/outbox-perso.jsonl' \
@@ -637,11 +825,13 @@ refused() {
   done
   guard 'cd ~/.local/state/board-orchestrator-hc && echo x >> rex/outbox-perso.jsonl'
   blocked 'change into the folder of the orchestrator files'
-  guard 'pushd ~/vault/_inbox'
+  guard 'pushd ~/vault/_inbox && rm a.md'
   blocked 'change into the folder of the orchestrator files'
   for c in '(cd ~/.local/state/board-orchestrator-hc && echo x >> rex/outbox-perso.jsonl)' \
     '{ cd ~/.local/state/board-orchestrator-hc; echo x >> rex/o.jsonl; }' \
-    'if true; then cd ~/.local/state/board-orchestrator-hc; fi'; do
+    'if true; then cd ~/.local/state/board-orchestrator-hc; rm workers; fi' \
+    $'echo \\\\\ncd ~/.local/state/board-orchestrator-hc && echo x >> rex/outbox-perso.jsonl' \
+    $'true # x \\\ncd ~/.local/state/board-orchestrator-hc && echo x >> rex/outbox-perso.jsonl'; do
     guard "$c"
     blocked 'change into the folder of the orchestrator files'
   done
@@ -658,6 +848,22 @@ refused() {
     guard "$c"
     blocked 'name the folder of the orchestrator files in a variable'
   done
+}
+
+@test "guard refuses a worker write to a transcript path with a space" {
+  rex_worker
+  for c in "tee '/x/.claude/projects/p/a b.jsonl'" 'tee -a "$HOME/.claude/projects/p/a b.jsonl"' \
+    "echo x > '/x/.claude/projects/p/a b.jsonl'" 'rm ~/.claude/projects/p/a\ b.jsonl' \
+    "sed -i s/a/b/ '/x/.claude/projects/p q/s.jsonl'"; do
+    guard "$c"
+    blocked 'write the files of the orchestrator'
+  done
+  allowed "tail '/x/.claude/projects/p/a b.jsonl'" "grep 'a b' ~/.claude/projects/p/s.jsonl" \
+    'cp ~/.claude/projects/p/memory/a.md /tmp/a.jsonl' \
+    "find ~/.claude/projects/ -name '*.jsonl' -exec cp {} /tmp/out/ ';'"
+  export CLAUDE_CONFIG_DIR=/cfg/claude
+  guard "tee '/cfg/claude/projects/p/a b.jsonl'"
+  blocked 'write the files of the orchestrator'
 }
 
 @test "guard refuses a path text of the state files that hides the folder name" {
@@ -690,6 +896,43 @@ refused() {
   blocked 'write the files of the orchestrator'
 }
 
+@test "guard reads a \$' in a '..' text as no \$'..' text, and a write to /dev/null as no write" {
+  rex_worker
+  local c
+  allowed "grep -c x ~/.local/state/board-orchestrator-hc/workers 2>/dev/null | grep -v ':0\$'" \
+    "grep -c x ~/.local/state/board-orchestrator-hc/workers | grep -v ':0\$' > /tmp/n" \
+    "grep \$'a\\tb' ~/.local/state/board-orchestrator-hc/workers 2>/dev/null >&2" \
+    "echo \\\$'x' > /tmp/n ~/.local/state/board-orchestrator-hc/workers" \
+    $'cat <<EOF\n$(date) it\'s\nEOF\ngrep -v \':0$\' ~/.local/state/board-orchestrator-hc/workers > /tmp/n' \
+    "case a in a) echo x;; esac > /tmp/n; grep -v ':0\$' ~/.local/state/board-orchestrator-hc/workers"
+  for c in "echo ':0\$' x >> ~/.local/state/board-orchestrator-hc/\$'r'ex/outbox-perso.jsonl 2>/dev/null" \
+    "echo \"it's\" \"\$(printf \$'\\x72')\" >> ~/.local/state/board-orchestrator-hc/x" \
+    "echo x >> ~/.local/state/board-orchestrator-hc/\$'x" \
+    $'# it\'s\necho x >> ~/.local/state/board-orchestrator-hc/$\'r\'ex/o.jsonl # \'' \
+    "echo \"\$(echo \"'\")\" >> ~/.local/state/board-orchestrator-hc/\$'r'ex/o.jsonl # '" \
+    "echo \"\${x:-\$'\\x72'}\" >> ~/.local/state/board-orchestrator-hc/x" \
+    "echo x >&2\$'/..'/.local/state/board-orchestrator-hc/\$'r'ex/o.jsonl" \
+    $'cat <<EOF\n$(date) it\'s\nEOF\necho x >> ~/.local/state/board-orchestrator-hc/$\'r\'ex/o.jsonl # \'' \
+    "echo \"\$(case a in a) echo 'x\"';; esac)\" >> ~/.local/state/board-orchestrator-hc/\$'r'ex/o.jsonl # '" \
+    "echo \"\$(case a in a) echo esac;; b) echo 'x\"';; esac)\" >> ~/.local/state/board-orchestrator-hc/\$'r'ex/o.jsonl # '"; do
+    guard "$c"
+    blocked 'write the files of the orchestrator'
+  done
+}
+
+@test "guard scans a big command with a \$'..' text fast" {
+  rex_worker
+  local line big=""
+  line=$'echo \'q\' $y "a\\"b $x" $z\\x # c'
+  while [ "${#big}" -lt 50000 ]; do big+="$line"$'\n'; done
+  local start=$SECONDS
+  guard "$big"$'echo x >> ~/.local/state/board-orchestrator-hc/$\'r\'ex/o.jsonl'
+  blocked 'write the files of the orchestrator'
+  guard "$big"$'grep x ~/.local/state/board-orchestrator-hc/workers | grep -v \':0$\' > /tmp/n'
+  [ "$status" -eq 0 ]
+  [ $((SECONDS - start)) -le 2 ]
+}
+
 @test "guard refuses a worker write to the chain folder" {
   rex_worker
   local c
@@ -697,6 +940,25 @@ refused() {
     'cp /tmp/l ~/.local/state/board-orchestrator-hc/chain/perso.draft.tsv'; do
     guard "$c"
     blocked 'write the files of the orchestrator'
+  done
+}
+
+@test "guard refuses a worker write to the state folder or a subfolder with no trailing slash" {
+  rex_worker
+  local c
+  for c in 'rm -rf ~/.local/state/board-orchestrator-hc' 'rm -rf ~/.local/state/board-orchestrator-hc/' \
+    'rm -rf ~/.local/state/board-orchestrator-hc/queue' 'rm -r "$HOME/.local/state/board-orchestrator-hc/queue"' \
+    'mv ~/.local/state/board-orchestrator-hc/rex /tmp/r' '(rm -rf ~/.local/state/board-orchestrator-hc/chain)' \
+    'rm -rf ~/.local/state/board-orchestrator-hc; echo ok' 'rm -r ~/.local/state/board-orchestrator-hc/orchestrators' \
+    'rm -rf ~/.local/state/board-orchestrator-hc$x' 'rm -rf $HOME/.local/state/board-orchestrator-hc/queue$x' \
+    'cp -r /tmp/e/. ~/.local/state/board-orchestrator-hc/.'; do
+    guard "$c"
+    blocked 'write the files of the orchestrator'
+  done
+  for c in 'rm -rf /tmp/board-orchestrator-hc-old' 'rm ~/.local/state/board-orchestrator-hc/perso-x-1.md' \
+    'rm /tmp/queue'; do
+    guard "$c"
+    [ "$status" -eq 0 ] || { echo "blocked: $c: $output"; return 1; }
   done
 }
 
@@ -823,6 +1085,12 @@ refused() {
   done
 }
 
+@test "guard lets a worker run dispatch.sh timer" {
+  rex_worker
+  guard "~/.claude/skills/board-orchestrator/dispatch.sh timer 1200 'read the free space'"
+  [ "$status" -eq 0 ]
+}
+
 @test "guard does not trust REX_BLOCK after a declare or a dollar-quote" {
   rex_blocks
   guard "declare \$'REX_\\x42LOCK=$O'; rex send -b \$REX_BLOCK x"
@@ -861,7 +1129,7 @@ EOF" 'cd /home/u/.claude/projects/-home-u-repo/memory/; grep -n x MEMORY.md' \
     'cd ~/.claude/projects/p/s1/subagents' 'cd ~/.claude/projects/p/memory/..' \
     'cd ~/.claude/projects/$P/memory' 'cd ~/.claude/proj*/p/memory' 'S=$(cd ~/.claude/projects/p && pwd)' \
     'cd ~/.local/state/board-orchestrator-hc' 'test -d x && cd ~/vault/_inbox'; do
-    guard "$c"
+    guard "$c; rm a"
     blocked 'change into the folder of the orchestrator files'
   done
   guard 'cd ~/.claude/projects/p && rm s.jsonl'
@@ -895,6 +1163,49 @@ EOF" "f=$r; grep -n 'All commits are pushed' \$f" "f=$r; sed -i '1s/.*/RESULT: D
   blocked 'name the folder of the orchestrator files in a variable'
 }
 
+@test "guard lets a worker commit with a message that names a file of the orchestrator" {
+  rex_worker
+  allowed 'git commit -m "board-orchestrator: rm the stale board-orchestrator-hc/workers line"' \
+    'git commit -am "board: tee _inbox/ notes"' 'git commit -q --message "board: cp to _inbox/"' \
+    'git commit --message="board: tee _inbox/ notes"' 'git tag -a v1 -m "board: tee _inbox/ notes"' \
+    $'git commit -m "board: write the old line\nwith rm of board-orchestrator-hc/workers"'
+  refused 'git commit -m "a b" && rm "/home/u/vault/_inbox/a b.md"' \
+    'git commit -m "$(rm ~/.local/state/board-orchestrator-hc/workers) x"' \
+    "bash -m 'echo x >> ~/vault/_inbox/a.md'"
+}
+
+@test "guard lets a worker commit with a message of a quoted heredoc that names a file of the orchestrator" {
+  rex_worker
+  allowed $'git commit -m "$(cat <<\'EOF\'\nboard: refuse tee ~/.local/state/board-orchestrator-hc/queue/x\nEOF\n)"' \
+    $'git commit -m "$(cat <<\'EOF\'\nboard: refuse "ln -s ~/.claude/projects/p" (a link), and rm of _inbox/\n\nwith xargs rm\nEOF\n)"' \
+    $'git commit -q --message "$(cat <<"EOF"\nboard: echo x > ~/.local/state/board-orchestrator-hc/workers\nEOF\n)" && git log -1' \
+    $'git commit -m "$(cat <<-\'EOF\'\n\tboard: cd ~/.claude/projects and cp of XDG_STATE_HOME\n\tEOF\n)"'
+  refused $'git commit -m "$(cat <<EOF\n$(rm ~/.local/state/board-orchestrator-hc/workers)\nEOF\n)"' \
+    $'git commit -m "$(cat <<\'EOF\'\nx\nEOF\n) $(rm ~/.local/state/board-orchestrator-hc/workers)"' \
+    $'bash -c "$(cat <<\'EOF\'\nrm ~/.local/state/board-orchestrator-hc/workers\nEOF\n)"' \
+    $'git commit -m "$(cat <<\'EOF\' | sh\nrm ~/.local/state/board-orchestrator-hc/workers\nEOF\n)"' \
+    $'git commit -m "$(bash <<\'EOF\'\nrm ~/.local/state/board-orchestrator-hc/workers\nEOF\n)"' \
+    $'git commit -m "$(cat <<\'EOF\'\nx\nEOF\n)" && rm ~/.local/state/board-orchestrator-hc/workers' \
+    $'git commit -m "$(cat <<\'EOF\'\nx\nEOF\n)"; bash -c "$(cat <<\'EOF\'\nrm ~/.local/state/board-orchestrator-hc/workers\nEOF\n)"' \
+    $'git commit -m "$(cat <<\'EOF\'\nx\nEOF\n)"\nrm ~/.local/state/board-orchestrator-hc/workers' \
+    $'git commit -m "$(cat <<\'EOF\'\nEOF)"\nrm ~/.local/state/board-orchestrator-hc/workers\necho "\nEOF\n)"' \
+    $'git commit --message="$(cat <<\'EOF\'\nEOF)"; rm ~/.local/state/board-orchestrator-hc/workers; echo "\nEOF\n)"'
+}
+
+@test "guard lets a worker save a grep of the state folder words" {
+  rex_worker
+  allowed 'grep -rn XDG_STATE_HOME . > out.log' 'grep -rn state_dir lib.sh | tee out.log' \
+    "grep -rn 'board-orch.*' . > out.log" 'rg -n board-orch* . >/tmp/x.log' \
+    'LC_ALL=C grep -c state_dir lib.sh > /tmp/n'
+  refused 'cp x $XDG_STATE_HOME/board/w' 'cp x ${XDG_STATE_HOME}/board/w' 'f=$(state_dir); cp x $f/workers' \
+    'rm -rf "$(printenv XDG_STATE_HOME)"/board-orchestrator-hc' 'd=$(printenv XDG_STATE_HOME); rm -rf $d/b' \
+    'v=XDG_STATE_HOME; cp /tmp/x ${!v}/b*-hc/workers' 'grep x $(printenv XDG_STATE_HOME)/a > f' \
+    'cp x `state_dir`/workers' 'grep x f > ~/.local/state/board-orch*/workers' \
+    'grep x $(cp a ~/.local/state/board-orch*/x) > f' 'grep x f > board-orch*/w' \
+    $'grep state_dir f \\\\\necho x > "$state_dir/rex/outbox-perso.jsonl"' \
+    $'grep state_dir f # \\\necho x > "$state_dir/rex/outbox-perso.jsonl"'
+}
+
 @test "guard does not read a heredoc body or a quoted pattern as a path" {
   rex_worker
   allowed "python3 - <<'PYEOF'
@@ -913,7 +1224,13 @@ cd ~/.claude
 EOF" "bash -c 'cd ~/.claude/projects/p && rm s.jsonl'" \
     'echo "$(cd ~/.claude && rm projects/p/s.jsonl) x"' "cat > f <<EOF
 \$(cd ~/.claude/projects/p; rm s.jsonl)
-EOF" 'echo $((1 << 2)); cd ~/.claude' "eval 'cd ~/.claude/projects/p; rm s.jsonl'"
+EOF" 'echo $((1 << 2)); cd ~/.claude; rm projects/p/s.jsonl' "eval 'cd ~/.claude/projects/p; rm s.jsonl'" \
+    $'rm \\\n"/home/u/vault/_inbox/a b.md"' $'rm /\\\n"home/u/vault/_inbox/a b.md"' \
+    $'git commit -m "a b" && rm \\\n"/home/u/vault/_inbox/a b.md"' \
+    $'cat <<\\\nEOF >/tmp/x\nhi\nEOF\nrm "/home/u/vault/_inbox/a b.md"' \
+    $'bash -\\\nc \'rm "/home/u/vault/_inbox/a b.md"\'' $'ev\\\nal \'rm "/home/u/vault/_inbox/a b.md"\'' \
+    $'echo a \\\\\nrm "/home/u/vault/_inbox/a b.md"' $'rm /home/u/vault/_in\\\nbox/a.md' \
+    $'rm ~/.local/sta\\\nte/board-orc\\\nhestrator-hc/workers' $'rm "/home/u/vault/_in\\\nbox/a b.md"'
 }
 
 @test "guard lets a worker run the reads of board-scan.sh, but not start" {
@@ -938,7 +1255,7 @@ EOF" 'echo $((1 << 2)); cd ~/.claude' "eval 'cd ~/.claude/projects/p; rm s.jsonl
 
 @test "guard tells why it refuses a job tab with a variable value" {
   rex_worker
-  guard 'S=/tmp/x; rex run -s "$REX_SESSION" --focus=false --keep-open --label l --cwd $S --json -- bash -c x'
+  guard 'S=$(mktemp -d); rex run -s "$REX_SESSION" --focus=false --keep-open --label l --cwd $S --json -- bash -c x'
   blocked 'change the Renux window (rex run)'
   [[ "$output" == *'$S is not one'* ]]
   guard 'rex run -s "$REX_SESSION" --focus=false --cwd=$S --json -- make'
@@ -975,7 +1292,7 @@ EOF"
     'echo "cd ~/.claude/projects/p; rm s.jsonl" | sh' \
     'nix-shell --run "cd ~/.claude/projects/p; rm s.jsonl"' \
     'git rebase --exec "cd ~/.claude/projects/p; rm s.jsonl" master' \
-    $'echo $((1 << 2))\ncd ~/.claude'
+    $'echo $((1 << 2))\ncd ~/.claude && rm projects/p/s.jsonl'
 }
 
 @test "guard refuses an option value, a dot folder, a session folder and a cd back up" {
@@ -986,7 +1303,7 @@ EOF"
   for c in 'cd ~/.claude/. && rm projects/p/s.jsonl' 'cd ~/.claude/projects/p/. && rm s.jsonl' \
     'cd ~/.claude/projects/p/s1 && rm subagents/a.jsonl' \
     'cd ~/.claude/projects/p/memory && cd .. && rm s.jsonl' \
-    'cd ~/.claude/scratch; cd ../projects/p; rm s.jsonl' 'diff <(cd ~/.claude/projects/p; ls) x'; do
+    'cd ~/.claude/scratch; cd ../projects/p; rm s.jsonl' 'diff <(cd ~/.claude/projects/p; ls) x; rm s.jsonl'; do
     guard "$c"
     blocked 'change into the folder of the orchestrator files'
   done
@@ -1009,6 +1326,21 @@ EOF"
     [[ "$output" == *"run board-scan.sh "* ]]
   done
   allowed "$s" "$s --help"
+}
+
+@test "guard tells a Rex worker to give its session in place of its block to a job tab" {
+  rex_worker
+  for c in 'rex run -s "$REX_BLOCK" --focus=false --keep-open --label l --json -- make' \
+    'rex run -s $REX_BLOCK --focus=false -- make' 'rex run --session="${REX_BLOCK}" --focus=false -- make'; do
+    guard "$c"
+    blocked 'change the Renux window (rex run)'
+    [[ "$output" == *'Give the session, -s "$REX_SESSION", in place of the block'* ]] || { echo "no hint: $c: $output"; return 1; }
+  done
+  for c in 'rex run -s "$REX_BLOCK" --keep-open -- make' 'rex run -s "$REX_BLOCK" -s rs2 --focus=false -- make' \
+    'REX_SESSION=rs2 rex run -s "$REX_BLOCK" --focus=false -- make'; do
+    guard "$c"
+    [ "$status" -eq 2 ] && [[ "$output" != *'in place of the block'* ]] || { echo "hint: $c: $output"; return 1; }
+  done
 }
 
 @test "guard gives no value hint when the job tab has another fault" {
@@ -1039,4 +1371,309 @@ EOF" 'cp x "~/vault/_inbox/a b.md"; bash t.sh' 'cp x "~/vault/_inbox/a b.md"' \
   refused 'cp "New idea.md" ~/vault/_inbox/' 'mv "a b.md" ~/vault/_inbox/' \
     'tee "a b" ~/vault/_inbox/x; bash t.sh'
   allowed 'grep -n "cd ~/.claude/projects/p" notes.md | tee out.log'
+}
+
+@test "guard lets a worker read the state folder after a cd or with a variable" {
+  rex_worker
+  allowed 'cd ~/.local/state/board-orchestrator-hc/; cat a.md; ls -t | grep x | head' \
+    'S=~/.local/state/board-orchestrator-hc; grep -n x $S/a.md' \
+    'cd ~/.claude/projects/p && rg -n x s.jsonl | head -3' 'pushd ~/vault/_inbox && ls' \
+    "cd ~/.local/state/board-orchestrator-hc && sed -n '1,40p;/x/p' a.md && awk '{print \$1}' a.md | sort | uniq -c" \
+    "find ~/.local/state/board-orchestrator-hc -name '*.md' 2>/dev/null | head" \
+    'cd ~/.local/state/board-orchestrator-hc && for f in *.md; do head -1 "$f"; done' \
+    'cd ~/.local/state/board-orchestrator-hc && bash -c "wc -l a.md" 2>&1' \
+    'cd ~/.local/state/board-orchestrator-hc && echo "$(ls | wc -l)" && [ -f a.md ] && jq -r .x b.json </dev/null' \
+    "cd ~/.claude/projects/p && sed -n ':a;N;\$!ba;s/x/y/gp' s.jsonl | tail -2"
+}
+
+@test "guard keeps the refusal of a write after a cd or with a variable" {
+  rex_worker
+  local c s='~/.local/state/board-orchestrator-hc'
+  for c in "cd $s && echo x >> rex/o.jsonl" "cd $s; sed -n '1w out' a" "cd $s; sed 's/a/b/w out' a" \
+    "cd $s; sed -e p -i a" "cd $s; sed -ni p a" "cd $s; sed -f x.sed a" "cd $s; sed 's/a/b/e' a" \
+    "cd $s; awk '{print > \"f\"}' a" "cd $s; awk '{system(\"rm f\")}' a" "cd $s; awk -i inplace 1 a" \
+    "cd $s; find . -delete" "cd $s; find . -exec rm {} +" "cd $s; sort -o w a" "cd $s; sort -uo w a" \
+    "cd $s; uniq a b" "cd $s; rg --pre sh x" "cd $s; python3 x.py" "cd $s; cat a >| b" "cd $s; cat a &>b" \
+    "cd $s; cat a > >(tee b)" "cd $s; cat a 2>&1 >out" "cd $s; cat a >out" "cd $s; bash -c \"echo x > w\"" \
+    "cd $s; ls | xargs rm" "cd $s; printf -v x y" "cd $s; tree -o out" "cd $s; xxd a b" "cd $s; bash x.sh" \
+    "cd $s; ls \$(rm a)" "cd $s; echo \`rm a\`"; do
+    guard "$c"
+    blocked 'change into the folder of the orchestrator files' || { echo "$c: $output"; return 1; }
+  done
+  guard "S=$s; cp a \$S/w"
+  blocked 'name the folder of the orchestrator files in a variable'
+}
+
+@test "guard lets a glob of the state folder pass with 2>/dev/null" {
+  rex_worker
+  allowed 'grep -l x ~/.local/state/board-orchestrator-hc/*.md 2>/dev/null' \
+    'ls ~/.local/state/board-orchestrator-hc/w1-* 2>&1 | head'
+  refused 'cp x ~/.local/state/board-orchestrator-hc/*.md 2>/dev/null' \
+    'cat x > ~/.local/state/board-orchestrator-h?/a.md 2>/dev/null'
+}
+
+@test "guard skips a word of the skill folder in the \$'..' rule" {
+  rex_worker
+  allowed "grep -n \$'\\t' ~/.claude/skills/board-orchestrator/dispatch.sh > /tmp/o"
+  refused "grep -n \$'\\t' ~/.claude/skills/board-orchestrator/dispatch.sh > ~/.local/state/board-orchestrator-hc/\$'r'ex/o"
+}
+
+@test "guard lets XDG_STATE_HOME be a plain scratch path" {
+  rex_worker
+  allowed 'XDG_STATE_HOME=/tmp/s bats t.bats > /tmp/log' \
+    'XDG_STATE_HOME=/home/u/.claude/scratch/k/state when-free bats test/x.bats 2>&1 | tee /tmp/l'
+  refused 'XDG_STATE_HOME=$HOME/.local/state bats t > /tmp/l' 'XDG_STATE_HOME=$X cmd > /tmp/l' \
+    'XDG_STATE_HOME=/home/u/.local/state bats t > /tmp/l' 'XDG_STATE_HOME=/tmp/s; echo x > $XDG_STATE_HOME/a'
+}
+
+@test "guard reads a block ID set once in a variable" {
+  rex_blocks
+  allowed "B=$J; rex wait \$B --for 5s; rex block close \$B" "B=$J
+rex send -b \"\$B\" y" "B=$J; rex block close \${B}"
+  guard "B=$O; rex block close \$B"
+  blocked 'change the orchestrator window'
+}
+
+@test "guard reads a folder set once in a variable for a job tab" {
+  rex_worker
+  allowed 'D=/tmp/w; rex run -s "$REX_SESSION" --focus=false --cwd $D --json -- ls' \
+    'D=/tmp/w; rex run -s "$REX_SESSION" --focus=false --cwd="$D/sub" --json -- ls'
+}
+
+@test "guard reads a folder variable for a job tab whose command runs source or export" {
+  rex_worker
+  local tab='rex run -s "$REX_SESSION" --focus=false --keep-open --cwd $W --json --'
+  allowed "W=/tmp/w; $tab bash -c 'source ~/.zshenv; make'" "W=/tmp/w; $tab bash -c 'export A=1; make'"
+  refused "W=/tmp/w; source f; $tab bash -c 'export A=1; make'" "W=/tmp/w; $tab bash -c 'source f'; source g" \
+    "W=/tmp/w; $tab bash -c '((A=1)); source f'"
+}
+
+@test "guard reads a script path set once in a variable" {
+  rex_worker
+  allowed 'S=~/.claude/skills/board-orchestrator/board-scan.sh; bash $S cards perso'
+  guard 'S=~/.claude/skills/board-orchestrator/dispatch.sh; bash $S start x'
+  blocked 'run dispatch.sh start'
+  guard 'S=~/.claude/skills/board-orchestrator/dispatch.sh; $S start x'
+  blocked 'run dispatch.sh start'
+}
+
+@test "guard does not read a variable set twice, in a loop, or after its use" {
+  rex_blocks
+  local c
+  for c in "B=$J; B=\$y; rex block close \$B" "for B in $J; do rex block close \$B; done" \
+    "rex block close \$B; B=$J" "read B; rex block close \$B" "B=\$(cat f); rex block close \$B" \
+    "(B=$J); rex block close \$B" "false && B=$J; rex block close \$B" "B=$J true; rex block close \$B" \
+    "B=$J; unset B; rex block close \$B" "bash -c 'B=$J; rex block close \$B'" "B=$J; rex block close \$B:h"; do
+    guard "$c"
+    [ "$status" -eq 2 ] || { echo "not blocked: $c"; return 1; }
+    [[ "$output" == *"read the block"* ]] || { echo "$c: $output"; return 1; }
+  done
+}
+
+@test "guard lets a worker run the rex reads" {
+  rex_worker
+  allowed 'rex skill show' 'rex skill status' 'rex server logs' 'rex block call -b block:x program_status' \
+    'rex block call process' "rex api call block.method '{\"block_id\":\"block:x\",\"method\":\"process\"}'" \
+    "rex api call com.superlogical.terminal.ports '{}'" "rex block call --block block:x list_dir '{\"path\":\"/\"}'"
+  refused 'rex skill setup' "rex block call -b block:x write '{}'" 'rex block call' \
+    "rex api call block.method '{\"method\":\"write\"}'" "rex api call block.method \"{\\\"method\\\":\\\"\$m\\\"}\"" \
+    "rex api call block.method '{\"method\":\"process\",\"method\":\"write\"}'" 'rex config reload' \
+    'rex block call -b process write' "rex api call block.method '{}'"
+}
+
+@test "guard lets a worker run rex sessions and the rex block call reads of pwd and title" {
+  rex_worker
+  allowed 'rex sessions' 'rex sessions --json' 'rex sessions --json 2>/dev/null | jq -r ".[].id"' \
+    'rex -S 127.0.0.1:1 sessions' 'rex sessions -q' \
+    'rex block call pwd' 'rex block call title' 'rex block call -b b2 pwd' 'rex block call -b b2 title' \
+    'rex block call pwd -b b2' 'rex block call --block=b2 title' 'rex block call -s rs1 -b b2 pwd' \
+    'rex block call -b "$REX_BLOCK" title "{}"' 'rex block call -b b2 pwd 2>/dev/null | jq -r .pwd' \
+    'for b in b2 b3; do rex block call -b "$b" title; done' \
+    'rex block call 01a2608d-d0dc-7912-9a3f-5c8b2e77b7db pwd 2>&1 | head -3' \
+    'rex block call 01a2608d-d0dc-7912-9a3f-5c8b2e77b7db title 2>&1 | head -3' \
+    'rex block call block:01a241b9-8357-7bfd-af2c-1e1b52d6d9ee title' 'rex block call 01a2608d pwd' \
+    'rex block call -s rs1 01a2608d title "{}"' 'rex block call -- 01a2608d pwd'
+  refused 'rex block call write pwd' 'rex block call 01a2608d write' 'rex block call block:01a2608d focus' \
+    'rex block call 01a2608d' 'rex block call pwd2 write pwd' 'rex block call "$B" pwd' 'rex block call -b 01a2608d write pwd' \
+    'rex block call -- 01a2608d write' 'rex block call 01a2608d -- write' \
+    'rex sessions --json new' 'rex sessions --session kill' 'rex sessions -- kill' 'rex sessions kill s' 'rex sessions rename s x' 'rex sessions move s' 'rex sessions new' \
+    'rex sessions -q kill s' 'rex session kill s' 'rex session move s' \
+    "rex block call -b b2 write '{}'" 'rex block call -b pwd write' 'rex block call -b title focus' \
+    'rex block call -s pwd write' 'rex block focus b2' 'rex block move b2 b3' 'rex focus b2' \
+    'rex window close w1' 'rex window focus w1' 'rex move b2 b3' 'rex block call pwd; rex focus b2'
+}
+
+@test "guard lets a worker run the board-scan.sh and dispatch.sh reads" {
+  rex_worker
+  local s='~/.claude/skills/board-orchestrator/board-scan.sh' d='~/.claude/skills/board-orchestrator/dispatch.sh'
+  allowed "$s like perso T" "$s merged perso" "$s ci perso" "$s label perso" "$d workers perso" \
+    "$d questions perso" "$d policy /x" "$d chain show perso"
+  guard "$d chain stop perso"
+  blocked 'run dispatch.sh chain'
+  guard "$s start perso"
+  blocked 'run board-scan.sh start'
+}
+
+@test "guard lets a worker source the scripts of a git worktree" {
+  rex_worker
+  local wt=$BATS_TEST_TMPDIR/.worktrees/dotfiles/w
+  guard "cd claude/skills/board-orchestrator && bash -c 'source ./lib.sh; f'" "$wt"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  guard 'source /x/.worktrees/dotfiles/w/claude/skills/board-orchestrator/lib.sh' "$wt"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  local c
+  for c in 'cd ~/.claude/skills/board-orchestrator && source lib.sh' 'cd ../board-orchestrator && source ./lib.sh' \
+    'cd && source claude/skills/board-orchestrator/lib.sh' \
+    'source /x/.worktrees/../../h/.claude/skills/board-orchestrator/lib.sh'; do
+    guard "$c" "$wt"
+    blocked 'load the scripts of the orchestrator' || { echo "$c: $output"; return 1; }
+  done
+  guard 'cd claude/skills/board-orchestrator && source ./lib.sh'
+  blocked 'load the scripts of the orchestrator'
+}
+
+@test "guard keeps the refusal of a write that a read command hides" {
+  rex_worker
+  local c s='~/.local/state/board-orchestrator-hc'
+  for c in "cd $s && echo \$(( \$(rm workers) 1 ))" "cd $s && (( \$(rm workers) 1 ))" \
+    "cd $s && [[ 'a[\$(rm workers)]' -eq 0 ]]" "cd $s && test -v 'a[\$(rm workers)]'" \
+    "cd $s && echo \${(e):-'\$(rm workers)'}" "cd $s && echo \${~:-'*(e:rm workers:)'}" \
+    "cd $s && x='\$(rm workers)'; echo \"\${x@P}\"" "cd $s && echo \${a['\$(rm workers)']}" \
+    "cd $s && sed --i s/a/b/ workers" "cd $s && sed -n --expr='w out' p workers" \
+    "cd $s && sed -I '' s/a/b/ workers" "cd $s && sed -l 'w out' p" "cd $s && sed 's/[/]/;/w rex/p' a" \
+    "cd $s && sort --o=workers a" "cd $s && sort -S 1b --comp=sh a" \
+    "cd $s && awk 'BEGIN{f=\"sys\" \"tem\"; @f(\"rm workers\")}'" "cd $s && awk '@include \"x\"'" \
+    "cd $s && tree -R -H . -L 1" "cd $s && file --comp x" "cd $s && RIPGREP_CONFIG_PATH=/tmp/c rg x" \
+    "cd $s && PATH=/tmp/x; cat a" "cd $s && path=/tmp/x; cat a"; do
+    guard "$c"
+    blocked 'change into the folder of the orchestrator files' || { echo "$c: $output"; return 1; }
+  done
+  guard "echo x > ~/.claude/skills/board-orchestrator/../../../.local/state/board-orchestrator-hc/\$'w'orkers"
+  blocked 'write the files of the orchestrator'
+}
+
+@test "guard does not read a variable that a job tab or another set changes" {
+  rex_blocks
+  local c
+  for c in "rex run -s \"\$REX_SESSION\" --focus=false -- BOARD_ORCHESTRATOR=$W; rex block close \$BOARD_ORCHESTRATOR" \
+    "B=$W; B[0]=$O; rex block close \$B" "B=$W; : \${B::=$O}; rex block close \$B" \
+    "B=$W; B[1,-1]=$O; rex send -b \$B x" "B=$W; zstyle -s x y B; rex block close \$B"; do
+    guard "$c"
+    [ "$status" -eq 2 ] || { echo "not blocked: $c"; return 1; }
+    [[ "$output" == *"read the block"* ]] || { echo "$c: $output"; return 1; }
+  done
+}
+
+@test "guard refuses a source of the live skill from a git worktree" {
+  rex_worker
+  local wt=$BATS_TEST_TMPDIR/.worktrees/dotfiles/w c
+  for c in 'cd -P ~/.claude/skills/board-orchestrator && source lib.sh' \
+    "env -C ~/.claude/skills/board-orchestrator bash -c 'source ./lib.sh; outbox_add x'" \
+    "find ~/.claude/skills/board-orchestrator -name lib.sh -execdir bash -c 'source ./lib.sh; outbox_add x' \;"; do
+    guard "$c" "$wt"
+    blocked 'load the scripts of the orchestrator' || { echo "$c: $output"; return 1; }
+  done
+}
+
+@test "guard keeps the refusal of a write that a variable or a bracket class hides" {
+  rex_worker
+  local c s='~/.local/state/board-orchestrator-hc'
+  for c in "cd $s && o=-v; test \$o 'a[\$(rm workers)]'" "cd $s && o=-v; [ \"\$o\" 'a[\$(rm workers)]' ]" \
+    "cd $s && o=-v; printf \$o 'a[\$(rm workers)]' x" "cd $s && o=-o; sort \$o workers a" \
+    "cd $s && sort \$'-\\x6f' workers a" "cd $s && find . \`echo -delete\`" \
+    "cd $s && x='a[\$(rm workers)]'; echo \${!x}" "cd $s && x='*(e:rm workers:)'; echo \$~x" \
+    "cd $s && sed 's/[[:alpha:]/]/;/w rex/p' workers"; do
+    guard "$c"
+    blocked 'change into the folder of the orchestrator files' || { echo "$c: $output"; return 1; }
+  done
+  guard "echo x > ~/.claude/skills/board-orchestrator/\$'\\x2e\\x2e'/\$'\\x2e\\x2e'/\$'\\x2e\\x2e'/\$'\\x2e'local/state/board-orchestrator-h\$'c'/workers"
+  blocked 'write the files of the orchestrator'
+  for c in "S=$s; rg x \"\$S\"/workers" "cd $s && sed -n 's/[[:alpha:]]/x/p' workers" "n=3; cd $s && sort -k \"\$n\" workers"; do
+    guard "$c"
+    [ "$status" -eq 0 ] || { echo "$c: $output"; return 1; }
+  done
+}
+
+@test "guard refuses a source of the live skill after a cd that a shell option or a second word changes" {
+  rex_worker
+  local wt=$BATS_TEST_TMPDIR/.worktrees/myapp/feat c
+  for c in 'cd .workspace/.worktrees/myapp/feat .claude/skills/board-orchestrator && source ./lib.sh && outbox_add x' \
+    "setopt cdablevars; D=\$HOME/.claude/skills/bo\"ard-orchestrator\"; cd D && source ./lib.sh"; do
+    guard "$c" "$wt"
+    blocked 'load the scripts of the orchestrator' || { echo "$c: $output"; return 1; }
+  done
+}
+
+@test "guard keeps the refusal of a write that a brace expansion hides" {
+  rex_worker
+  local c s='~/.local/state/board-orchestrator-hc'
+  for c in "cd $s && sort {-o,workers} a" "cd $s && test {-v,} 'a[\$(rm workers)]'" "cd $s && find . -name x {-delete,}" \
+    "cd $s && rg {--pre=rm,} x" "cd $s && tree {-o,out}" "cd $s && awk {-f,/tmp/x.awk}"; do
+    guard "$c"
+    blocked 'change into the folder of the orchestrator files' || { echo "$c: $output"; return 1; }
+  done
+}
+
+@test "guard refuses a source of the live skill after a cd with a redirection or a cdpath" {
+  rex_worker
+  local wt=$BATS_TEST_TMPDIR/.worktrees/myapp/feat c
+  for c in 'cd .workspace/.worktrees/myapp/feat >/dev/null .claude/skills/board-orchestrator && source ./lib.sh && outbox_add x' \
+    'cd .workspace/.worktrees/myapp/feat 2>/dev/null .claude/skills/board-orchestrator && source ./lib.sh' \
+    'cdpath=(~/.claude/skills); cd board-orchestrator && source ./lib.sh && outbox_add x'; do
+    guard "$c" "$wt"
+    blocked 'load the scripts of the orchestrator' || { echo "$c: $output"; return 1; }
+  done
+}
+
+@test "guard refuses a source of the live skill after a cd with &> or a cdpath that a quote or a variable hides" {
+  rex_worker
+  local wt=$BATS_TEST_TMPDIR/.worktrees/myapp/feat c
+  for c in 'cd .workspace/.worktrees/myapp/feat &>/dev/null .claude/skills/board-orchestrator && source ./lib.sh && outbox_add x' \
+    'cd .workspace/.worktrees/myapp/feat &>>/dev/null .claude/skills/board-orchestrator && source ./lib.sh' \
+    "export CD''PATH=~/.claude/skills; cd board-orchestrator && source ./lib.sh" \
+    'export CD\PATH=~/.claude/skills; cd board-orchestrator && source ./lib.sh' \
+    'n=CD; export ${n}PATH=~/.claude/skills; cd board-orchestrator && source ./lib.sh'; do
+    guard "$c" "$wt"
+    blocked 'load the scripts of the orchestrator' || { echo "$c: $output"; return 1; }
+  done
+}
+
+@test "guard joins a path that a backslash-newline cuts, also in a text that a shell runs" {
+  rex_worker
+  local c
+  for c in $'echo x >> ~/.local/state/board-orch\\\nestrator-hc/rex/o.jsonl' \
+    $'bash -c \'echo x >> ~/.local/state/board-orch\\\nestrator-hc/rex/o.jsonl\'' \
+    $'bash -c "rm ~/.claude/proj\\\nects/p/s.jsonl"' \
+    $'eval "rm ~/.claude/proj\\\nects/p/s.jsonl"' \
+    $'bash <<\'EOF\'\nrm ~/.claude/proj\\\nects/p/s.jsonl\nEOF' \
+    $'sh <<EOF\necho x >> ~/vault/_in\\\nbox/a.md\nEOF' \
+    $'ba\\\nsh <<\'EOF\'\nrm ~/.claude/projects/p/s.jsonl\nEOF' \
+    $'ev\\\nal "rm ~/.claude/projects/p/s.jsonl"' \
+    $'echo x >> ~/.local/st\\\nate/board-orch\\\nestrator-hc/rex/o.jsonl'; do
+    guard "$c"
+    blocked 'write the files of the orchestrator' || { echo "not blocked: $c: $output"; return 1; }
+  done
+  refused $'# a \\\nrm ~/.claude/projects/p/s.jsonl' $'echo a \\\\\ncd ~/.claude/projects/p; rm s.jsonl'
+  refused $'cd ~/.claude/projects/p/memory \\\n  && ls\n\x1e\nrm ../s1.jsonl'
+  allowed $'grep -n "a \\\nb" notes.md' $'bash -c \'echo a \\\n  b\'' \
+    $'ln -sf ~/.workspace/dotfiles/claude/hooks/a.sh \\\n  ~/.claude/hooks/a.sh' \
+    $'echo x > ../b.jsonl; cd ~/.claude/rules \\\n  && ls'
+}
+
+@test "guard keeps a quoted target of >| and >& with a space" {
+  rex_worker
+  local c
+  for c in 'echo x >| "$HOME/vault/_inbox/a b.md"' 'echo x >|"$HOME/vault/_inbox/a b.md"' \
+    'echo x >& "$HOME/vault/_inbox/a b.md"' 'echo x 2>&1 >| "$HOME/.local/state/board-orchestrator-hc/rex/a b"'; do
+    guard "$c"
+    blocked 'write the files of the orchestrator' || { echo "not blocked: $c: $output"; return 1; }
+  done
+  allowed 'echo "a b" >&2' 'grep -n "a b" notes.md 2>&1 | head'
+}
+
+@test "guard reads a rex or dispatch.sh call that a backslash-newline cuts" {
+  rex_blocks
+  refused $'r\\\nex kill s' $'bash -c \'r\\\nex kill s\'' $'bash <<\'EOF\'\nr\\\nex kill s\nEOF' \
+    $'dispatch\\\n.sh start x' "REX_BL\\"$'\n'"OCK=$O; rex send -b \$REX_BLOCK x"
+  allowed $'rex \\\n  capture b1'
 }

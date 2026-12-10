@@ -56,10 +56,11 @@ answer them there and not in this conversation.
 2. Run `dispatch.sh question BOARD FILE` once for each question. Write its output as it
    is: it starts with "I ask:" and gives the option numbers. Do not number the options
    yourself. On a nonzero exit, tell the user the stderr line, then ask the question as
-   before, with your own numbers. When the output is `question: «N» is open with the
-   same text. Write nothing.`, write nothing for it: question N is already open, and the
-   quiet text shows it. To change an open question, run `question-done` for it first.
-   Then ask the new question: never write that a list replaces your last question.
+   before, with your own numbers. When the output is `question: «N» is open with the same
+   text. Write nothing.`, write nothing for it: question N is already open, and the quiet
+   text or the questions pane (key a of the board view) shows it. To change an open
+   question, run `question-done` for it first. Then ask the new question: never write
+   that a list replaces your last question.
 3. When the answer of question N starts a worker, sends a card or sets the allow
    policy, add `--answer K` to that `start`, `send` or `policy-set` with the option
    number K that the user picked (rule 5 of `SKILL.md`, `boards.md`).
@@ -133,6 +134,13 @@ The inbox worker is a read worker of the `Answer:` card: rule 7 records its repo
 it stays open. When you record a report on this card, keep "From the inbox <file>." at
 the start of the context line.
 
+**Phone reply.** A note with `reply-to: NAME` in its front matter is a reply to the answer
+of the note NAME. When the inbox worker of NAME is not closed, the switchboard service
+gives the reply to that worker, and you get no request. The worker writes its report
+again: record it on the same `Answer:` card, and move the card to `## ✅ Done` when the
+report is done. When that worker is closed, the reply comes as an inbox read request: do
+its steps. The new worker gets the old report in its prompt.
+
 **Find the inbox worker of a note.** Run `board-scan.sh find BOARD 'From the inbox
 <file>.'`. Take the card with that context text. When more than one card has it, take
 the one with a worker address of `workers BOARD`. The worker address is on its context
@@ -145,19 +153,21 @@ when its card has this context text.
 insert of the card, the send to the other board, or the `inbox-clear` of the skip. After
 a failed or refused action, the note and its worker stay. After the action worked, find
 the worker, run `dispatch.sh close <address>`, then move its `Answer:` card to
-`## ✅ Done` when it is not there, and do "Done". Use the usual close steps. For add and
+`## ✅ Done` when it is not there, with the `note-done` step of rule 7.4, and do "Done". Use the usual close steps. For add and
 start, put the report path on the context line of the new card. After a done report,
 "Done" removes the note, so the note leaves the inbox lists: the worker stays open
 (rule 7.8) until the user closes it in words (`words.md`).
 
 **Done.** When the `Answer:` card of a note is in `## ✅ Done`, run `dispatch.sh
 inbox-clear '<file>'`, with the file of its context line in single quotes. Do it when
-you move the card there: with rule 7.4 for a report of the inbox worker, or with
-"Close". Ask no question: the note has its answer. On exit 0, tell the user "I removed
-the inbox message <file>.". An exit 1 with "is gone from the vault" is no error: an add,
-start, move or skip removed it already. An exit 2 with "does not read the phone inbox"
-is no error either: this computer has no-inbox. On another nonzero exit, tell the user
-the stderr line: the message stays.
+you move the card there with "Close". Rule 7.4 runs it when `report` printed no
+`inbox-clear:` line: a done report of the inbox worker removes its notes. Ask no
+question: the note has its answer. `inbox-clear` also removes the phone replies of the
+note, one line for each. For each `inbox-clear: <file>` line of `report` or of the
+command, tell the user "I removed the inbox message <file>." An exit 1 with "is gone
+from the vault" is no error: an add, start, move or skip removed it already. An exit 2
+with "does not read the phone inbox" is no error either: this computer has no-inbox. On
+another nonzero exit, tell the user the stderr line: the message stays.
 
 **Next note.** When an inbox worker becomes idle or closes, run
 `dispatch.sh inbox-read --next`. On exit 0, do the steps of "Inbox read request" (all,

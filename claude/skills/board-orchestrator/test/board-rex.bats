@@ -14,7 +14,7 @@ setup() {
     printf -- '---\nkanban-plugin: board\n---\n' >"$OBSIDIAN_VAULT_PATH/Boards/$b.md"
   done
   STATE="$XDG_STATE_HOME/board-orchestrator-hc"
-  mkdir -p "$STATE"
+  mkdir -p "$STATE" "$STATE/orchestrators"
   # The caller is the popup of a Renux client.
   export REX_BLOCK=block:00000000-0000-0000-0000-000000000001 REX_SESSION=session:fake-0 REX_CLIENT=client:c1
 }
@@ -27,7 +27,7 @@ rex_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-$1-${2:-1}.args"; }
 line_of() { grep -n -E -m 1 -- "$1" "$FAKE_LOG" | cut -d: -f1; }
 
 # record_orchestrator BOARD ADDR: the orchestrator record of BOARD.
-record_orchestrator() { printf '%s\t%s\n' "$2" "$1" >"$STATE/orchestrator-$(tr '[:upper:] ' '[:lower:]-' <<<"$1")"; }
+record_orchestrator() { printf '%s\t%s\n' "$2" "$1" >"$STATE/orchestrators/$(tr '[:upper:] ' '[:lower:]-' <<<"$1")"; }
 
 # rex_orch BOARD [claude|shell]: a live Renux orchestrator block $O, with its record.
 rex_orch() {
@@ -46,8 +46,8 @@ rex_orch() {
   [ "$(line_of 'do session.select')" -lt "$(line_of '^rex send ')" ]
   rex_args send
   [ "${RUN_ARGS[4]}" = 'BOARD=my\ board BOARD_ROLE=orchestrator claude --model claude-sonnet-5-5 --effort high --autocompact 200k -n my-board-orchestrator --settings '\''{"env":{"BOARD":"my board","BOARD_ROLE":"orchestrator"}}'\'' -- /board-orchestrator\ my\ board' ]
-  [ "$(cut -f1 "$STATE/orchestrator-my-board")" = "block:00000000-0000-0000-0000-000000000001" ]
-  [ "$(cut -f2 "$STATE/orchestrator-my-board")" = "my board" ]
+  [ "$(cut -f1 "$STATE/orchestrators/my-board")" = "block:00000000-0000-0000-0000-000000000001" ]
+  [ "$(cut -f2 "$STATE/orchestrators/my-board")" = "my board" ]
 }
 
 @test "open on Rex shows a live orchestrator and types nothing" {
@@ -96,7 +96,7 @@ rex_orch() {
   board stop home
   [ "$status" -eq 0 ]
   [ -n "$(calls '^rex kill session:fake-1')" ]
-  [ ! -f "$STATE/orchestrator-home" ]
+  [ ! -f "$STATE/orchestrators/home" ]
   [ ! -f "$STATE/rex/$O.json" ]
   [ -s "$STATE/workers" ]
 }
@@ -113,7 +113,7 @@ rex_orch() {
   export FAKE_REX_KILL_HUP=1
   board stop home
   [ -n "$(calls '^rex kill session:fake-1')" ]
-  [ ! -f "$STATE/orchestrator-home" ]
+  [ ! -f "$STATE/orchestrators/home" ]
   [ ! -f "$STATE/rex/$O.json" ]
 }
 
@@ -123,7 +123,7 @@ rex_orch() {
   board stop home
   [ "$status" -eq 1 ]
   [[ "$output" == *"Renux did not close the session"* ]]
-  [ -f "$STATE/orchestrator-home" ]
+  [ -f "$STATE/orchestrators/home" ]
   [ "$(jq -r .role "$STATE/rex/$O.json")" = orchestrator ]
   # The next open shows the same orchestrator: it starts no second one.
   : >"$FAKE_LOG"

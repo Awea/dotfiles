@@ -14,9 +14,9 @@ setup() {
   rex_setup
   export BOARD_WAKE_WAIT=0 BOARD_WAKE_EVERY=0
   STATE="$XDG_STATE_HOME/board-orchestrator-hc"
-  mkdir -p "$STATE" "$HOME/.claude/sessions" "$HOME/.claude/projects/p"
+  mkdir -p "$STATE" "$STATE/orchestrators" "$HOME/.claude/sessions" "$HOME/.claude/projects/p"
   rex_orchestrator "$O" garden
-  printf '%s\tgarden\n' "$O" >"$STATE/orchestrator-garden"
+  printf '%s\tgarden\n' "$O" >"$STATE/orchestrators/garden"
   unset REX_BLOCK
   # The orchestrator claude has another pid than the worker claude (917026).
   jq '.foreground.pid = 917027 | .child.pid = 917027' \
@@ -292,7 +292,7 @@ orchestrator_done() {
 @test "wake types nothing for a board name that is not a plain name" {
   # The board name goes into a shell line: bin/board-view-open accepts only a plain name.
   rex_record_file "$O" '{"board":"my lab","role":"orchestrator","rex_session":"session:fake-1","window":"window:fake-1"}'
-  printf '%s\tmy lab\n' "$O" >"$STATE/orchestrator-my-lab"
+  printf '%s\tmy lab\n' "$O" >"$STATE/orchestrators/my-lab"
   orchestrator_done
   view_block window:fake-1 "$SKILL_DIR/test/fixtures/rex/process-shell.json"
   dispatch wake "my lab"

@@ -215,7 +215,7 @@ case "${1:-}" in
     boards | jq -Rn '[inputs] | to_entries | map({key: (.key + 1 | tostring), board: .value})'
     ;;
   running)
-    for f in "$(state_dir)"/orchestrator-*; do
+    for f in "$(records_dir)"/*; do
       [ -f "$f" ] || continue
       board=$(cut -f2 "$f")
       ! orchestrator_of "$board" >/dev/null || printf '%s\n' "$board"

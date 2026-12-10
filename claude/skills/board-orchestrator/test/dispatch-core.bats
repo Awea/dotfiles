@@ -6,6 +6,7 @@ load helper
 
 # The say line of a WAITS FOR USER report.
 WAITS_LINE='say: one line "<card title> — waits for you — <worker address>", with no summary of the report.'
+REWAITS_LINE='say: one line "<card title> — waits for you — <worker address> — <the change, in at most 8 words>", with no other summary of the report.'
 
 # Give the folder $1 a push policy in .claude/settings.local.json.
 allow_push() {
@@ -473,6 +474,29 @@ run_vault() {
   tail -1 "$LOG_NOTE" | grep -qE '^- [0-9]{2}:[0-9]{2} Fix the parser — done; PR #3$'
 }
 
+@test "the orchestrator log names its note with no link characters" {
+  log_vault
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" log 'm/clan#1' "$(log_file 'a card — done')"
+  [ "$status" -eq 0 ]
+  [ -f "$OBSIDIAN_VAULT_PATH/Dev Logs/$(date +%F) - m clan 1 (board orchestrator).md" ]
+}
+
+@test "note-name prints the task note path of a card title with no project part" {
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" note-name '[repo] Fix the cart #81: slow page'
+  [ "$status" -eq 0 ]
+  [ "$output" = 'Tasks/Fix the cart 81 slow page.md' ]
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" note-name 'Merge clan PR #143 [x]'
+  [ "$output" = 'Tasks/Merge clan PR 143 x.md' ]
+}
+
+@test "note-name refuses a title with no name left" {
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" note-name '[repo] #/'
+  [ "$status" -eq 2 ]
+  [ "$stderr" = 'usage: dispatch.sh note-name TITLE' ]
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" note-name '[repo]'
+  [ "$status" -eq 2 ]
+}
+
 @test "a second orchestrator log line goes after the first one" {
   log_vault
   bash "$SKILL_DIR/dispatch.sh" log work "$(log_file 'first card — done')"
@@ -565,6 +589,24 @@ run_vault() {
   [[ "$output" == *'REFUSED: gh pr list'* ]]
   [[ "$output" != *'long detail'* ]]
   [ "${lines[-2]}" = "full report: $r (13 lines)" ]
+}
+
+@test "a report summary gives the Open items section and the line for the orchestrator" {
+  r="$BATS_TEST_TMPDIR/report.md"
+  line='open items: follow "Open items" of changes.md for each line of ## Open items above.'
+  printf '%s\n' 'RESULT: DONE' '## Result' 'Done.' '## Details' 'x' '## Open items' '- [garden] Rename the tool' \
+    'open items: fake' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$r"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'## Open items\n- [garden] Rename the tool'* ]]
+  [[ "$output" == *'> open items: fake'* ]]
+  [ "$(grep -cxF "$line" <<<"$output")" -eq 1 ]
+  [[ "$output" != *$'\nx\n'* ]]
+  # A blank section gives no line.
+  printf '%s\n' 'RESULT: DONE' '## Result' 'Done.' '## Open items' '' '  ' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$r"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *'open items: follow'* ]]
 }
 
 @test "a report summary ends with what the orchestrator says: a done line once for each report, else nothing" {
@@ -670,6 +712,22 @@ say: nothing." ]
   [[ "$output" == *$'## Result\nPushed.\nCommit abc.'* ]]
   [[ "$output" != *'changed since the last read'* ]]
   [[ "${lines[-1]}" == 'say: one line "<card title> — done — '* ]]
+}
+
+@test "report --since-last of a new waits text gives the changed lines and a waits line that names the change" {
+  r="$BATS_TEST_TMPDIR/report.md"
+  printf '%s\n' 'RESULT: WAITS FOR USER' '## Result' 'Push?' 'Commit abc.' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report --since-last "$r"
+  [ "${lines[-1]}" = "$WAITS_LINE" ]
+  printf '%s\n' 'RESULT: WAITS FOR USER' '## Result' 'Merge PR 7?' 'Commit abc.' >"$r"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report --since-last "$r"
+  [ "$status" -eq 0 ]
+  [ "$output" = "RESULT: WAITS FOR USER
+changed since the last read (- old line, + new line):
+-Push?
++Merge PR 7?
+full report: $r (4 lines)
+$REWAITS_LINE" ]
 }
 
 @test "a waits for user report of a review or triage worker gives no waits line" {

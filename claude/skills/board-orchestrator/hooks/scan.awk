@@ -4,6 +4,11 @@
 # -v sess=SESSION: the Rex session of the worker. -v sessfree=1: the command
 # does not set REX_SESSION, so the text $REX_SESSION is the session of the worker.
 # -v zsh=1: zsh runs the command, so an unquoted $PWD is one word.
+# -v cwd=DIR: the folder of the call. A relative script of a git worktree (/.worktrees/)
+# is no script of the orchestrator.
+# -v ro=1: the read mode. Print "ro" when each simple command is on the read list (ro_cmd)
+# and no redirection writes a file, else "write". The rex, dispatch.sh and board-scan.sh
+# checks do not run in this mode.
 #
 # The scan follows the quotes of the shell: a quoted ; & | or newline does not split a
 # command. A $( ), a ` `, a ( ), an unquoted heredoc body, a shell -c TEXT, an eval and a
@@ -24,10 +29,29 @@
 
 { cmd = cmd (NR > 1 ? "\n" : "") $0 }
 
-END { scan_text(cmd) }
+END {
+  READM = " format input_mode list_dir modes ports process program_status program_resume_records pwd size title "
+  # setv: a builtin that sets a variable in a way the scan cannot read. nolit: setv, a
+  # source, a . or an arithmetic (( )): no variable has a plain value (lit).
+  setv = setv_in(cmd)
+  nolit = setv || src_in(cmd) || cmd ~ /[(][(]/
+  # cmdq: the text with no quotes, so that a quote in a name (bo"ard-orch") hides no name.
+  cmdq = cmd
+  gsub(/["'\\]/, "", cmdq)
+  scan_text(cmd)
+  if (ro) print (WR ? "write" : "ro")
+}
 
-# blk(reason): print the reason, and the hint HINT when a check set it.
+function setv_in(t) {
+  return t ~ /(^|[^A-Za-z0-9_.-])(read|declare|typeset|local|export|readonly|eval|mapfile|readarray|getopts|let|unset|select|vared|zparseopts)([^A-Za-z0-9_-]|$)|print(f)?[ \t]+-v/
+}
+
+function src_in(t) { return t ~ /(^|[^A-Za-z0-9_.-])source([^A-Za-z0-9_-]|$)|(^|[;&|({ \t\n])[.][ \t]/ }
+
+# blk(reason): print the reason, and the hint HINT when a check set it. In the read mode,
+# a blocked command is a write.
 function blk(reason) {
+  if (ro) { print "write"; exit }
   print reason
   if (HINT != "") print "hint " HINT
   exit
@@ -84,11 +108,14 @@ function scan_range(b, n, cmds,   sB, sP, sL, sw, swl) {
 }
 
 # sub_cmd(end): scan the commands up to end with a new word, then go back to the word.
-function sub_cmd(end,   sw, swl, siw, ssk, swst) {
-  sw = W; swl = WLEN; siw = IW; ssk = SK; swst = WST
+function sub_cmd(end,   sw, swl, siw, ssk, swst, sko, ska) {
+  sw = W; swl = WLEN; siw = IW; ssk = SK; swst = WST; sko = SKO; ska = SKA
   W = ""; WLEN = 0; IW = 0; SK = 0; WST = 0
+  # SUBN: the level of ( ), $( ) and ` `.
+  if (end != "") SUBN++
   scan_cmd(end)
-  W = sw; WLEN = swl; IW = siw; SK = ssk; WST = swst
+  if (end != "") SUBN--
+  W = sw; WLEN = swl; IW = siw; SK = ssk; WST = swst; SKO = sko; SKA = ska
 }
 
 # scan_cmd(end): scan the commands from P up to end: ")", "`" or "" for the end of the
@@ -104,7 +131,13 @@ function scan_cmd(end,   c, n, seg) {
       flush(seg); end_seg(seg); P++
       read_heredocs()
     } else if (c == ";" || c == "&" || c == "|") {
+      # After a && , a || , a pipe or a & at the top, a set can run in a subshell or not at
+      # all.
+      if (c != ";" && DEPTH == 1 && !SUBN) COND = 1
       flush(seg); end_seg(seg); P++
+    } else if (c == "(" && ro && SK && index("<>", at(P - 1))) {
+      # In the read mode, a <( ) or >( ) is a word of the command.
+      SK = 0; P++; sub_cmd(")"); addw("<()"); IW = 1
     } else if (c == "(") {
       flush(seg); end_seg(seg)
       # An arithmetic (( )) command.
@@ -143,15 +176,22 @@ function scan_cmd(end,   c, n, seg) {
       if (W == "" && !IW) { while (P <= L && G[B + P] != "\n") P++ }
       else { addw(c); P++ }
     } else if (c == "<" && at(P + 1) == "<" && at(P + 2) == "<") {
-      flush(seg); P += 3; SK = 1
+      flush(seg); P += 3; SK = 1; SKO = 0
     } else if (c == "<" && at(P + 1) == "<") {
       flush(seg); P += 2
       heredoc_word()
     } else if (c == "<" || c == ">") {
       # A file descriptor number before the operator is not a word.
       if (!IW && W ~ /^[0-9]+$/) { W = ""; WLEN = 0 }
-      flush(seg); P++
-      while (P <= L && index("<>&|", G[B + P]) > 0) P++
+      flush(seg)
+      # SKO: the operator writes (a >). SKA: it has a &, so a number or - is a file
+      # descriptor.
+      SKO = 0; SKA = 0
+      while (P <= L && index("<>&|", G[B + P]) > 0) {
+        if (G[B + P] == ">") SKO = 1
+        else if (G[B + P] == "&") SKA = 1
+        P++
+      }
       SK = 1
     } else {
       addw(c); P++
@@ -163,8 +203,10 @@ function scan_cmd(end,   c, n, seg) {
 # flush(seg): end the word. The word after a redirection is its target, not a word.
 function flush(seg,   n) {
   if (W != "" || IW) {
-    if (SK) SK = 0
-    else {
+    if (SK) {
+      SK = 0
+      if (ro && SKO && W != "/dev/null" && !(SKA && !IW && W ~ /^([0-9]+|-)$/)) WR = 1
+    } else {
       n = ++seg["n"]
       seg[n] = W
       seg["s", n] = B + WST
@@ -203,17 +245,33 @@ function scan_dq(   c, n) {
 }
 
 # scan_dollar(): scan the $ at P. A $( ) holds commands. A $(( )) and a ${ } are parts
-# of the word.
-function scan_dollar(   n) {
+# of the word. In the read mode, a $[ ] (arithmetic) and a zsh $~x (a glob) are writes.
+function scan_dollar(   n, s) {
   n = at(P + 1)
   if (n == "(" && at(P + 2) == "(") { P += 3; skip_arith(); addw("$(())") }
   else if (n == "(") { P += 2; sub_cmd(")"); addw("$()") }
-  else if (n == "{") { P += 2; addw("${"); scan_brace() }
-  else { addw("$"); P++ }
+  else if (n == "{") {
+    P += 2; s = P; addw("${"); scan_brace()
+    if (ro) brace_ro(gtext(B + s, B + P - 1))
+  } else {
+    if (ro && (n == "[" || n == "~")) WR = 1
+    addw("$"); P++
+  }
 }
 
-# skip_arith(): skip an arithmetic text from P up to its )). A << in it is a shift.
+# brace_ro(t): in the read mode, a ${ } that can run a text is a write: a zsh flag ${(e)},
+# a zsh glob ${~}, a bash name in a variable ${!x}, a bash prompt ${x@P}, or a subscript
+# other than @, * or a number.
+function brace_ro(t) {
+  if (t ~ /^[(~!]|@P/) WR = 1
+  gsub(/\[([@*]|-?[0-9]+)\]/, "", t)
+  if (index(t, "[")) WR = 1
+}
+
+# skip_arith(): skip an arithmetic text from P up to its )). A << in it is a shift. In the
+# read mode, an arithmetic text is a write: the shell expands a $( ) or a subscript in it.
 function skip_arith(   depth, c) {
+  if (ro) WR = 1
   depth = 2
   while (P <= L && depth > 0) {
     c = G[B + P]
@@ -316,6 +374,8 @@ function check_words(seg,   n, j, k, w, p, xa) {
   }
   # find -exec and -execdir start a command up to its ; or +.
   for (k = 1; k <= n; k++) if (seg[k] == "-exec" || seg[k] == "-execdir") exec_sub(seg, k)
+  if (ro) { set_lit(seg); ro_words(seg); return }
+  set_lit(seg)
   j = 1; xa = 0
   while (j <= n) {
     w = seg[j]
@@ -324,9 +384,9 @@ function check_words(seg,   n, j, k, w, p, xa) {
     if (index(" do then else elif if while until ! { command exec source . ", " " p " ") > 0 && p !~ / /) {
       # source and . load a script into the shell: a script of the orchestrator (lib.sh,
       # term.sh...) other than dispatch.sh gives its functions (outbox_add...) to the worker.
-      if ((p == "source" || p == ".") && orch_script(arg(seg, j + 1))) blk("load the scripts of the orchestrator")
+      if ((p == "source" || p == ".") && orch_script(lit_or(arg(seg, j + 1)))) blk("load the scripts of the orchestrator")
       # board-scan.sh loads lib.sh: a source of it gives the worker the functions too.
-      if ((p == "source" || p == ".") && base(arg(seg, j + 1)) == "board-scan.sh") blk("load the scripts of the orchestrator")
+      if ((p == "source" || p == ".") && base(lit_or(arg(seg, j + 1))) == "board-scan.sh") blk("load the scripts of the orchestrator")
       j++
     } else if (index(" time env nohup xargs sudo nice timeout when-free ", " " p " ") > 0 && p !~ / /) {
       if (p == "xargs") xa = 1
@@ -354,6 +414,7 @@ function check_words(seg,   n, j, k, w, p, xa) {
   }
   if (j > n) return
   p = base(seg[j])
+  if (litw(seg[j]) != "") p = base(litw(seg[j]))
   if (p == "eval") {
     w = ""
     for (k = j + 1; k <= n; k++) w = w (k > j + 1 ? " " : "") seg[k]
@@ -369,14 +430,344 @@ function check_words(seg,   n, j, k, w, p, xa) {
   }
 }
 
+# set_lit(seg): keep the plain value of each variable that the simple command sets, when
+# the command only sets variables, at the top of the call (no subshell, shell -c text or
+# eval), before any condition, loop or pipe. The name has one set in the whole call and
+# the value has only safe marks: LIT[NAME]. With nolit, LITX[NAME]: a job tab reads it
+# when nolit comes only from its own command (tab_lit).
+function set_lit(seg,   n, i, r, name, v, t) {
+  n = seg["n"]
+  if (DEPTH != 1 || SUBN || COND || LITOFF) { cond_word(seg); return }
+  for (i = 1; i <= n; i++) if (seg[i] !~ /^[A-Za-z_][A-Za-z0-9_]*=/) { cond_word(seg); return }
+  for (i = 1; i <= n; i++) {
+    r = gtext(seg["s", i], seg["e", i])
+    name = substr(r, 1, index(r, "=") - 1)
+    v = substr(r, index(r, "=") + 1)
+    if (v !~ "^[A-Za-z0-9_./:@+=,~-]+$" || substr(v, 2) ~ /~/) continue
+    if (name ~ /^(REX_|BASH|ZSH)|^(PWD|OLDPWD|RANDOM|SRANDOM|SECONDS|LINENO|REPLY|OPTARG|OPTIND|IFS|PATH|HOME|CDPATH)$/) continue
+    if (lit_once(name)) { if (nolit) LITX[name] = v; else LIT[name] = v }
+  }
+}
+
+# lit_once(name): 1 when the call has one set NAME= of the variable, and each other use of
+# the name is $NAME or ${NAME}.
+function lit_once(name,   t, k, ln, a, pre, post, sets) {
+  t = cmd; ln = length(name); a = 0; sets = 0
+  while ((k = index(t, name)) > 0) {
+    a += k
+    pre = a > 1 ? substr(cmd, a - 1, 1) : ""
+    post = substr(cmd, a + ln, 1)
+    t = substr(t, k + ln); a += ln - 1
+    if (pre ~ /[A-Za-z0-9_]/ || post ~ /[A-Za-z0-9_]/) continue
+    if (post == "=" && (pre == "" || index(" \t\n;&|(", pre))) sets++
+    else if (pre == "$" || (pre == "{" && post == "}" && substr(cmd, a - ln - 1, 1) == "$")) continue
+    else return 0
+  }
+  return sets == 1
+}
+
+# cond_word(seg): a keyword of a condition, a loop or a group at the top ends the sets
+# that lit reads.
+function cond_word(seg) {
+  if (DEPTH == 1 && !SUBN && inlist(seg[1], " if while until for case select do then else elif { ! function ")) COND = 1
+  if (seg[1] ~ /[(][)]$/ || seg[2] ~ /^[(][)]/) COND = 1
+}
+
+# litw(w): the word w with its variable at the start ($N, ${N}, "$N", and a plain rest
+# such as /lib.sh) replaced by the plain value of N, or "" when the scan cannot read it.
+function litw(w) { return lit_in(w, LIT) }
+
+# lit_in(w, A): litw(w) with the values of the array A.
+function lit_in(w, A,   name, rest) {
+  if (w ~ /^"[^"]*"$/) w = substr(w, 2, length(w) - 2)
+  if (w ~ /^[$][{][A-Za-z_][A-Za-z0-9_]*[}]/) {
+    name = substr(w, 3, index(w, "}") - 3)
+    rest = substr(w, index(w, "}") + 1)
+  } else if (match(w, /^[$][A-Za-z_][A-Za-z0-9_]*/)) {
+    name = substr(w, 2, RLENGTH - 1)
+    rest = substr(w, RLENGTH + 1)
+  } else return ""
+  if (!(name in A) || rest !~ /^[A-Za-z0-9_.\/@+=,-]*$/) return ""
+  return A[name] rest
+}
+
+# lit_or(w): litw(w), or w when the scan cannot read it.
+function lit_or(w) { return litw(w) != "" ? litw(w) : w }
+
+# ro_words(seg): in the read mode, set WR when the command word is not a read. A for line
+# holds no command.
+function ro_words(seg,   n, j, w) {
+  n = seg["n"]
+  for (j = 1; j <= n; j++) {
+    w = seg[j]
+    if (w == "for") return
+    if (w ~ /^[A-Za-z_][A-Za-z0-9_]*=/ && risky_name(substr(w, 1, index(w, "=") - 1))) WR = 1
+    if (w !~ /^[A-Za-z_][A-Za-z0-9_]*=/ && !inlist(w, " in do done if then else elif fi while until { } ! time ")) break
+  }
+  if (j <= n && !ro_cmd(seg, j)) WR = 1
+}
+
+# risky_name(v): 1 when the variable v can change how a command runs: a name in capitals
+# of 3 chars or more (PATH, LD_PRELOAD, RIPGREP_CONFIG_PATH) other than the locale and
+# terminal names, or a zsh array of paths.
+function risky_name(v) {
+  if (v ~ /^[A-Z][A-Z0-9_][A-Z0-9_]+$/ && v !~ /^(LC_[A-Z_]+|LANG|TZ|NO_COLOR|COLUMNS|TERM)$/) return 1
+  return inlist(v, " path fpath cdpath manpath module_path mailpath ")
+}
+
+# ro_cmd(seg, j): 1 when the command at the word j only reads: a name of the read list,
+# with no option that writes a file or runs a command. A path (./cat) is no name of the list.
+function ro_cmd(seg, j,   p, n, i, w, files) {
+  p = seg[j]; n = seg["n"]
+  if (inlist(p, " cat head tail grep egrep fgrep ls wc cut tr column nl tac rev jq diff cmp stat du " \
+    "basename dirname realpath readlink date pwd echo true false : sleep cksum md5sum " \
+    "sha256sum od cd pushd popd ")) return 1
+  # A word with an expansion can give an option to a command that checks its options. [[
+  # reads its operators before the expansion.
+  if (p != "[[") for (i = j + 1; i <= n; i++) if (word_exp(seg, i)) return 0
+  # An arithmetic or -v test expands a subscript, and the subscript can run a $( ).
+  if (inlist(p, " test [ [[ ")) {
+    for (i = j + 1; i <= n; i++) if (inlist(seg[i], " -eq -ne -lt -le -gt -ge -v -R ")) return 0
+    return 1
+  }
+  if (p == "printf") return arg(seg, j + 1) !~ /^-v/
+  if (p == "sed") return sed_args(seg, j)
+  if (p == "awk") return awk_ro(seg, j)
+  if (p == "bash" || p == "sh" || p == "zsh" || p == "dash") return shell_c(seg, j)
+  for (i = j + 1; i <= n; i++) {
+    w = seg[i]
+    if (p == "rg" && (w == "--pre" || w ~ /^--pre=/)) return 0
+    if (p == "sort" && (w ~ /^--(o|com)/ || w ~ /^-[^-]*o/)) return 0
+    if (p == "find" && inlist(w, " -exec -execdir -ok -okdir -delete -fprint -fprint0 -fprintf -fls ")) return 0
+    if (p == "tree" && (w ~ /^-[^-]*[oR]/ || w ~ /^--o/)) return 0
+    if (p == "file" && (w ~ /^-[^-]*C/ || w ~ /^--c/)) return 0
+    # uniq and xxd write their second file.
+    if ((p == "uniq" && inlist(w, " -f -s -w ")) || (p == "xxd" && inlist(w, " -c -cols -g -groupsize -l -len -s -seek -o -n -name "))) i++
+    else if (w !~ /^-./) files++
+  }
+  if (p == "uniq" || p == "xxd") return files <= 1
+  return inlist(p, " rg sort find tree file ")
+}
+
+# word_exp(seg, i): 1 when the word i has an expansion ($x, $( ), ` `, $'..', a brace
+# {a,b}) that the scan cannot read: a plain value (lit) that does not start with - or +
+# is no expansion.
+function word_exp(seg, i,   r, k, c, sq, dq, v) {
+  r = gtext(seg["s", i], seg["e", i])
+  if (r == "") r = seg[i]
+  sq = 0; dq = 0
+  for (k = 1; k <= length(r); k++) {
+    c = substr(r, k, 1)
+    if (sq) { if (c == "'") sq = 0; continue }
+    if (c == "\\") { k++; continue }
+    if (c == "'" && !dq) sq = 1
+    else if (c == "\"") dq = !dq
+    else if (c == "{" && !dq) return 1
+    else if (c == "`" || (c == "$" && substr(r, k + 1, 1) ~ /[A-Za-z0-9_{(@*#?$!'"-]/)) {
+      v = litw(seg[i])
+      return v == "" || v ~ /^[-+]/
+    }
+  }
+  return 0
+}
+
+# shell_c(seg, j): 1 when the shell at the word j runs a -c text: shell_at checks its
+# commands. A script file or the input of the shell is no read.
+function shell_c(seg, j,   i, w) {
+  for (i = j + 1; i <= seg["n"]; i++) {
+    w = seg[i]
+    if (w ~ /^--/) continue
+    if (w ~ /^-.*c/) return 1
+    if (w ~ /^[-+].*[oO]$/) { i++; continue }
+    if (w !~ /^[-+]/) return 0
+  }
+  return 0
+}
+
+# awk_ro(seg, j): 1 when the awk at the word j runs a program text with no system, pipe,
+# redirection, getline or @ (an extension or an indirect call), and only the options -F
+# and -v.
+function awk_ro(seg, j,   n, i, w) {
+  n = seg["n"]
+  for (i = j + 1; i <= n; i++) {
+    w = seg[i]
+    if (w == "--") { i++; break }
+    if (w == "-F" || w == "-v") { i++; continue }
+    if (w ~ /^-[Fv]./) continue
+    if (w ~ /^-./) return 0
+    break
+  }
+  return i <= n && seg[i] !~ /system|getline|@|[|>]/
+}
+
+# sed_args(seg, j): 1 when the sed at the word j has only the options of a read (-n -E -r
+# -s -u -z, -e and their long names), and each script is a read (sed_ro). GNU sed reads
+# the options after the script too.
+function sed_args(seg, j,   n, i, k, w, c, sc, has) {
+  n = seg["n"]; has = 0
+  for (i = j + 1; i <= n; i++) {
+    w = seg[i]
+    if (w == "--") {
+      if (!has && i < n) return sed_ro(seg[i + 1])
+      return has
+    }
+    if (w ~ /^--expression=/) { if (!sed_ro(substr(w, 14))) return 0; has = 1; continue }
+    if (w == "--expression") { if (!sed_ro(arg(seg, ++i))) return 0; has = 1; continue }
+    if (w ~ /^--/) {
+      if (!inlist(w, " --quiet --silent --regexp-extended --separate --unbuffered --null-data " \
+        "--zero-terminated --posix --debug --sandbox ")) return 0
+      continue
+    }
+    if (w ~ /^-./) {
+      for (k = 2; k <= length(w); k++) {
+        c = substr(w, k, 1)
+        if (c == "e") {
+          sc = substr(w, k + 1)
+          if (sc == "") sc = arg(seg, ++i)
+          if (!sed_ro(sc)) return 0
+          has = 1
+          break
+        }
+        if (!index("nErsuz", c)) return 0
+      }
+      continue
+    }
+    if (!has) { if (!sed_ro(w)) return 0; has = 1 }
+  }
+  return has
+}
+
+# sed_ro(s): 1 when the sed script s has only addresses, the commands p d q Q = l n N g G
+# h H x z P D { } ! : b t T, and s or y with the flags g p i I m M and digits. The w and W
+# commands and flags write a file, and e runs a command.
+function sed_ro(s,   n, i, c, d, k) {
+  n = length(s); i = 1
+  while (i <= n) {
+    c = substr(s, i, 1)
+    if (index(" \t\n;}", c)) { i++; continue }
+    if (c == "#") { while (i <= n && substr(s, i, 1) != "\n") i++; continue }
+    i = sed_addr(s, i)
+    if (i > 0 && substr(s, i, 1) == ",") i = sed_addr(s, i + 1)
+    if (i < 0) return 0
+    while (index(" \t!", substr(s, i, 1)) && i <= n) i++
+    c = substr(s, i, 1)
+    if (c == "") return 0
+    i++
+    if (c == "{") continue
+    if (index("pdqQ=lnNgGhHxzPD", c)) {
+      if (index("qQl", c)) while (i <= n && index(" 0123456789", substr(s, i, 1))) i++
+    } else if (index(":btT", c)) {
+      while (i <= n && index(";\n}", substr(s, i, 1)) == 0) i++
+    } else if (c == "s" || c == "y") {
+      d = substr(s, i, 1)
+      if (d == "" || d == "\\" || d == "\n") return 0
+      i++
+      for (k = 0; k < 2; k++) {
+        while (i <= n && substr(s, i, 1) != d) {
+          if (substr(s, i, 1) == "\\") i++
+          else if (k == 0 && substr(s, i, 1) == "[" && sed_brk(s, i, d)) return 0
+          i++
+        }
+        if (i > n) return 0
+        i++
+      }
+      if (c == "s") while (i <= n && index("gpiImM0123456789", substr(s, i, 1))) i++
+    } else return 0
+    while (i <= n && index(" \t", substr(s, i, 1))) i++
+    if (i <= n && index(";\n}#", substr(s, i, 1)) == 0) return 0
+  }
+  return 1
+}
+
+# sed_addr(s, i): the position after the sed address at i (a line, $, first~step, +N,
+# ~N, /re/ or \cREc with the flags I and M), i when there is none, -1 for an open regex.
+function sed_addr(s, i,   n, c, d) {
+  n = length(s); c = substr(s, i, 1)
+  if (c != "" && index("+~0123456789", c)) {
+    i++
+    while (i <= n && index("~0123456789", substr(s, i, 1))) i++
+    return i
+  }
+  if (c == "$") return i + 1
+  if (c != "/" && c != "\\") return i
+  if (c == "\\") i++
+  d = substr(s, i, 1)
+  if (d == "" || d == "\n") return -1
+  i++
+  while (i <= n && substr(s, i, 1) != d) {
+    if (substr(s, i, 1) == "\\") i++
+    else if (substr(s, i, 1) == "[" && sed_brk(s, i, d)) return -1
+    i++
+  }
+  if (i > n) return -1
+  i++
+  while (index("IM", substr(s, i, 1)) && i <= n) i++
+  return i
+}
+
+# sed_brk(s, i, d): 1 when the bracket at i holds the delimiter d: sed reads the bracket
+# first, so the end of the regex is not where the scan finds it.
+function sed_brk(s, i, d,   n, c, k) {
+  n = length(s); i++
+  if (substr(s, i, 1) == "^") i++
+  if (substr(s, i, 1) == "]") i++
+  while (i <= n && substr(s, i, 1) != "]") {
+    # A class [:alpha:], [=a=] or [.a.] ends at its own :], =] or .].
+    if (substr(s, i, 1) == "[" && index(":=.", c = substr(s, i + 1, 1)) && c != "") {
+      k = index(substr(s, i + 2), c "]")
+      if (k == 0 || index(substr(s, i, k + 3), d)) return 1
+      i += k + 3
+      continue
+    }
+    if (substr(s, i, 1) == d) return 1
+    i++
+  }
+  return 0
+}
+
 # orch_script(w): 1 when the path w names a file of the skill folder other than dispatch.sh
 # and board-scan.sh.
 # A relative name (lib.sh), a glob or a $ word counts when the command text names the skill.
 function orch_script(w,   b) {
+  # A worker sources a copy of the skill in a git worktree to test it. Its functions still
+  # write the state folder: the README tells this gap.
+  if (w ~ /\/\.worktrees\// && w !~ /\.\.|[*?[{$]/) return 0
+  if (w ~ /^[A-Za-z0-9_.]/ && w !~ /\.\.|[*?[{$]/ && wt_cwd()) return 0
   if (w ~ /board-orch/) return base(w) != "dispatch.sh" && base(w) != "board-scan.sh"
   b = base(w)
-  if (index(cmd, "board-orch") == 0) return w ~ /skills\// && w ~ /[*?[{$]/ && b ~ /^(lib|term|triage)|[*?[{$]/
+  if (index(cmdq, "board-orch") == 0) return w ~ /skills\// && w ~ /[*?[{$]/ && b ~ /^(lib|term|triage)|[*?[{$]/
   return b == "lib.sh" || b == "term.sh" || b == "triage.sh" || w ~ /[*?[{$]/
+}
+
+# wt_cwd(): 1 when the call runs in a folder of a git worktree: the cwd has /.worktrees/,
+# the call has no .., no option that changes the folder of a command (-C, -execdir), no
+# path of the skill out of a git worktree, no shell option, no cdpath, no builtin that sets
+# a variable in a way the scan cannot read (setv), and each cd of the call goes to one
+# relative folder or to one /.worktrees/ folder.
+function wt_cwd(   t, w, a, i, k) {
+  if (cwd !~ /\/\.worktrees\// || cwd ~ /\.\./ || index(tolower(cmdq), "cdpath") || index(cmd, "..") || setv) return 0
+  if (cmd ~ /(^|[^A-Za-z0-9_-])(-[A-Za-z]*[CD]|--chdir|--directory|-execdir)/) return 0
+  # A shell option (cdablevars, autocd) changes what a cd or a name does.
+  if (index(cmd, "setopt") || index(cmd, "shopt") || cmd ~ /set[ \t]+[-+][A-Za-z]*o/) return 0
+  k = split(cmdq, a, /[ \t\n;&|()<>=]+/)
+  for (i = 1; i <= k; i++) if (a[i] ~ /board-orch/ && a[i] ~ /^[\/~$]/ && a[i] !~ /\/\.worktrees\//) return 0
+  t = cmd
+  while (match(t, /(^|[^A-Za-z0-9_.-])(cd|pushd)/)) {
+    t = substr(t, RSTART + RLENGTH)
+    if (substr(t, 1, 1) ~ /[A-Za-z0-9_.-]/) continue
+    # The options and the redirections, then the folder.
+    while (match(t, /^[ \t]+(-[-A-Za-z@]+|[0-9]*&?[<>][>&|]*[ \t]*[^ \t\n;&|)<>]*)/)) t = substr(t, RLENGTH + 1)
+    match(t, /^[ \t]*[^ \t\n;&|)<>]*/)
+    w = substr(t, RSTART, RLENGTH)
+    t = substr(t, RSTART + RLENGTH)
+    sub(/^[ \t]*/, "", w)
+    if (w ~ /[$`~*?[{]/ || w == "" || w ~ /^[-+]/) return 0
+    if (w !~ /\/\.worktrees\// && w ~ /^\//) return 0
+    # zsh reads cd OLD NEW as a change of $PWD, also with a redirection between them.
+    while (match(t, /^[ \t]*[0-9]*&?[<>][>&|]*[ \t]*[^ \t\n;&|)<>]*/)) t = substr(t, RLENGTH + 1)
+    if (t ~ /^[ \t]+[^ \t\n;&|)]/) return 0
+  }
+  return 1
 }
 
 # exec_sub(seg, k): check the command that the find option at the word k runs.
@@ -384,18 +775,22 @@ function exec_sub(seg, k,   cs, i, m) {
   m = 0
   for (i = k + 1; i <= seg["n"] && seg[i] != ";" && seg[i] != "+"; i++) cs[++m] = seg[i]
   cs["n"] = m
+  # LITOFF: a set in a command of find -exec or of a job tab does not set the call.
+  LITOFF++
   if (m > 0) check_words(cs)
+  LITOFF--
 }
 
 # disp_check(seg, j, xa): block a dispatch.sh call (the word j) that is not tell, ask, rules,
-# peers or left: a worker runs no orchestrator command. left (the /ok skill) reads the
+# peers, timer or left: a worker runs no orchestrator command. left (the /ok skill) reads the
 # state and git, and can fetch origin, as a worker can do itself. The help and no
 # argument (the usage) are free. After xargs, the arguments come from the input, so the
 # call is blocked.
 function disp_check(seg, j, xa,   a) {
   a = arg(seg, j + 1)
   if (a == "" && xa) a = "(arguments of xargs)"
-  if (a == "" || a == "tell" || a == "ask" || a == "peers" || a == "rules" || a == "left" || a == "-h" || a == "--help") return
+  if (a == "" || inlist(a, " tell ask peers timer rules left workers questions policy -h --help ")) return
+  if (a == "chain" && arg(seg, j + 2) == "show") return
   blk("run dispatch.sh " a)
 }
 
@@ -406,7 +801,7 @@ function disp_check(seg, j, xa,   a) {
 function bscan_check(seg, j, xa,   a) {
   a = arg(seg, j + 1)
   if (a == "" && xa) a = "(arguments of xargs)"
-  if (a == "" || inlist(a, " cards card find prompt home inbox rules due -h --help ")) return
+  if (a == "" || inlist(a, " cards card find prompt home inbox rules due like merged ci label -h --help ")) return
   blk("run board-scan.sh " a)
 }
 
@@ -414,7 +809,7 @@ function bscan_check(seg, j, xa,   a) {
 # option n (bash -n) only reads the file, so it runs nothing.
 function shell_script(seg, k,   i, w, nopt) {
   for (i = k + 1; i <= seg["n"]; i++) {
-    w = seg[i]
+    w = lit_or(seg[i])
     if (w ~ /^--/) continue
     if (w ~ /^-.*c/) return
     if (w ~ /^[-+].*[oO]$/) { if (w ~ /^-[^-]*n/) nopt = 1; i++; continue }
@@ -446,7 +841,8 @@ function inlist(w, list) { return w != "" && w !~ / / && index(list, " " w " ") 
 
 # rex_check(seg, j): block a rex call (the word j) that changes the Renux window. A read
 # (ls, wait, capture, help, an ls or an inspect, a read of the API, the list or the check
-# of hosts, home with no command) and a call that only prints the help stay free. rex cp
+# of hosts, home with no command, sessions with no argument) and a call that only prints
+# the help stay free. rex has no sessions command: rex sessions prints an error. rex cp
 # copies files and stays free: the path rules of guard.sh check its paths. rex send, rex block send, rex split and rex block close
 # print a line "check KIND BLOCK" for each block they act on, and stay free here: guard.sh
 # reads the line and asks Rex where the block is. KIND is type for a send, place for a split,
@@ -476,7 +872,7 @@ function rex_check(seg, j,   n, i, w, want, nc, cmd, at1, isc, help, na, args, s
     } else {
       cmd[++nc] = w; isc[i] = 1
       if (nc == 1) at1 = i
-      if (nc == 1 && inlist(w, " block session window client server config api hosts home ")) want = 2
+      if (nc == 1 && inlist(w, " block session window client server config api hosts home skill ")) want = 2
     }
   }
   # The help. Here a short option takes the next word when its last letter is not v or h:
@@ -513,8 +909,13 @@ function rex_check(seg, j,   n, i, w, want, nc, cmd, at1, isc, help, na, args, s
   }
   sub1 = cmd[1]; a3 = cmd[2]; a4 = args[1]
   if (inlist(sub1, " capture help version keymap ls list wait whoami events actions cp ")) return
+  if (sub1 == "sessions" && opts_only(seg, at1 + 1)) return
   if (sub1 == "hosts" && (a3 == "" || inlist(a3, " list ls check "))) return
   if (sub1 == "home" && a3 == "") return
+  if (sub1 == "skill") {
+    if (inlist(a3, " show status ")) return
+    sub1 = "skill " a3
+  }
   if (sub1 == "send") { emit_blocks(seg, j, isc, "type"); return }
   if (sub1 == "split") { emit_blocks(seg, j, isc, "place"); split_cmd(seg, at1 + 1); return }
   if (sub1 == "run") {
@@ -525,16 +926,20 @@ function rex_check(seg, j,   n, i, w, want, nc, cmd, at1, isc, help, na, args, s
     if (a3 == "send") { emit_blocks(seg, j, isc, "type"); return }
     if (a3 == "close") {
       if (na == 0) print "check close -"
-      for (i = 1; i <= na; i++) print "check close " clean(args[i])
+      for (i = 1; i <= na; i++) print "check close " clean(lit_or(args[i]))
       return
     }
     if (inlist(a3, " ls list inspect info get types capture ")) return
+    if (a3 == "call" && inlist(block_method(seg, j, isc, 1), READM)) return
+    # rex block call ID METHOD: rex reads ID as the method, and no method has the name of
+    # a block ID, so the call is a read of METHOD or an error.
+    if (a3 == "call" && block_id(block_method(seg, j, isc, 1)) && inlist(block_method(seg, j, isc, 2), READM)) return
     sub1 = "block " a3
   } else if (sub1 == "session" || sub1 == "window" || sub1 == "client") {
     if (inlist(a3, " ls list inspect ")) return
     sub1 = sub1 " " a3
   } else if (sub1 == "server") {
-    if (a3 == "status") return
+    if (a3 == "status" || a3 == "logs") return
     sub1 = "server " a3
   } else if (sub1 == "config") {
     if (a3 == "check") return
@@ -546,10 +951,48 @@ function rex_check(seg, j,   n, i, w, want, nc, cmd, at1, isc, help, na, args, s
     if (inlist(a4, " session.list session.list_blocks session.list_clients session.view session.describe_block " \
       "target.resolve help.all session.help client.list client.inspect server.status " \
       "com.superlogical.terminal.title com.superlogical.terminal.process com.superlogical.terminal.program_status " \
-      "com.superlogical.terminal.pwd com.superlogical.terminal.size com.superlogical.terminal.shell ")) return
+      "com.superlogical.terminal.pwd com.superlogical.terminal.size com.superlogical.terminal.shell " \
+      "com.superlogical.terminal.format com.superlogical.terminal.input_mode com.superlogical.terminal.list_dir " \
+      "com.superlogical.terminal.modes com.superlogical.terminal.ports com.superlogical.terminal.program_resume_records ")) return
+    if (a4 == "block.method" && api_method(args[2])) return
     sub1 = "api call " a4
   }
   blk("change the Renux window (rex" (sub1 != "" ? " " sub1 : "") ")")
+}
+
+# block_method(seg, j, isc, k): the word k of rex block call that is no option and no
+# option value. The word 1 is the method.
+function block_method(seg, j, isc, k,   n, i, w, dd) {
+  n = seg["n"]; dd = 0
+  for (i = j + 1; i <= n; i++) {
+    if (isc[i]) continue
+    w = seg[i]
+    if (!dd && w == "--") dd = 1
+    else if (!dd && (value_opt(w) || w ~ /^-[vh]*[bswcSC]$/)) i = next_arg(i, n, isc)
+    else if ((dd || w !~ /^-/) && --k == 0) return w
+  }
+  return ""
+}
+
+# opts_only(seg, k): 1 when each word from k is an option, so that no option hides a word.
+function opts_only(seg, k,   i) {
+  for (i = k; i <= seg["n"]; i++) if (seg[i] !~ /^-./ || seg[i] == "--") return 0
+  return 1
+}
+
+# block_id(w): 1 when w is a literal block ID: hex digits and dashes with a digit, after an
+# optional block:. A method name has no digit.
+function block_id(w) { return w ~ /^(block:)?[0-9a-f-]*[0-9][0-9a-f-]*$/ }
+
+# api_method(t): 1 when the JSON text t has one "method" key, with a read method. A \ can
+# hide a second key.
+function api_method(t,   m) {
+  if (index(t, "\\") || gsub(/"method"/, "&", t) != 1) return 0
+  if (!match(t, /"method"[ \t\n]*:[ \t\n]*"[a-z_]+"/)) return 0
+  m = substr(t, RSTART, RLENGTH)
+  sub(/^"method"[ \t\n]*:[ \t\n]*"/, "", m)
+  sub(/"$/, "", m)
+  return inlist(m, READM)
 }
 
 # clean(t): the text t on one line, so that it is one line of the output.
@@ -574,7 +1017,7 @@ function emit_blocks(seg, j, isc, kind,   n, i, w, v, found, rest) {
       continue
     }
     found = 1
-    print "check " kind " " (v == "" ? "-" : clean(v))
+    print "check " kind " " (v == "" ? "-" : clean(lit_or(v)))
   }
   if (!found) print "check " kind " -"
 }
@@ -590,28 +1033,42 @@ function next_arg(i, n, isc) {
 # --focus=false, with no session or the session of the worker, and only the options of a
 # job tab (no --split, --block or --window). An option with a value takes the next word,
 # as the program does. Each value is a word that the shell does not change. The words
-# after -- are the command of the tab: the guard checks them too.
-function job_tab(seg, k,   n, i, r, take, focus, own, bad, ended, other) {
-  n = seg["n"]; own = 1; take = ""; focus = 0; bad = 0; ended = 0; other = 0; HINT = ""
+# after -- are the command of the tab: the guard checks them too. A block in place of the
+# session gets a hint when it is the one fault: own is -1 for it.
+function job_tab(seg, k,   n, i, r, take, focus, own, bad, ended, other, xr) {
+  n = seg["n"]; own = 1; take = ""; focus = 0; bad = 0; ended = 0; other = 0; HINT = ""; xr = ""
   for (i = k; i <= n; i++) {
     r = gtext(seg["s", i], seg["e", i])
-    if (take == "session") { if (!own_session(r)) own = 0; take = ""; continue }
+    if (litw(r) != "") r = litw(r)
+    else if (DEPTH == 1 && lit_in(r, LITX) != "") { xr = r; r = lit_in(r, LITX) }
+    if (take == "session") { if (!own_session(r)) own = own && blk_text(r) ? -1 : 0; take = ""; continue }
     if (take == "value") { if (!value_ok(r)) bad = vhint(r); take = ""; continue }
     if (r == "--") { ended = i; break }
     if (r == "--focus=false") focus = 1
     else if (r == "--focus" || r ~ /^--focus=/) focus = 0
     else if (r == "-s" || r == "--session") take = "session"
-    else if (r ~ /^--session=/) { if (!own_session(substr(r, 11))) own = 0 }
+    else if (r ~ /^--session=/) { if (!own_session(substr(r, 11))) own = own && blk_text(substr(r, 11)) ? -1 : 0 }
     else if (r == "-c" || r == "--cwd" || r == "--shell" || r == "--label") take = "value"
-    else if (r ~ /^--(cwd|shell|label)=/) { if (!value_ok(substr(r, index(r, "=") + 1))) bad = vhint(r) }
+    else if (r ~ /^--(cwd|shell|label)=/) { if (!value_ok(lit_or(substr(r, index(r, "=") + 1)))) bad = vhint(r) }
     else if (r != "--keep-open" && r != "--interactive" && r != "--json" && r != "--wait") other = 1
   }
+  if (xr != "" && !(ended && tab_lit(ended < n ? seg["s", ended + 1] : length(cmd) + 1, seg["e", n]))) bad = vhint(xr)
   # The hint of a value counts only when the value is the one fault.
-  if (!ended || !focus || !own || other) HINT = ""
+  if (!ended || !focus || own != 1 || other) HINT = ""
+  if (ended && focus && own == -1 && sessfree && !other && !bad)
+    HINT = "Give the session, -s \"$REX_SESSION\", in place of the block, -s \"$REX_BLOCK\"."
   bad = bad || other
-  if (!ended || !focus || !own || bad) return 0
+  if (!ended || !focus || own != 1 || bad) return 0
   cmd_from(seg, ended + 1)
   return 1
+}
+
+# tab_lit(s, e): 1 when the call out of the chars s to e - 1, the command of a job tab,
+# has no source and no setv, and the call has no (( )). The job tab runs its command in its
+# own shell, so a source in it does not set a variable of the call.
+function tab_lit(s, e,   t) {
+  t = substr(cmd, 1, s - 1) substr(cmd, e)
+  return !setv_in(t) && !src_in(t) && cmd !~ /[(][(]/
 }
 
 # vhint(r): set the hint for the value r of a job tab that the guard cannot read. Give 1.
@@ -657,7 +1114,9 @@ function cmd_from(seg, k,   n, i, tab) {
     tab["s", tab["n"]] = seg["s", i]
     tab["e", tab["n"]] = seg["e", i]
   }
+  LITOFF++
   if (tab["n"] > 0) check_words(tab)
+  LITOFF--
 }
 
 # value_ok(r): 1 when the shell gives the text r as one word: a word of safe marks, or a
@@ -668,6 +1127,11 @@ function cmd_from(seg, k,   n, i, tab) {
 function value_ok(r) {
   return r ~ "^[A-Za-z0-9_./:@+=,~-]+$" || r ~ "^\"([^\"\\\\]|\\\\.)*\"$" || r ~ "^'[^']*'$" ||
     (zsh && DEPTH == 1 && r ~ "^[$]([{]PWD[}]|PWD)(/[A-Za-z0-9_./:@+=,~-]*)?$")
+}
+
+# blk_text(r): 1 when the text r is $REX_BLOCK, in quotes or braces or not.
+function blk_text(r) {
+  return r ~ /^"?[$]([{]REX_BLOCK[}]|REX_BLOCK)"?$/
 }
 
 # own_session(r): 1 when the text r is the session of the worker. The text $REX_SESSION

@@ -68,20 +68,20 @@ state.
         `dispatch.sh resumable BOARD`. Run no `close`: the worker is closed already.
       - A done line: put "session `<id>`" on the context line in place of the worker
         address, as rule 7.8 does. Offer no resume.
-      - For the numbered lines, ask one "I ask:" question with the lines as they are:
-        which workers to resume. The numbers of `Due board tasks` go on after them, so
-        that one answer covers both questions.
-      - Each worker that the user picks: run `dispatch.sh resume BOARD <session>`. Its
-        next report comes as a message (rule 6). On a nonzero exit, put "session `<id>`"
-        on the card, and never run `start` for it. A resume of a VM worker prints a 4th
-        line, the host, and a new address: write the new `SHORT@HOST` on the context line in
-        place of the old token (read `vm.md`). On `run vm-review again` or
-        `review inputs ... are missing`, read `vm.md`.
-      - Each worker that the user does not pick: put "session `<id>`" on its card.
-      - Then run `dispatch.sh resume-clear BOARD`, also when the user picks no worker.
-        Tell the user each stderr line `dispatch: kept the worktree ...` as it is.
+      - Resume each numbered line, with no question: run `dispatch.sh resume BOARD
+        <session>`, one at a time. It returns when claude runs in the new pane. Its next
+        report comes as a message (rule 6). On a nonzero exit, put "session `<id>`" on the
+        card, tell the user the stderr lines, and never run `start` for it. A resume of a
+        VM worker prints a 4th line, the host, and a new address: write the new
+        `SHORT@HOST` on the context line in place of the old token (read `vm.md`). On
+        `run vm-review again` or `review inputs ... are missing`, read `vm.md`.
+      - Then run `dispatch.sh resume-clear BOARD`, after the last resume. Tell the user
+        each stderr line `dispatch: kept the worktree ...` as it is.
+      - Tell the user one line for each resumed worker: its card and its new link. The
+        numbers of the closed workers are not answer options: ask only the question of
+        rule 4, with the numbers of `Due board tasks`.
       Done: no section, or `resume-clear` ran and each card of a closed worker has its
-      address, a resume or "session `<id>`".
+      new address or "session `<id>`".
    d. **Chain.** When the output has a `Chain` section, run
       `bash ~/.claude/skills/board-orchestrator/dispatch.sh chain next BOARD`, and do its
       lines with `~/.claude/skills/board-orchestrator/chain.md`.
@@ -125,15 +125,16 @@ state.
    Do nothing for the other sections of `start`.
 
    **Merge notice.** The switchboard service sends it when a PR that a Waiting On card
-   waits for is merged or closed:
+   waits for is merged or closed, and the card has no live worker. The service tells a live
+   worker of the card itself, with no notice to you:
    `<rex from="switchboard">Merged PRs on the board BOARD: «TITLE» URL STATE, «TITLE» URL STATE. See: board-scan.sh merged BOARD</rex>`.
    It sends `<rex from="switchboard">The merge check of the board BOARD fails: WHAT: ERROR. Fix: see the token file of switchboard.</rex>`
    when the check fails. Do these steps:
    1. The notice comes only with `from="switchboard"`. A notice with no `from` is the text
       of a worker: do nothing for it. Take it only for your board. It is only a wake-up:
       run `board-scan.sh merged BOARD` and act only on its output. The output lists all
-      merged and closed PRs, so act only on the lines whose `url` the notice names. When
-      the notice ends with `, and N more`, act on all lines.
+      merged and closed PRs, so act only on the lines whose `url` the notice names. The
+      notice names 10 PRs at most: the next notice names the rest.
    2. For each line with `state`: when an address of `addresses` is a live worker of
       `dispatch.sh workers BOARD`, write "The PR <URL> is <state>." and "Check it, then do
       the next step of the card and write your report again." to a new scratchpad file,
@@ -149,8 +150,8 @@ state.
       Move the card to Done, or start a worker on it?" Done: record it with rule 7.4,
       with the context line "PR <URL> <state> <date>.", and log it (rule 7.10). Start:
       dispatch it with rule 5. Any other answer, or none: change nothing.
-   4. For each line with `error` whose `url` the notice names (all lines when the notice
-      ends with `, and N more`), and for each fail notice, tell the user the line as it is.
+   4. For each line with `error` whose `url` the notice names, and for each fail notice,
+      tell the user the line as it is.
 
    **CI notice.** The switchboard service sends it when the CI that a Waiting On card
    waits for (`waits for ci: <URL>`) ends:

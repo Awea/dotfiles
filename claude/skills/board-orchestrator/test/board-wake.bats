@@ -16,8 +16,9 @@ setup() {
 printf 'dispatch.sh %s\n' "$*" >>"$FAKE_LOG"
 SH
   chmod +x "$DISPATCH_SH"
-  printf 'block:o1\tgarden\n' >"$STATE/orchestrator-garden"
-  printf 'block:o2\tmy lab\n' >"$STATE/orchestrator-my-lab"
+  mkdir -p "$STATE/orchestrators"
+  printf 'block:o1\tgarden\n' >"$STATE/orchestrators/garden"
+  printf 'block:o2\tmy lab\n' >"$STATE/orchestrators/my-lab"
 }
 
 wake() { run bash "$SKILL_DIR/board-wake.sh"; }
@@ -27,6 +28,14 @@ wake() { run bash "$SKILL_DIR/board-wake.sh"; }
   [ "$status" -eq 0 ]
   [ -n "$(calls '^dispatch.sh wake garden$')" ]
   [ -n "$(calls '^dispatch.sh wake my lab$')" ]
+}
+
+@test "runs no wake for the report of a worker whose slug starts with orchestrator-" {
+  printf 'RESULT: DONE\tmy report\n' >"$STATE/orchestrator-fix-20261210-172035-1-2.md"
+  wake
+  [ "$status" -eq 0 ]
+  [ -z "$(calls '^dispatch.sh wake my report$')" ]
+  [ "$(calls '^dispatch.sh ' | wc -l)" -eq 2 ]
 }
 
 @test "runs once for a server start, and again for a new start" {

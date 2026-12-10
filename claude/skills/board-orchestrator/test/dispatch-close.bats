@@ -91,6 +91,22 @@ resume_clear() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" resume-clea
   [ ! -e "$WT" ]
 }
 
+@test "close runs the teardown with no direnv env when direnv blocks the .envrc" {
+  # The fake direnv blocks each .envrc: its status tells it, and its exec fails, as the
+  # real direnv exec does.
+  mkdir -p "$HOME/.local/bin"
+  printf '#!/usr/bin/env bash\nprintf "direnv %%s\\n" "$*" >>"$FAKE_LOG"\n[ "$1" != status ] || echo "Found RC allowed 1"\n[ "$1" != exec ] || { echo "direnv: error .envrc is blocked" >&2; exit 1; }\n' >"$HOME/.local/bin/direnv"
+  chmod +x "$HOME/.local/bin/direnv"
+  start_worker
+  : >"$REPO/.envrc"
+  close
+  [ "$status" -eq 0 ]
+  [ -z "$(calls "^direnv exec")" ]
+  [ "$(cat "$BATS_TEST_TMPDIR/teardown-ran")" = "$WT with git" ]
+  [ ! -e "$WT" ]
+  grep -q "direnv blocks $REPO/.envrc" "${REPORT%.md}-worktree-teardown.log"
+}
+
 @test "close deletes the branch when the default branch has all its commits" {
   start_worker
   close
@@ -132,6 +148,19 @@ resume_clear() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" resume-clea
   [ "$(cat "$BATS_TEST_TMPDIR/teardown-ran")" = "$WT with git" ]
   git -C "$REPO" show-ref -q --verify refs/heads/fix-login
   [[ "$stderr" == *"kept the worktree $WT: it has changes that are not committed"* ]]
+}
+
+@test "close keeps a worktree with ignored spec or plan files under docs/superpowers" {
+  start_worker
+  printf '**/docs/superpowers/\n' >"$WT/.gitignore"
+  git -C "$WT" add .gitignore
+  git -C "$WT" commit -q -m ignore
+  mkdir -p "$WT/app/docs/superpowers/plans"
+  printf 'plan\n' >"$WT/app/docs/superpowers/plans/p.md"
+  close
+  [ "$status" -eq 0 ]
+  [ -f "$WT/app/docs/superpowers/plans/p.md" ]
+  [[ "$stderr" == *"kept the worktree $WT: it has spec or plan files under docs/superpowers/."* ]]
 }
 
 @test "close keeps the worktree when make worktree-teardown fails" {
@@ -402,6 +431,8 @@ rebase_merge() {
 @test "close keeps a worktree that another worker of the card uses" {
   start_worker
   first=$W
+  # The first worker was cut: its line stays, and a new worker of the card starts.
+  end_workers
   start_worker
   [ "$W" != "$first" ]
   W=$first
@@ -491,4 +522,127 @@ rebase_merge() {
   [ "$status" -eq 0 ]
   [ -d "$WT" ]
   [ ! -e "$BATS_TEST_TMPDIR/teardown-ran" ]
+}
+
+# On 2026-12-07 a worker asked the start question, and the user closed its tab with no
+# answer: the orchestrator added the card and said "Nothing for you". close gives the open
+# question as an offer line, and the orchestrator asks it.
+QUESTION="Start a worker in ~/.workspace/board for Build the board app?"
+
+# offer_worker: start a worker whose report has the task, and give it a transcript.
+offer_worker() {
+  start_worker
+  printf '%s\n' 'RESULT: DONE' '## Vault changes' '1. New task: Build the board app' >"$REPORT"
+  SESSION=$(cut -f5 "$STATE/workers")
+  TRANSCRIPT="$HOME/.claude/projects/-tmp-repo/$SESSION.jsonl"
+  mkdir -p "$(dirname "$TRANSCRIPT")"
+  : >"$TRANSCRIPT"
+}
+
+user() {
+  jq -cn --arg t "$1" '{type: "user", isSidechain: false, message: {role: "user", content: $t},
+    origin: {kind: "human"}, promptSource: "typed"}' >>"$TRANSCRIPT"
+}
+
+said() {
+  jq -cn --arg t "$1" '{type: "assistant", isSidechain: false,
+    message: {role: "assistant", content: [{type: "text", text: $t}]}}' >>"$TRANSCRIPT"
+}
+
+offered() { grep '^offer: ' <<<"$output" || true; }
+
+@test "close gives an offer line after the session for a start question with no answer" {
+  offer_worker
+  user 'Board card (board garden): ...'
+  said $'The app needs a new repo.\n\n'"$QUESTION"
+  close
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "$SESSION" ]
+  [ "${lines[1]}" = "offer: repo=$HOME/.workspace/board title=Build the board app" ]
+  [ "${#lines[@]}" -eq 2 ]
+}
+
+@test "a reply in other words or a later worker text keeps the offer open" {
+  offer_worker
+  said "$QUESTION"
+  user 'what does it cost?'
+  said 'About 2 hours.'
+  user 'Stop hook feedback: the reply has a long sentence.'
+  said 'This card is done.'
+  close
+  [ "$(offered)" = "offer: repo=$HOME/.workspace/board title=Build the board app" ]
+}
+
+@test "a yes to the start question gives no offer line at the close" {
+  offer_worker
+  said "$QUESTION"
+  user 'yes'
+  run bash "$SKILL_DIR/dispatch.sh" report "$REPORT"
+  [[ "$output" == *"approved: policy=ask repo=$HOME/.workspace/board"* ]]
+  close
+  [ "$status" -eq 0 ]
+  [ -z "$(offered)" ]
+}
+
+@test "a no, card only or do not start gives no offer line" {
+  for reply in 'no' 'not now' 'nope, later' 'yes card only' "don't start it"; do
+    offer_worker
+    said "$QUESTION"
+    user "$reply"
+    close
+    [ "$status" -eq 0 ]
+    [ -z "$(offered)" ] || { echo "offered for: $reply"; return 1; }
+  done
+}
+
+@test "card only later in the worker cancels an open offer" {
+  offer_worker
+  said "$QUESTION"
+  user 'what does it cost?'
+  said 'About 2 hours.'
+  user 'ok, card only for now'
+  close
+  [ -z "$(offered)" ]
+}
+
+@test "an offer needs the task in the Vault changes of the report" {
+  offer_worker
+  printf 'RESULT: DONE\n' >"$REPORT"
+  said "$QUESTION"
+  close
+  [ "$status" -eq 0 ]
+  [ -z "$(offered)" ]
+}
+
+@test "a question that is not the last line, in a tool result, a prompt or with a relative repo gives no offer line" {
+  offer_worker
+  said $'Start a worker in ~/.workspace/board for Build the board app?\nShould I also close?'
+  jq -cn --arg t "$QUESTION" '{type: "user", message: {role: "user",
+    content: [{type: "tool_result", tool_use_id: "t1", content: $t}]}}' >>"$TRANSCRIPT"
+  user "$QUESTION"
+  said 'Start a worker in board for Build the board app?'
+  close
+  [ -z "$(offered)" ]
+}
+
+@test "an offer comes once for a session" {
+  offer_worker
+  said "$QUESTION"
+  key=$(printf '%s\t%s\t%s' "$SESSION" "$HOME/.workspace/board" 'Build the board app' | cksum | tr ' ' -)
+  mkdir -p "$STATE/approved/offer-$key"
+  close
+  [ "$status" -eq 0 ]
+  [ -z "$(offered)" ]
+}
+
+@test "an automatic or triage worker gives no offer line" {
+  for mode in auto triage; do
+    offer_worker
+    said "$QUESTION"
+    awk -F '\t' -v OFS='\t' -v m="$mode" '{ $2 = m; print }' "$STATE/workers" >"$STATE/w.tmp"
+    mv "$STATE/w.tmp" "$STATE/workers"
+    close
+    [ "$status" -eq 0 ]
+    [ -z "$(offered)" ] || { echo "offered for: $mode"; return 1; }
+  done
 }

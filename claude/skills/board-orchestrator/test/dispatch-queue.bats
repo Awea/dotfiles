@@ -20,7 +20,7 @@ setup() {
   done
   printf -- '# not a board\n' >"$OBSIDIAN_VAULT_PATH/Boards/notes.md"
   STATE="$XDG_STATE_HOME/board-orchestrator-hc"
-  mkdir -p "$STATE"
+  mkdir -p "$STATE" "$STATE/orchestrators"
   # The sender: the work orchestrator. The receiver: the garden orchestrator.
   rex_orchestrator "$O" work
   rex_garden
@@ -32,7 +32,7 @@ setup() {
 rex_garden() {
   fake_block session:fake-1 "$P" window:p-1 orchestrator claude
   rex_record_file "$P" '{"board":"garden","role":"orchestrator","rex_session":"session:fake-1","window":"window:p-1"}'
-  printf '%s\tgarden\n' "$P" >"$STATE/orchestrator-garden"
+  printf '%s\tgarden\n' "$P" >"$STATE/orchestrators/garden"
 }
 
 # rex_as_garden: the caller is the garden orchestrator $P.
@@ -67,7 +67,7 @@ sent_id() { basename "$(queue_files)" .json; }
 }
 
 @test "send queues the card ping with a receipt and types nothing (Rex)" {
-  printf '%s\twork\n' "$O" >"$STATE/orchestrator-work"
+  printf '%s\twork\n' "$O" >"$STATE/orchestrators/work"
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" send garden start "$CARD"
   [ "$status" -eq 0 ]
   [ -z "$(calls '^rex send ')" ]
@@ -77,7 +77,7 @@ sent_id() { basename "$(queue_files)" .json; }
 }
 
 @test "send queues the card when the orchestrator of the other board does not run (Rex)" {
-  rm "$STATE/orchestrator-garden"
+  rm "$STATE/orchestrators/garden"
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" send garden save "$CARD"
   [ "$status" -eq 0 ]
   [ "$output" = "send: $(sent_id) queued for garden. You get a line when its orchestrator has it." ]
@@ -216,6 +216,23 @@ sent_id() { basename "$(queue_files)" .json; }
   [ -z "$(find "$STATE/queue" -name '*.json')" ]
 }
 
+@test "send refuses a card whose project has another home board, and takes one with no note (Rex)" {
+  mkdir -p "$OBSIDIAN_VAULT_PATH/Projects"
+  printf -- '---\nboard: "[[Boards/work]]"\n---\n' >"$OBSIDIAN_VAULT_PATH/Projects/dotfiles.md"
+  printf '%s\n' $'- [ ] 🟢 **[dotfiles/zsh] Fix the login**' >"$CARD"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" send garden start "$CARD"
+  [ "$status" -eq 2 ]
+  [ "$stderr" = "dispatch: dotfiles is a project of the board work only: send no card of it to garden." ]
+  [ -z "$(queue_files)" ]
+  printf -- '---\nboard: garden\n---\n' >"$OBSIDIAN_VAULT_PATH/Projects/dotfiles.md"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" send garden start "$CARD"
+  [ "$status" -eq 0 ]
+  printf '%s\n' $'- [ ] 🟢 **[web] Fix the login**' >"$CARD"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" send garden start "$CARD"
+  [ "$status" -eq 0 ]
+  [ "$(queue_files | wc -l)" -eq 2 ]
+}
+
 @test "send takes only the instruction start or save (Rex)" {
   run --separate-stderr bash "$SKILL_DIR/dispatch.sh" send garden go "$CARD"
   [ "$status" -eq 2 ]
@@ -227,14 +244,14 @@ sent_id() { basename "$(queue_files)" .json; }
   rex_as_garden
   mkdir -p "$STATE/queue"
   printf '{}\n' >"$STATE/queue/x.json"
-  for id in ../x ../../orchestrator-garden 20990101-000000-cccccc/.. ''; do
+  for id in ../x ../../orchestrators/garden 20990101-000000-cccccc/.. ''; do
     run --separate-stderr bash "$SKILL_DIR/dispatch.sh" queue "$id" "$O"
     [ "$status" -eq 2 ] || { echo "queue $id"; return 1; }
     run --separate-stderr bash "$SKILL_DIR/dispatch.sh" queue-clear "$id"
     [ "$status" -eq 2 ] || { echo "queue-clear $id"; return 1; }
   done
   [ -f "$STATE/queue/x.json" ]
-  [ -f "$STATE/orchestrator-garden" ]
+  [ -f "$STATE/orchestrators/garden" ]
 }
 
 @test "send to a board with the slug of the own board is refused (Rex)" {

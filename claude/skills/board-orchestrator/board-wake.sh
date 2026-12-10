@@ -34,7 +34,7 @@ stamp="$pid $started"
 [ "$(cat "$dir/wake-stamp" 2>/dev/null)" != "$stamp" ] || exit 0
 printf '%s\n' "$stamp" >"$dir/wake-stamp"
 
-for f in "$(state_dir)"/orchestrator-*; do
+for f in "$(records_dir)"/*; do
   [ -f "$f" ] || continue
   board=$(cut -f2 "$f")
   [ -n "$board" ] || continue

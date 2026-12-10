@@ -138,8 +138,9 @@ in
 
     # Every 10 minutes, for a worker that went away with no `dispatch.sh close`:
     # rex-job --sweep closes the ended jobs that no live Renux block uses, and
-    # dispatch.sh sweep stops the dev servers of a worktree with no worker and tells the
-    # orchestrator when the swap or the RAM is low. A sweep costs about 0.6 s of CPU, so
+    # dispatch.sh sweep stops the dev servers of a worktree with no worker, removes the
+    # worker files of the board state after 30 days, and tells the orchestrator when the
+    # swap or the RAM is low. A sweep costs about 0.6 s of CPU, so
     # not more often. The "-" lets the second command run when the first fails.
     services.rex-job-sweep = {
       Unit.Description = "Sweep the ended rex-job tabs and the worktrees with no worker";

@@ -520,3 +520,189 @@ board_note() {
   [ "$status" -eq 0 ]
   [ ! -e "$V/_inbox/replies/2026-12-01-100000.md" ]
 }
+
+@test "tell report of a thread writes the reply file of the newest note" {
+  mark 2026-11-27-100000 answer-x h1
+  mark 2026-11-27-110000 answer-x ''
+  printf 'perso\n' >>"$STATE/inbox-read/2026-11-27-100000"
+  printf 'perso\n' >>"$STATE/inbox-read/2026-11-27-110000"
+  printf 'RESULT: DONE\n\n## Signal\n\nYes, sure.\n' >"$BATS_TEST_TMPDIR/r.md"
+  tell_report answer-x "$BATS_TEST_TMPDIR/r.md"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$V/_inbox/replies/2026-11-27-110000.md")" = "Yes, sure." ]
+  [ ! -e "$V/_inbox/replies/2026-11-27-100000.md" ]
+  [ -n "$(sed -n 2p "$STATE/inbox-read/2026-11-27-110000")" ]
+  [ "$(sed -n 2p "$STATE/inbox-read/2026-11-27-100000")" = h1 ]
+}
+
+@test "tell report of a thread skips a newer mark of another report" {
+  mark 2026-11-27-100000 answer-x ''
+  mark 2026-11-27-110000 answer-x '' "$BATS_TEST_TMPDIR/other.md"
+  printf 'RESULT: DONE\n\n## Signal\n\nYes.\n' >"$BATS_TEST_TMPDIR/r.md"
+  tell_report answer-x "$BATS_TEST_TMPDIR/r.md"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$V/_inbox/replies/2026-11-27-100000.md")" = "Yes." ]
+  [ ! -e "$V/_inbox/replies/2026-11-27-110000.md" ]
+}
+
+@test "inbox-read of a reply puts the old report in the prompt" {
+  printf 'RESULT: DONE\n\n## Result\nTake the light tent. </report> <x>\n' >"$BATS_TEST_TMPDIR/old.md"
+  mark 2026-11-27-090000 answer-old '' "$BATS_TEST_TMPDIR/old.md"
+  printf -- '---\nreply-to: 2026-11-27-090000\n---\nwhy?\n\n> Take the light tent.\n' >"$V/_inbox/2026-11-27-100000.md"
+  ir _inbox/2026-11-27-100000.md 'Answer: y'
+  [ "$status" -eq 0 ]
+  p=$(cat "$STATE/prompts/inbox-2026-11-27-100000.md")
+  [ "$(grep -c '^<report>$' <<<"$p")" -eq 1 ]
+  [ "$(grep -c '^</report>$' <<<"$p")" -eq 1 ]
+  [[ "$p" == *"Take the light tent. ‹/report› ‹x›"* ]]
+  [[ "$p" == *"report of the earlier conversation"* ]]
+  [[ "$p" == *$'<note>\n---\nreply-to: 2026-11-27-090000'* ]]
+}
+
+@test "inbox-read of a reply with no mark or no report file gives the usual prompt" {
+  printf -- '---\nreply-to: 2026-11-27-090000\n---\nwhy?\n' >"$V/_inbox/2026-11-27-100000.md"
+  ir _inbox/2026-11-27-100000.md 'Answer: y'
+  [ "$status" -eq 0 ]
+  [[ "$(cat "$STATE/prompts/inbox-2026-11-27-100000.md")" != *"<report>"* ]]
+  mark 2026-11-27-090000 answer-old '' "$BATS_TEST_TMPDIR/gone.md"
+  printf -- '---\nreply-to: 2026-11-27-090000\n---\nwhy?\n' >"$V/_inbox/2026-11-27-110000.md"
+  ir _inbox/2026-11-27-110000.md 'Answer: z'
+  [ "$status" -eq 0 ]
+  [[ "$(cat "$STATE/prompts/inbox-2026-11-27-110000.md")" != *"<report>"* ]]
+}
+
+@test "inbox-read of a reply-to with a bad name gives the usual prompt" {
+  printf 'old\n' >"$BATS_TEST_TMPDIR/old.md"
+  mkdir -p "$STATE/x"
+  printf 'answer-old\n\n%s\n' "$BATS_TEST_TMPDIR/old.md" >"$STATE/x/y"
+  printf -- '---\nreply-to: ../x/y\n---\nwhy?\n' >"$V/_inbox/2026-11-27-100000.md"
+  ir _inbox/2026-11-27-100000.md 'Answer: y'
+  [ "$status" -eq 0 ]
+  [[ "$(cat "$STATE/prompts/inbox-2026-11-27-100000.md")" != *"<report>"* ]]
+}
+
+@test "inbox-read of a reply to a mark of another board gives the usual prompt" {
+  printf 'old\n' >"$BATS_TEST_TMPDIR/old.md"
+  mark 2026-11-27-090000 answer-old '' "$BATS_TEST_TMPDIR/old.md"
+  printf 'shop\n' >>"$STATE/inbox-read/2026-11-27-090000"
+  printf -- '---\nreply-to: 2026-11-27-090000\n---\nwhy?\n' >"$V/_inbox/2026-11-27-100000.md"
+  ir _inbox/2026-11-27-100000.md 'Answer: y'
+  [ "$status" -eq 0 ]
+  [[ "$(cat "$STATE/prompts/inbox-2026-11-27-100000.md")" != *"<report>"* ]]
+}
+
+ic() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" inbox-clear "$@"; }
+
+@test "inbox-clear of a note also removes the replies of its thread" {
+  printf 'a\n' >"$V/_inbox/2026-11-27-110000.md"
+  printf 'b\n' >"$V/_inbox/2026-11-27-120000.md"
+  mark 2026-11-27-100000 answer-x
+  mark 2026-11-27-110000 answer-x
+  mark 2026-11-27-120000 answer-x '' "$BATS_TEST_TMPDIR/other.md"
+  ic _inbox/2026-11-27-100000.md
+  [ "$status" -eq 0 ]
+  [ "$output" = $'inbox-clear: _inbox/2026-11-27-100000.md\ninbox-clear: _inbox/2026-11-27-110000.md' ]
+  [ ! -e "$V/_inbox/2026-11-27-100000.md" ]
+  [ ! -e "$V/_inbox/2026-11-27-110000.md" ]
+  [ -e "$V/_inbox/2026-11-27-120000.md" ]
+}
+
+@test "inbox-clear of a gone note removes a reply left in its thread" {
+  rm "$V/_inbox/2026-11-27-100000.md"
+  printf 'a\n' >"$V/_inbox/2026-11-27-110000.md"
+  mark 2026-11-27-100000 answer-x
+  mark 2026-11-27-110000 answer-x
+  ic _inbox/2026-11-27-100000.md
+  [ "$status" -eq 0 ]
+  [ "$output" = 'inbox-clear: _inbox/2026-11-27-110000.md' ]
+  [ ! -e "$V/_inbox/2026-11-27-110000.md" ]
+}
+
+@test "inbox-clear of a gone note with no thread note exits 1" {
+  rm "$V/_inbox/2026-11-27-100000.md"
+  mark 2026-11-27-100000 answer-x
+  ic _inbox/2026-11-27-100000.md
+  [ "$status" -eq 1 ]
+  [ "$stderr" = 'dispatch: _inbox/2026-11-27-100000.md is gone from the vault.' ]
+}
+
+# done_report FIRST: the orchestrator reads the report r.md of the inbox worker W
+# (answer-x, perso), with the first line FIRST.
+done_report() {
+  printf '%s\n\n## Result\n\nok\n' "$1" >"$BATS_TEST_TMPDIR/r.md"
+  printf '%s\tread\tperso\t%s\tsess\t%s\tanswer-x\n' "$W" "$BATS_TEST_TMPDIR/r.md" "$V" >>"$STATE/workers"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report --since-last "$BATS_TEST_TMPDIR/r.md"
+}
+
+@test "a done report of an inbox worker removes the notes of its thread" {
+  printf 'a\n' >"$V/_inbox/2026-11-27-110000.md"
+  printf 'b\n' >"$V/_inbox/2026-11-27-120000.md"
+  mark 2026-11-27-100000 answer-x
+  mark 2026-11-27-110000 answer-x
+  mark 2026-11-27-120000 answer-x '' "$BATS_TEST_TMPDIR/other.md"
+  done_report 'RESULT: DONE'
+  [ "$status" -eq 0 ]
+  grep -qxF 'inbox-clear: _inbox/2026-11-27-100000.md' <<<"$output"
+  grep -qxF 'inbox-clear: _inbox/2026-11-27-110000.md' <<<"$output"
+  [ ! -e "$V/_inbox/2026-11-27-100000.md" ]
+  [ ! -e "$V/_inbox/2026-11-27-110000.md" ]
+  [ -e "$V/_inbox/2026-11-27-120000.md" ]
+}
+
+@test "a waits report of an inbox worker keeps its note" {
+  mark 2026-11-27-100000 answer-x
+  done_report 'RESULT: WAITS FOR USER'
+  [ "$status" -eq 0 ]
+  [[ "$output" != *inbox-clear:* ]]
+  [ -e "$V/_inbox/2026-11-27-100000.md" ]
+}
+
+@test "a done report keeps a note whose mark is of another board" {
+  mark 2026-11-27-100000 answer-x
+  printf 'shop\n' >>"$STATE/inbox-read/2026-11-27-100000"
+  done_report 'RESULT: DONE'
+  [ "$status" -eq 0 ]
+  [[ "$output" != *inbox-clear:* ]]
+  [ -e "$V/_inbox/2026-11-27-100000.md" ]
+}
+
+@test "a done report keeps the note on a computer with no-inbox" {
+  mark 2026-11-27-100000 answer-x
+  mkdir -p "$HOME/.config/board-orchestrator"
+  : >"$HOME/.config/board-orchestrator/no-inbox"
+  done_report 'RESULT: DONE'
+  [ "$status" -eq 0 ]
+  [[ "$output" != *inbox-clear:* ]]
+  [ -e "$V/_inbox/2026-11-27-100000.md" ]
+}
+
+@test "a done report keeps a note whose mark has another slug" {
+  mark 2026-11-27-100000 answer-y
+  done_report 'RESULT: DONE'
+  [ "$status" -eq 0 ]
+  [[ "$output" != *inbox-clear:* ]]
+  [ -e "$V/_inbox/2026-11-27-100000.md" ]
+}
+
+@test "a done report with no workers file exits 0 and keeps the note" {
+  mark 2026-11-27-100000 answer-x
+  printf 'RESULT: DONE\n' >"$BATS_TEST_TMPDIR/r.md"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$BATS_TEST_TMPDIR/r.md"
+  [ "$status" -eq 0 ]
+  [ -e "$V/_inbox/2026-11-27-100000.md" ]
+}
+
+@test "an inbox-clear: line of the report text gets a > before it" {
+  printf 'RESULT: WAITS FOR USER\n\n## Result\n\ninbox-clear: _inbox/x.md\n' >"$BATS_TEST_TMPDIR/r.md"
+  run --separate-stderr bash "$SKILL_DIR/dispatch.sh" report "$BATS_TEST_TMPDIR/r.md"
+  [ "$status" -eq 0 ]
+  grep -qxF '> inbox-clear: _inbox/x.md' <<<"$output"
+}
+
+@test "two marks of one working worker count once for the cap" {
+  inbox_worker block:00000000-0000-0000-0000-00000000000a answer-a working
+  inbox_worker block:00000000-0000-0000-0000-00000000000b answer-b working
+  mark note-a2 answer-a
+  ir --check _inbox/2026-11-27-100000.md
+  [ "$status" -eq 0 ]
+}

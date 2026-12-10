@@ -31,6 +31,8 @@ base_setup() {
   : >"$FAKE_LOG"
   unset OBSIDIAN_VAULT_PATH REX_BLOCK REX_SESSION REX_CLIENT BOARD_TERM BOARD BOARD_ROLE BOARD_NAME BOARD_ORCHESTRATOR \
     BOARD_TRUSTED_HOSTS BOARD_VM BOARD_VM_TRUSTED BOARD_SLUG
+  # The checkout of the tests is new: a sweep notice waits for no recent change of it.
+  export BOARD_NOTICE_SETTLE=0
 }
 
 setup() { base_setup; }
@@ -137,6 +139,17 @@ rex_setup() {
   export BOARD_REX_POLL=0
   unset REX_BLOCK REX_SESSION REX_CLIENT BOARD BOARD_ROLE BOARD_NAME BOARD_ORCHESTRATOR FAKE_REX_FAIL FAKE_REX_SEND_FAIL FAKE_REX_KILL_FAIL FAKE_REX_KILL_HUP FAKE_REX_KEY_FAIL
   mkdir -p "$FAKE_DIR/rex"
+}
+
+# end_workers: claude no longer runs in the worker blocks that start made: a shell is in
+# its place. start then gives the same card a new worker.
+end_workers() {
+  local rec b
+  for rec in "$XDG_STATE_HOME/board-orchestrator-hc/rex/"*.json; do
+    [ "$(jq -r .role "$rec" 2>/dev/null)" = worker ] || continue
+    b=${rec##*/}
+    cp "$SKILL_DIR/test/fixtures/rex/process-shell.json" "$FAKE_DIR/rex/process-${b%.json}.json"
+  done
 }
 
 # fake_block SESSION BLOCK WINDOW LABEL [claude|shell]: a live Rex block.

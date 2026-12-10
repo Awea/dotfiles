@@ -26,7 +26,7 @@ setup() {
   mkdir -p "$BOARD_RESOURCES_HOME/alpha"
   printf '{"mcpServers":{"forgejo":{"command":"forgejo-mcp"},"cloudflare-api":{"command":"cf"}}}\n' \
     >"$BOARD_RESOURCES_HOME/alpha/mcp.json"
-  printf '{"permissions":{"allow":["Bash(board-ro *)"],"deny":["Bash(pass show *)"]}}\n' \
+  printf '{"permissions":{"allow":["Bash(board-ro *)","mcp__cloudflare-api"],"deny":["Bash(pass show *)"]}}\n' \
     >"$BOARD_RESOURCES_HOME/alpha/settings.json"
   printf 'Triage the login cards.\n' >"$BATS_TEST_TMPDIR/p.md"
   rex_orchestrator "$RO" alpha
@@ -77,10 +77,13 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
     "Edit(/$REPO/**)" "Edit(/$OTHER/**)" "Edit(/$V/**)"; do
     has_rule deny "$rule"
   done
-  for rule in 'Bash(gh pr view*)' 'Bash(git log*)' 'Bash(git -C * log*)' "Read(/$V/**)" "Read(/$OTHER/**)"; do
+  for rule in 'Bash(gh pr view*)' 'Bash(gh pr diff*)' 'Bash(gh pr checks*)' 'Bash(gh repo view*)' \
+    "Bash($HOME/.claude/skills/board-orchestrator/gh-get.sh *)" 'Bash(~/.claude/skills/board-orchestrator/gh-get.sh *)' \
+    'Bash(git log*)' 'Bash(git -C * log*)' \
+    "Read(/$V/**)" "Read(/$OTHER/**)"; do
     has_rule allow "$rule"
   done
-  lacks_rule allow 'Bash(board-ro *)'
+  has_rule deny 'Bash(gh api*)'
   no_hooks
   lacks_arg --permission-mode
   lacks_arg --setting-sources
@@ -124,6 +127,7 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   has_arg "Read(/$HOME/.claude/skills/board-orchestrator/worker-rules.md)"
   [[ "$prompt" == *"You read only"* ]]
   [[ "$prompt" == *"A risk choice is the choice of the user"* ]]
+  [[ "$prompt" == *"Mark a guess as a guess"* ]]
   [[ "$prompt" == *"$OTHER"* ]]
   [[ "$prompt" != *"push policy of your card repo"* ]]
   [[ "$prompt" != *"Your git worktree"* ]]
@@ -170,6 +174,12 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   [[ "$prompt" == *"Claude refuses or asks for these calls"* ]]
 }
 
+@test "the read prompt gives gh-get.sh for a GitHub API read" {
+  start_read
+  wn_args
+  [[ "${RUN_ARGS[-1]}" == *"$HOME/.claude/skills/board-orchestrator/gh-get.sh PATH"* ]]
+}
+
 @test "the read worker settings deny the git calls that write a file or run a command" {
   start_read
   wn_args
@@ -181,7 +191,7 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   done
 }
 
-@test "a read worker in a board folder gets no notebook, no board allow rule and no login hook" {
+@test "a read worker in a board folder gets no notebook, no board allow rule but board-ro and no login hook" {
   printf '%s\n' "$BATS_TEST_TMPDIR" >"$BOARD_RESOURCES_HOME/alpha/roots"
   printf '%s\n' "$BATS_TEST_TMPDIR/notebooks" >"$BOARD_RESOURCES_HOME/alpha/notebooks"
   # REPO is in the folder of the board alpha: a task worker would get its notebooks.
@@ -192,8 +202,45 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   wn_args
   [[ "${RUN_ARGS[-1]}" != *"notebook"* ]]
   SETTINGS=$(worker_settings)
-  lacks_rule allow 'Bash(board-ro *)'
+  lacks_rule allow mcp__cloudflare-api
   no_hooks
+}
+
+@test "a read worker of a board with no settings.read.json gets the board-ro rule of settings.json only" {
+  start_read
+  [ "$status" -eq 0 ]
+  report=$(sed -n 2p <<<"$output")
+  wn_args
+  SETTINGS=$(worker_settings)
+  has_rule allow 'Bash(board-ro *)'
+  lacks_rule allow mcp__cloudflare-api
+  lacks_rule deny 'Bash(board-ro*)'
+  has_rule deny 'Bash(board-ro notebook*)'
+  jq -e '.env.BOARD_RESOURCES_BOARD == "alpha"' <<<"$SETTINGS"
+  [ "$(jq -c '.mcpServers | keys' "${report%.md}-mcp.json")" = '["forgejo"]' ]
+}
+
+@test "a read worker of a board whose settings.json has no board-ro rule gets no board-ro" {
+  printf '{"permissions":{"allow":["mcp__cloudflare-api","Bash(board-row *)"]}}\n' \
+    >"$BOARD_RESOURCES_HOME/alpha/settings.json"
+  start_read
+  [ "$status" -eq 0 ]
+  wn_args
+  SETTINGS=$(worker_settings)
+  has_rule deny 'Bash(board-ro*)'
+  lacks_rule allow 'Bash(board-row *)'
+}
+
+@test "a read worker gets a board-ro:* rule of settings.json" {
+  printf '{"permissions":{"allow":["Bash(board-ro:*)","Bash(board-row *)"]}}\n' \
+    >"$BOARD_RESOURCES_HOME/alpha/settings.json"
+  start_read
+  [ "$status" -eq 0 ]
+  wn_args
+  SETTINGS=$(worker_settings)
+  has_rule allow 'Bash(board-ro:*)'
+  lacks_rule allow 'Bash(board-row *)'
+  lacks_rule deny 'Bash(board-ro*)'
 }
 
 @test "a read worker gets the read rules of settings.read.json, their MCP servers and its board for board-ro" {
@@ -232,4 +279,57 @@ no_hooks() { [ "$(jq -c '.hooks' <<<"$SETTINGS")" = null ]; }
   [ "$(cut -f2 "$XDG_STATE_HOME/board-orchestrator-hc/cards")" = "answer-what-is-the-state-of-the-login-page
 answer-what-is-the-state-of-the-login-form" ]
   [ "$(cut -f1 "$XDG_STATE_HOME/board-orchestrator-hc/cards" | sort -u | wc -l)" -eq 2 ]
+}
+
+@test "a read worker of a board with no settings.read.json and no board-ro rule gets a warning and a prompt line" {
+  local line='board-ro is off for this board: do not run it. Write the live data that you could not read in the report.'
+  printf '{"permissions":{"allow":["mcp__cloudflare-api"]}}\n' >"$BOARD_RESOURCES_HOME/alpha/settings.json"
+  start_read
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *'dispatch: the board alpha has no settings.read.json and no board-ro rule in settings.json: the read worker gets no board-ro.'* ]]
+  wn_args
+  [[ "${RUN_ARGS[-1]}" == *"$line"* ]]
+  printf '{"permissions":{"allow":["Bash(board-ro *)"]}}\n' >"$BOARD_RESOURCES_HOME/alpha/settings.json"
+  start_read
+  [ "$status" -eq 0 ]
+  [[ "$stderr" != *'settings.read.json'* ]]
+  wn_args 2
+  [[ "${RUN_ARGS[-1]}" != *"board-ro is off"* ]]
+  printf '{"permissions":{"allow":["Bash(board-ro *)"]}}\n' >"$BOARD_RESOURCES_HOME/alpha/settings.read.json"
+  start_read
+  [ "$status" -eq 0 ]
+  [[ "$stderr" != *'settings.read.json'* ]]
+  wn_args 3
+  [[ "${RUN_ARGS[-1]}" != *"board-ro is off"* ]]
+}
+
+# bad_read_line TEXT: a read worker of a board whose settings.read.json holds TEXT gets a
+# warning and the board-ro is off line, also when settings.json has a board-ro rule.
+bad_read_line() {
+  printf '%s\n' "$1" >"$BOARD_RESOURCES_HOME/alpha/settings.read.json"
+  start_read
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *'settings.read.json is not a valid settings file: the worker gets no board-ro.'* ]]
+  wn_args
+  [[ "${RUN_ARGS[-1]}" == *'board-ro is off for this board: do not run it.'* ]]
+}
+
+@test "a read worker of a board with an empty settings.read.json gets the board-ro is off line" {
+  bad_read_line ''
+}
+
+@test "a read worker of a board whose settings.read.json is not valid JSON gets the board-ro is off line" {
+  bad_read_line '{bad'
+}
+
+@test "a read worker of a board whose settings.read.json has two values gets the board-ro is off line" {
+  bad_read_line '{} {}'
+}
+
+@test "a read worker of a board whose settings.read.json has an allow string gets the board-ro is off line" {
+  bad_read_line '{"permissions":{"allow":"Bash(board-ro *)"}}'
+}
+
+@test "a read worker of a board whose settings.read.json is not an object gets the board-ro is off line" {
+  bad_read_line '[]'
 }

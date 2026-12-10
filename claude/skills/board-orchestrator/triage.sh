@@ -227,6 +227,7 @@ triage_apply_run() {
 
 # The read calls of a triage worker. The repos and the state folder get a Read rule each.
 TRIAGE_ALLOW=('Bash(gh pr view*)' 'Bash(gh pr list*)' 'Bash(gh issue view*)' 'Bash(gh issue list*)'
+  'Bash(gh pr diff*)' 'Bash(gh pr checks*)' 'Bash(gh repo view*)'
   'Bash(git -C * fetch*)' 'Bash(git -C * log*)' 'Bash(git -C * show*)' 'Bash(git -C * merge-base*)'
   'Bash(git -C * ls-remote*)' 'Bash(git -C * worktree list*)' 'Bash(git -C * branch -r*)'
   'Bash(git -C * grep*)' 'Bash(git -C * rev-parse*)')
@@ -262,7 +263,9 @@ READ_GIT_ALLOW=('Bash(git fetch*)' 'Bash(git log*)' 'Bash(git show*)' 'Bash(git 
 # vault, CWD and the repos of BOARD, and edit none of them.
 read_only_settings() {
   local repo vault="" top rule
-  local -a allow=("${TRIAGE_ALLOW[@]}" "${READ_GIT_ALLOW[@]}" "Read(/$(state_dir)/**)")
+  # gh api is denied: gh-get.sh makes its GET reads.
+  local -a allow=("${TRIAGE_ALLOW[@]}" "${READ_GIT_ALLOW[@]}" "Read(/$(state_dir)/**)"
+    "Bash($HOME/.claude/skills/board-orchestrator/gh-get.sh *)" 'Bash(~/.claude/skills/board-orchestrator/gh-get.sh *)')
   local -a deny=("${GIT_PUSH_RULES[@]}" "${GH_FORGE_RULES[@]}" "${GH_MERGE_RULES[@]}"
     "${FORGEJO_FORGE_RULES[@]}" "${FORGE_PR_RULES[@]}" "${TRIAGE_DENY[@]}")
   # Each git write with -C also gets its plain form: a repo allow rule can take it.

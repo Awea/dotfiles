@@ -12,7 +12,7 @@ setup() {
   rex_setup
   T=$BATS_TEST_TMPDIR
   STATE="$XDG_STATE_HOME/board-orchestrator-hc"
-  mkdir -p "$STATE" "$HOME/.bin"
+  mkdir -p "$STATE" "$STATE/orchestrators" "$HOME/.bin"
   # The fake mem-top: --orphans prints the file orphans, --check prints the file check and
   # exits 1 when it exists, -n prints the file report.
   cat >"$HOME/.bin/mem-top" <<EOF
@@ -27,10 +27,10 @@ EOF
   # The orchestrator of garden in session:fake-1, of work in session:fake-2.
   fake_block session:fake-1 "$P" window:p-1 orchestrator claude
   rex_record_file "$P" '{"board":"garden","role":"orchestrator","rex_session":"session:fake-1","window":"window:p-1"}'
-  printf '%s\tgarden\n' "$P" >"$STATE/orchestrator-garden"
+  printf '%s\tgarden\n' "$P" >"$STATE/orchestrators/garden"
   fake_block session:fake-2 "$Q" window:q-1 orchestrator claude
   rex_record_file "$Q" '{"board":"work","role":"orchestrator","rex_session":"session:fake-2","window":"window:q-1"}'
-  printf '%s\twork\n' "$Q" >"$STATE/orchestrator-work"
+  printf '%s\twork\n' "$Q" >"$STATE/orchestrators/work"
   ROOT="$T/wts/repo/card-a"
   mkdir -p "$ROOT"
   # The teardown writes the folder it ran in, and stops the dev servers: mem-top then
@@ -197,4 +197,59 @@ fake_compose_sweep() {
   sweep session:fake-1
   [ "$status" -eq 0 ]
   [ "$(cat "$STATE/sweep/compose.log")" = "compose-sweep: removed the stack a of /x" ]
+}
+
+# old FILE...: make each FILE, with a time of 2020.
+old() {
+  local f
+  for f in "$@"; do
+    mkdir -p "$(dirname "$f")"
+    [ -e "$f" ] || : >"$f"
+    touch -t 202001010000 "$f"
+  done
+}
+
+@test "sweep removes the worker files of the state folder after 30 days" {
+  rm "$HOME/.bin/mem-top"
+  r=gone-card-20261101-101010-11-22
+  old "$STATE/$r.md" "$STATE/$r-worktree-setup.log" "$STATE/$r-mcp.json" \
+    "$STATE/said/$r.md" "$STATE/said/$r.md.waits" "$STATE/told/$r.md" "$STATE/read/s1/$r.md"
+  : >"$STATE/new-card-20261210-101010-11-22.md"
+  sweep
+  [ "$status" -eq 0 ]
+  [ ! -e "$STATE/$r.md" ]
+  [ ! -e "$STATE/$r-worktree-setup.log" ]
+  [ ! -e "$STATE/$r-mcp.json" ]
+  [ ! -e "$STATE/said/$r.md" ]
+  [ ! -e "$STATE/said/$r.md.waits" ]
+  [ ! -e "$STATE/told/$r.md" ]
+  [ ! -e "$STATE/read/s1" ]
+  [ -e "$STATE/new-card-20261210-101010-11-22.md" ]
+}
+
+@test "sweep keeps the old retros, the live files and the files of a worker in the workers file" {
+  rm "$HOME/.bin/mem-top"
+  r=kept-card-20261101-101010-11-22
+  printf 'block:x\ttask\tgarden\t%s/%s.md\ts1\t/x\tkept-card\n' "$STATE" "$r" >"$STATE/workers"
+  old "$STATE/retro-2026-11-01-sessions.md" "$STATE/$r.md" "$STATE/$r-fork-compact.log" \
+    "$STATE/said/$r.md" "$STATE/told/$r.md" "$STATE/workers" "$STATE/cards" \
+    "$STATE/questions-garden.jsonl" "$STATE/orchestrators/garden" "$STATE/notes.md" \
+    "$STATE/rex/old-card-20261101-101010-11-22.json"
+  sweep
+  [ "$status" -eq 0 ]
+  for f in "retro-2026-11-01-sessions.md" "$r.md" "$r-fork-compact.log" "said/$r.md" "told/$r.md" \
+    workers cards questions-garden.jsonl orchestrators/garden notes.md rex/old-card-20261101-101010-11-22.json; do
+    [ -e "$STATE/$f" ] || { echo "removed: $f"; return 1; }
+  done
+}
+
+@test "sweep keeps the old marks of a report that a VM worker wrote" {
+  rm "$HOME/.bin/mem-top"
+  r=vm-card-20261101-101010-11-22
+  old "$STATE/vm/$r.md" "$STATE/said/$r.md" "$STATE/said/$r.md.waits" "$STATE/told/$r.md"
+  sweep
+  [ "$status" -eq 0 ]
+  [ -e "$STATE/said/$r.md" ]
+  [ -e "$STATE/said/$r.md.waits" ]
+  [ -e "$STATE/told/$r.md" ]
 }

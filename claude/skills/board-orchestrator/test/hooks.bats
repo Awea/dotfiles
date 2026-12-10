@@ -555,7 +555,7 @@ logins() {
     printf '#!/usr/bin/env bash\n[ "$1" = check ] || exit 9\nprintf "%%s\\n" "%s"\nexit %s\n' "${2:-}" "$1" >"$bin/board-ro"
     chmod +x "$bin/board-ro"
   fi
-  PATH="$bin:/usr/bin:/bin" run bash "$SKILL_DIR/hooks/logins.sh" ${LOGINS_MODE:+"$LOGINS_MODE"} <<<'{"source":"startup"}'
+  BOARD_LOGINS_RETRY_WAIT=0 PATH="$bin:/usr/bin:/bin" run bash "$SKILL_DIR/hooks/logins.sh" ${LOGINS_MODE:+"$LOGINS_MODE"} <<<'{"source":"startup"}'
 }
 
 @test "logins says nothing when all logins work" {
@@ -586,6 +586,35 @@ logins() {
   LOGINS_MODE=auto logins 1 'db x: gpg: decryption failed: No secret key. Fix: run gpg-unlock'
   ctx=$(jq -r .hookSpecificOutput.additionalContext <<<"$output")
   [[ "$ctx" == *"run board-ro check again"* ]]
+}
+
+# flaky_logins OUT1 EXIT2 OUT2: a fake board-ro check that prints OUT1 and exits 1 at its
+# first run, then prints OUT2 and exits EXIT2.
+flaky_logins() {
+  local bin="$BATS_TEST_TMPDIR/fake-bin"
+  mkdir -p "$bin"
+  printf '#!/usr/bin/env bash\nf=%q\nif [ -e "$f" ]; then printf "%%s\\n" %q; exit %s; fi\n: >"$f"\nprintf "%%s\\n" %q\nexit 1\n' \
+    "$BATS_TEST_TMPDIR/ran" "$3" "$2" "$1" >"$bin/board-ro"
+  chmod +x "$bin/board-ro"
+  BOARD_LOGINS_RETRY_WAIT=0 PATH="$bin:/usr/bin:/bin" run bash "$SKILL_DIR/hooks/logins.sh" <<<'{"source":"startup"}'
+}
+
+@test "logins says nothing when the second check works" {
+  flaky_logins 'mcp aiven: timeout. Fix: x' 0 'board-ro check: all logins work'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "logins runs no second check that could pass the hook time-out" {
+  BOARD_CHECK_TIMEOUT=30 flaky_logins 'mcp aiven: timeout. Fix: x' 0 'board-ro check: all logins work'
+  [ "$status" -eq 0 ]
+  jq -e '.systemMessage | contains("mcp aiven: timeout")' <<<"$output"
+}
+
+@test "logins gives the lines of the second check when both fail" {
+  flaky_logins 'mcp aiven: timeout. Fix: x' 1 'db x: no secret key. Fix: run gpg-unlock'
+  [ "$status" -eq 0 ]
+  jq -e '.systemMessage | contains("db x: no secret key") and (contains("mcp aiven") | not)' <<<"$output"
 }
 
 @test "logins says nothing outside a board" {

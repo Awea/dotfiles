@@ -16,6 +16,12 @@ source_lib() { source "$SKILL_DIR/lib.sh"; }
   [ "$output" = fix-the-login ]
 }
 
+@test "note_name replaces each link character with a space" {
+  source_lib
+  run note_name 'Read back PR #1374: m/clan [x] | y^z \w'
+  [ "$output" = 'Read back PR 1374 m clan x y z w' ]
+}
+
 @test "new_uuid prints a lowercase UUID" {
   source_lib
   run new_uuid
@@ -36,6 +42,43 @@ source_lib() { source "$SKILL_DIR/lib.sh"; }
   run state_dir
   [ "$output" = "$XDG_STATE_HOME/board-orchestrator-hc" ]
   [ -d "$output" ]
+}
+
+@test "records_dir moves each old orchestrator record, and leaves the worker files" {
+  source_lib
+  st=$(state_dir)
+  printf 'block:o1\tgarden\n' >"$st/orchestrator-garden"
+  printf 'block:o2\tmy lab\n' >"$st/orchestrator-my-lab"
+  printf 'block:o3\tgarden\n' >"$st/orchestrator-fix-20261210-172035-1-2.md"
+  printf 'log\n' >"$st/orchestrator-fix-20261210-172035-1-2-direnv-wait.log"
+  printf 'block:o4\tgarden\n' >"$st/orchestrator-fix"
+  run records_dir
+  [ "$status" -eq 0 ]
+  [ "$output" = "$st/orchestrators" ]
+  [ "$(cat "$st/orchestrators/garden")" = $'block:o1\tgarden' ]
+  [ "$(cat "$st/orchestrators/my-lab")" = $'block:o2\tmy lab' ]
+  [ ! -e "$st/orchestrator-garden" ] && [ ! -e "$st/orchestrator-my-lab" ]
+  [ -f "$st/orchestrator-fix-20261210-172035-1-2.md" ]
+  [ -f "$st/orchestrator-fix-20261210-172035-1-2-direnv-wait.log" ]
+  [ -f "$st/orchestrator-fix" ]
+  [ "$(ls "$st/orchestrators")" = $'garden\nmy-lab' ]
+}
+
+@test "records_dir moves no record that a worker writes after the first move" {
+  source_lib
+  st=$(state_dir)
+  records_dir >/dev/null
+  printf 'block:w1\tgarden\n' >"$st/orchestrator-garden"
+  run records_dir
+  [ "$status" -eq 0 ]
+  [ -f "$st/orchestrator-garden" ]
+  [ ! -e "$st/orchestrators/garden" ]
+}
+
+@test "record_file is in records_dir" {
+  source_lib
+  run record_file "My Lab"
+  [ "$output" = "$(state_dir)/orchestrators/my-lab" ]
 }
 
 # --- Rex versions ---

@@ -54,8 +54,8 @@ do outside Rex.
   pane below. Only a check that asks for a password goes there.
 - Type one command at a time. For 3 or more steps, write one script in
   `~/.cache/claude-shown/<task>/` with `set -euxo pipefail`, link it in your reply, and
-  type the line that runs it. A deploy step of a board worker stays one command at a
-  time.
+  type the line that runs it. A board worker runs its deploy steps with deploy-run
+  (worker-rules.md, section Deploy steps).
 - Run `~/.bin/rex-pane type <pane> '<command>' && ~/.bin/rex-pane wait <pane>` as one
   background Bash call. Then end your turn with "I wait for you to run it in the pane
   below." type types one line with no Enter, only in a pane at a shell prompt. Never
