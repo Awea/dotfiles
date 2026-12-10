@@ -69,9 +69,10 @@ in
     # Renux.app goes to ~/Applications/Home Manager Apps, so Spotlight finds it.
     inputs.self.packages.${system}.renux
     # The picture view of the Renux file peek (bin.symlink/picture-view): python3 with
-    # Pillow, and mcat to render an svg, or a mermaid diagram when mermaid-cli is not here.
+    # Pillow and pillow-heif (.heic photos), and mcat to render an svg, or a mermaid
+    # diagram when mermaid-cli is not here.
     (writeShellScriptBin "picture-view-python" ''
-      exec ${python3.withPackages (ps: [ ps.pillow ])}/bin/python3 "$@"
+      exec ${python3.withPackages (ps: [ ps.pillow ps.pillow-heif ])}/bin/python3 "$@"
     '')
     mcat
     # The use flake of direnv: config/direnv/direnvrc sources its direnvrc from

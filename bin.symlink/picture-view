@@ -30,10 +30,11 @@
 # A .mmd file goes through mermaid-cli (mmdc, scale 3, white background), else through
 # mcat (1x, a lower quality). An svg goes through mcat. The PNG is cached in
 # PICTURE_VIEW_CACHE (default ~/.cache/picture-view) by the SHA-256 of the file. Pillow
-# opens the other pictures as they are. A transparent part shows white. MMDC_BIN and MCAT_BIN are the commands
-# (default mmdc and mcat).
+# opens the other pictures as they are, turned as their EXIF says. A transparent part shows
+# white. MMDC_BIN and MCAT_BIN are the commands (default mmdc and mcat).
 #
-# picture-view-python is python3 with Pillow, from config/nix/home.nix.
+# picture-view-python is python3 with Pillow and pillow-heif (.heic), from
+# config/nix/home.nix.
 # Exit 1: the file cannot be shown. Exit 2: a usage error.
 
 import base64
@@ -57,7 +58,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from PIL import Image
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+try:
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+    HEIF = True
+except ImportError:
+    HEIF = False
 
 MAX_SCALE = 4.0
 STEP = 1.25
@@ -210,18 +219,29 @@ def _cache_dir():
 def _convert(tool, argv, src, out, stdout_to_file):
     tmp = out.with_name(f"{out.stem}.{os.getpid()}.tmp.png")
     cmd = [a if a != "OUT" else str(tmp) for a in argv]
+    # The finally also removes tmp after a TERM or a HUP in the render.
     try:
-        with open(tmp, "wb") if stdout_to_file else open(os.devnull, "wb") as sink:
-            done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.PIPE, timeout=120)
-    except (OSError, subprocess.TimeoutExpired) as e:
+        try:
+            with open(tmp, "wb") if stdout_to_file else open(os.devnull, "wb") as sink:
+                done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.PIPE, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise ConvertError(f"{tool} failed: {e}") from e
+        if done.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+            err = "\n".join(error_lines(done.stderr.decode(errors="replace"))[-20:])
+            raise ConvertError(f"{tool} could not render {src.name}" + (f":\n{err}" if err else ""))
+        tmp.replace(out)
+        return out
+    finally:
         tmp.unlink(missing_ok=True)
-        raise ConvertError(f"{tool} failed: {e}") from e
-    if done.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
-        tmp.unlink(missing_ok=True)
-        err = "\n".join(done.stderr.decode(errors="replace").strip().splitlines()[-20:])
-        raise ConvertError(f"{tool} could not render {src.name}" + (f":\n{err}" if err else ""))
-    tmp.replace(out)
-    return out
+
+
+# A line of a JavaScript stack trace: "    at f (file:///x.js:1:2)" or "f (https://x/y.mjs:1:2)".
+STACK_LINE = re.compile(r"^\s+at |\((?:file|https?)://\S*:\d+:\d+\)$")
+
+
+def error_lines(text):
+    """The lines of an error text, with no empty line and no stack trace line."""
+    return [line for line in text.strip().splitlines() if line.strip() and not STACK_LINE.search(line)]
 
 
 def png_for(path: Path, status: Callable[[str], None]) -> Path:
@@ -271,9 +291,10 @@ def kitty_frame(png: bytes, cols: int, rows: int, image_id=1, drop=None, extra=b
 
 
 def restore() -> bytes:
-    """Delete the images, stop the mouse report, show the cursor, leave the alt screen."""
+    """End a synchronized output that a kill cut, delete the images, stop the mouse report,
+    show the cursor, leave the alt screen."""
     return (
-        b"\x1b_Ga=d,d=I,i=1,q=2\x1b\\\x1b_Ga=d,d=I,i=2,q=2\x1b\\"
+        b"\x1b[?2026l\x1b_Ga=d,d=I,i=1,q=2\x1b\\\x1b_Ga=d,d=I,i=2,q=2\x1b\\"
         b"\x1b[?1002l\x1b[?1006l\x1b[?25h\x1b[?1049l"
     )
 
@@ -372,17 +393,26 @@ def status_text(name, scale, note=None):
 
 
 class Screen:
-    def __init__(self, fd, name):
+    def __init__(self, fd, name, ioctl=_winsize, ask=_ask_cell):
         self.fd = fd
         self.name = name
         self.image = None  # the Kitty image on screen: 1, 2 or none yet
         self.note = None  # the result of the last copy, in place of the help
+        self.ioctl = ioctl
+        # A pane with no pixel size asks the terminal once: the answer reads the input.
+        self.answer = []
+        self._ask = ask
         self.measure()
 
+    def ask(self, fd):
+        if not self.answer:
+            self.answer.append(self._ask(fd))
+        return self.answer[0]
+
     def measure(self):
-        rows, cols, _, _ = _winsize(self.fd)
+        rows, cols, _, _ = self.ioctl(self.fd)
         self.cols, self.rows = max(1, cols), max(2, rows)
-        self.cw, self.ch = cell_size(self.fd)
+        self.cw, self.ch = cell_size(self.fd, self.ioctl, self.ask)
 
     @property
     def area(self):
@@ -411,10 +441,17 @@ class Screen:
 
 
 def load(png):
-    """The picture in RGB. A transparent part shows white, as on a page: an svg or a mcat
-    render of a diagram has a clear background and dark lines."""
-    with Image.open(png) as im:
+    """The picture in RGB, turned as its EXIF says. A transparent part shows white, as on a
+    page: an svg or a mcat render of a diagram has a clear background and dark lines."""
+    try:
+        opened = Image.open(png)
+    except UnidentifiedImageError:
+        if not HEIF and png.suffix.lower() in (".heic", ".heif"):
+            raise ValueError("a .heic needs pillow-heif: run home-manager switch") from None
+        raise
+    with opened as im:
         im.load()
+        ImageOps.exif_transpose(im, in_place=True)
         if "A" in im.mode or "transparency" in im.info:
             rgba = im.convert("RGBA")
             return Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
@@ -542,10 +579,20 @@ def wait_quit(fd):
             return
 
 
+def prepare(path, screen):
+    """The PNG of path and its picture. The pane is measured again after the render: a
+    resize during the render comes before the signal handler."""
+    if not path.is_file():
+        raise ConvertError(f"no such file: {path}")
+    png = png_for(path, lambda t: screen.text([t + " …"]))
+    img = load(png)
+    screen.measure()
+    return png, img
+
+
 def run(path, fd, screen):
     try:
-        png = png_for(path, lambda t: screen.text([t + " …"]))
-        img = load(png)
+        png, img = prepare(path, screen)
     except (ConvertError, OSError, ValueError, Image.DecompressionBombError) as e:
         screen.text([f"picture-view: cannot show {path.name}:", *str(e).splitlines(), "", "Press q to quit."])
         wait_quit(fd)
@@ -598,7 +645,7 @@ def run(path, fd, screen):
 
 
 def main(argv):
-    if len(argv) != 2 or not Path(argv[1]).is_file():
+    if len(argv) != 2:
         print("usage: picture-view PATH", file=sys.stderr)
         return 2
     path = Path(argv[1])

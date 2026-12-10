@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -195,6 +196,79 @@ class PngTest(unittest.TestCase):
         self.assertIn("Parse error on line 2", str(caught.exception))
         self.assertEqual(list(self.cache.glob("*.png")), [])
 
+    def test_a_failed_render_shows_the_error_with_no_stack_trace(self):
+        os.environ["MMDC_BIN"] = fake(
+            self.tmp / "mmdc",
+            "cat >&2 <<'E'\n"
+            "\n"
+            "Error: Parse error on line 3:\n"
+            "...raph TD  A-->  B[[[\n"
+            "---------------------^\n"
+            "Expecting 'TAGEND', 'STR', got 'SQS'\n"
+            "Parser.parseError (https://x.invalid/mermaid/chunk.mjs:1523:21)\n"
+            "    at #evaluate (file:///nix/store/x/ExecutionContext.js:402:19)\n"
+            "    at async renderMermaid (file:///nix/store/x/index.js:480:22)\n"
+            "E\nexit 1\n",
+        )
+        with self.assertRaises(pv.ConvertError) as caught:
+            pv.png_for(self.mmd(), self.status)
+        self.assertEqual(
+            str(caught.exception).splitlines(),
+            ["mmdc could not render flow.mmd:", "Error: Parse error on line 3:", "...raph TD  A-->  B[[[",
+             "---------------------^", "Expecting 'TAGEND', 'STR', got 'SQS'"],
+        )
+
+    def test_a_kill_during_a_render_leaves_no_temp_file(self):
+        os.environ["MMDC_BIN"] = fake(self.tmp / "mmdc", "exit 0\n")
+
+        def killed(cmd, **kw):
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"half")
+            raise SystemExit(1)
+
+        with mock.patch.object(pv.subprocess, "run", killed), self.assertRaises(SystemExit):
+            pv.png_for(self.mmd(), self.status)
+        self.assertEqual(list(self.cache.iterdir()), [])
+
+    def test_a_phone_jpeg_turns_as_its_exif_says(self):
+        jpg = self.tmp / "phone.jpg"
+        exif = Image.Exif()
+        exif[0x0112] = 6  # Orientation: turn 90 degrees clockwise to show.
+        Image.new("RGB", (8, 4), "red").save(jpg, format="JPEG", exif=exif)
+        self.assertEqual(pv.load(jpg).size, (4, 8))
+
+    def test_a_heic_with_no_heif_plugin_tells_what_to_install(self):
+        heic = self.tmp / "photo.heic"
+        heic.write_bytes(b"\0\0\0\x18ftypheic")
+        with mock.patch.object(pv, "HEIF", False), self.assertRaises(ValueError) as caught:
+            pv.load(heic)
+        self.assertIn("pillow-heif", str(caught.exception))
+
+    def test_a_missing_file_is_a_message_in_the_pane(self):
+        with self.assertRaises(pv.ConvertError) as caught:
+            pv.prepare(self.tmp / "gone.png", RenderScreen())
+        self.assertEqual(str(caught.exception), f"no such file: {self.tmp / 'gone.png'}")
+
+    def test_prepare_measures_the_pane_again_after_the_render(self):
+        os.environ["MMDC_BIN"] = fake(
+            self.tmp / "mmdc",
+            'while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\n'
+            f'cp "{self.png}" "$out"\n',
+        )
+        screen = RenderScreen()
+        pv.prepare(self.mmd(), screen)
+        self.assertEqual(screen.said, ["text Rendering the diagram …", "measure"])
+
+
+class RenderScreen:
+    def __init__(self):
+        self.said = []
+
+    def text(self, lines):
+        self.said.append("text " + " ".join(lines))
+
+    def measure(self):
+        self.said.append("measure")
+
 
 class TerminalTest(unittest.TestCase):
     def test_kitty_frame_chunks(self):
@@ -267,7 +341,7 @@ class TerminalTest(unittest.TestCase):
     def test_restore_sequence(self):
         self.assertEqual(
             pv.restore(),
-            b"\x1b_Ga=d,d=I,i=1,q=2\x1b\\\x1b_Ga=d,d=I,i=2,q=2\x1b\\"
+            b"\x1b[?2026l\x1b_Ga=d,d=I,i=1,q=2\x1b\\\x1b_Ga=d,d=I,i=2,q=2\x1b\\"
             b"\x1b[?1002l\x1b[?1006l\x1b[?25h\x1b[?1049l",
         )
 
@@ -280,6 +354,17 @@ class TerminalTest(unittest.TestCase):
 
     def test_cell_size_fallback(self):
         self.assertEqual(pv.cell_size(0, ioctl=lambda fd: (24, 80, 0, 0), ask=lambda fd: None), (10, 20))
+
+    def test_a_pane_with_no_pixel_size_asks_the_cell_size_once(self):
+        asked = []
+
+        def ask(fd):
+            asked.append(fd)
+            return b"\x1b[6;22;11t"
+
+        screen = pv.Screen(0, "a.png", ioctl=lambda fd: (24, 80, 0, 0), ask=ask)
+        screen.measure()
+        self.assertEqual((screen.cw, screen.ch, len(asked)), (11, 22, 1))
 
 
 class Screen:
@@ -563,7 +648,7 @@ class CopyTest(unittest.TestCase):
 class MainTest(unittest.TestCase):
     def test_usage_error(self):
         self.assertEqual(pv.main(["picture-view"]), 2)
-        self.assertEqual(pv.main(["picture-view", "/no/such/file.png"]), 2)
+        self.assertEqual(pv.main(["picture-view", "a.png", "b.png"]), 2)
 
 
 if __name__ == "__main__":
