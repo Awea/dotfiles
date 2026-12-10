@@ -223,7 +223,7 @@ cmd_list() {
 }
 
 cmd_notebook() {
-  [ $# -eq 1 ] || usage
+  if [ $# -ne 1 ] || [[ $1 == -* ]]; then usage; fi
   local topic=$1 dir slug file
   need_board
   dir=$(board_notebooks "$board") || die "the board $board has no notebooks folder"
@@ -521,6 +521,14 @@ cmd_check() {
   printf 'board-ro check: all logins work (%s MCP servers, %s databases, %s TzKT logins)\n' "$nm" "$nd" "$nt"
 }
 
+for a in "$@"; do
+  case $a in
+    -h | --help)
+      sed -n '2,/^#$/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'
+      exit 0
+      ;;
+  esac
+done
 [ $# -ge 1 ] || usage
 cmd=$1
 shift

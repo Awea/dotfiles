@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
 
+bats_require_minimum_version 1.5.0
 load helper
 
 setup() {
@@ -201,6 +202,25 @@ setup() {
   cd "$HOME/ws/beta"
   run board-ro notebook topic
   [ "$status" -eq 2 ]
+}
+
+@test "-h or --help anywhere prints the help and exits 0" {
+  cd "$HOME/ws/alpha"
+  for args in -h --help 'notebook --help' 'sql db1 -h'; do
+    run --separate-stderr board-ro $args
+    [ "$status" -eq 0 ]
+    [[ "$output" == "Read the live data of the board of the current folder"* ]]
+    [[ "$output" == *"Exit 2: no board, an unknown database or a wrong use." ]]
+  done
+  [ -z "$(ls "$HOME/ws/alpha/notebooks" 2>/dev/null)" ]
+}
+
+@test "notebook refuses a topic that starts with a dash" {
+  cd "$HOME/ws/alpha"
+  run --separate-stderr board-ro notebook -x
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == "usage: "* ]]
+  [ -z "$(ls "$HOME/ws/alpha/notebooks" 2>/dev/null)" ]
 }
 
 @test "an unknown command exits 2 with the usage" {

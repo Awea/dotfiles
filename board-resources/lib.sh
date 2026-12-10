@@ -121,9 +121,10 @@ board_notebooks() {
 }
 
 # with_timeout SECS CMD...: run CMD, stop it and its children with TERM after SECS
-# seconds. Exit 124 on a time-out, else the exit of CMD. Pure bash: macOS has no timeout
-# command. The caller must not ignore TERM: the watcher then can miss the TERM of a fast
-# CMD and give 124 after SECS.
+# seconds, and with KILL WITH_TIMEOUT_KILL_AFTER whole seconds later (5, as mcp-keep) when
+# CMD ignores the TERM. Exit 124 on a time-out, else the exit of CMD. Pure bash: macOS
+# has no timeout command. The caller must not ignore TERM: the watcher then can miss the
+# TERM of a fast CMD and give 124 after SECS.
 with_timeout() {
   local secs=$1 pid watcher status=0 w=0 m=${-//[^m]/}
   shift
@@ -133,17 +134,23 @@ with_timeout() {
   "$@" &
   pid=$!
   [ -n "$m" ] || set +m
-  # The watcher kills its sleep when it gets TERM, so no sleep keeps an output open. It
-  # exits 1 once the time is up, also when it gets TERM after that: CMD can end from the
-  # TERM of the watcher before the watcher exits.
+  # The watcher kills its sleep when it gets TERM, so no sleep keeps an output open. Once
+  # the time is up, it ignores TERM and exits 1: CMD can end from the TERM of the watcher
+  # before the watcher exits, and a child of CMD can ignore the TERM and live on.
   (
     fired=0
-    trap 'kill "$s" 2>/dev/null; exit "$fired"' TERM
+    trap '[ "$fired" -eq 1 ] || { kill "$s" 2>/dev/null; exit 0; }' TERM
     sleep "$secs" &
     s=$!
     wait "$s"
     fired=1
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    n=$((${WITH_TIMEOUT_KILL_AFTER:-5} * 20))
+    while [ "$n" -gt 0 ] && { kill -0 -- "-$pid" || kill -0 "$pid"; } 2>/dev/null; do
+      sleep 0.05
+      n=$((n - 1))
+    done
+    [ "$n" -gt 0 ] || kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null
     exit 1
   ) >/dev/null 2>&1 &
   watcher=$!

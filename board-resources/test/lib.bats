@@ -231,3 +231,18 @@ home_of() {
   [ -z "$out" ]
   [ $((SECONDS - start)) -lt 3 ]
 }
+
+@test "with_timeout kills a command that ignores TERM" {
+  start=$SECONDS
+  WITH_TIMEOUT_KILL_AFTER=1 run with_timeout 1 bash -c 'trap "" TERM; sleep 10'
+  [ "$status" -eq 124 ]
+  [ $((SECONDS - start)) -lt 5 ]
+}
+
+@test "with_timeout kills a child that ignores TERM after the command ends" {
+  start=$SECONDS
+  out=$(WITH_TIMEOUT_KILL_AFTER=1 with_timeout 1 bash -c '(trap "" TERM; sleep 6; echo late) & wait') || code=$?
+  [ "$code" -eq 124 ]
+  [ -z "$out" ]
+  [ $((SECONDS - start)) -lt 4 ]
+}
