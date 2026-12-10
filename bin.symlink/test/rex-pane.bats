@@ -415,9 +415,33 @@ pane_below() {
     # shellcheck disable=SC2086 # the words of the case
     run "$RP" $a
     [ "$status" -eq 2 ]
-    [[ "$output" == *"usage: rex-pane"* ]]
+    [[ "$output" == *"usage: rex-pane"*" | shell DIR | "* ]]
   done
   [ ! -s "$FAKE_LOG" ]
+}
+
+# split_answers CODE: a rex that runs the shell CODE for a split, and the fake rex for the
+# other calls.
+split_answers() {
+  local wrap="$BATS_TEST_TMPDIR/split-rex"
+  # shellcheck disable=SC2016 # the wrapper expands $1, not this shell
+  printf '#!/usr/bin/env bash\nif [ "$1" = split ]; then %s; fi\nexec %q "$@"\n' "$1" "$REX_BIN" >"$wrap"
+  chmod +x "$wrap"
+  export REX_BIN="$wrap"
+}
+
+@test "shell exits 1 when the split of Rex fails" {
+  split_answers 'exit 1'
+  run "$RP" shell "$BATS_TEST_TMPDIR"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"rex-pane: Rex fails: no pane opened"* ]]
+}
+
+@test "shell exits 1 when the split of Rex gives no block ID" {
+  split_answers "echo '{}'; exit 0"
+  run "$RP" shell "$BATS_TEST_TMPDIR"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"rex-pane: Rex gives no block ID: see rex-pane ls"* ]]
 }
 
 @test "shell exits 1 outside Renux and when Rex fails" {
