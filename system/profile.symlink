@@ -1,6 +1,9 @@
-# ~/.profile: login shells read it. On Linux the desktop session (gdm Xsession)
-# reads it too, and the Rex server takes the PATH of that session. So a `bash -c` job
-# in Rex gets the PATH set here. macOS GUI apps and launchd do not read this file.
+# ~/.profile: a bash or sh login shell reads it, for example a `rex run --shell bash`
+# job. On Linux the desktop session (gdm Xsession) reads it too. The Rex server gets the
+# PATH of that session only when systemd starts it from rex.socket after the login. With
+# linger on, it often starts at boot, with no ~/.local/bin. A Rex job runs through a zsh
+# login shell by default: ~/.zshenv sets its PATH, not this file. macOS GUI apps and
+# launchd do not read this file.
 
 # bash: read ~/.bashrc
 if [ -n "$BASH_VERSION" ] && [ -f "$HOME/.bashrc" ]; then
@@ -16,9 +19,10 @@ if [ -d "$HOME/.local/bin" ]; then
   PATH="$HOME/.local/bin:$PATH"
 fi
 
-# asdf: a job finds mix, bats and the other asdf tools. The shims go at the end: the
-# whole desktop session reads this file, and ~/.tool-versions sets no global ruby, so the
-# system ruby must stay first. An interactive zsh puts the shims first (system/path.zsh).
+# asdf: a bash login job finds mix, bats and the other asdf tools. The shims go at the
+# end: the whole desktop session reads this file, and ~/.tool-versions sets no global
+# ruby, so the system ruby must stay first. An interactive zsh puts the shims first
+# (system/path.zsh).
 ASDF_DATA_DIR="${ASDF_DATA_DIR:-$HOME/.asdf}"
 export ASDF_DATA_DIR
 case ":$PATH:" in
