@@ -317,3 +317,20 @@ vm_setup() {
   [[ "$stderr" == *"rex host sandbox-demo-01: down"* ]]
   [[ "$stderr" == *"dispatch: the host sandbox-demo-01 does not answer: the worker starts on the laptop." ]]
 }
+
+@test "deploy_policy reads the repo settings through lib.sh" {
+  source_lib
+  mkdir -p "$BATS_TEST_TMPDIR/repo/.claude"
+  printf '{"permissions":{"allow":["Bash(deploy-run --yes *)"]}}\n' >"$BATS_TEST_TMPDIR/repo/.claude/settings.json"
+  run deploy_policy "$BATS_TEST_TMPDIR/repo"
+  [ "$status" -eq 0 ]
+  [ "$output" = allow ]
+}
+
+@test "lib.sh loads with no deploy-policy helper, as in the skill copy of a VM" {
+  mkdir -p "$BATS_TEST_TMPDIR/copy"
+  cp "$SKILL_DIR"/*.sh "$BATS_TEST_TMPDIR/copy/"
+  run bash -c 'set -euo pipefail; source "$1/lib.sh"; echo loaded' _ "$BATS_TEST_TMPDIR/copy"
+  [ "$status" -eq 0 ]
+  [ "$output" = loaded ]
+}

@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+
+# Run the deploy steps of a file, after one confirm of the user. A board worker writes
+# the steps, types the deploy-run line in the pane below, and the user presses Enter,
+# reads the list and answers y.
+#
+#   Usage: deploy-run [--from N] [--yes] FILE
+#
+# FILE has one step on each line. A blank line and a # line are no step. A # line right
+# before a step is the title of the step. Each step runs with bash -c in the folder of
+# the call, so a cd or a variable of a step does not carry to the next step: use
+# make -C, git -C or a subshell.
+#
+# deploy-run reads FILE once. It shows the steps, then asks "Run steps N to M? [y/N]".
+# The steps that run come from that copy: a change of FILE after the read changes
+# nothing. The answer comes from /dev/tty, never from stdin, so that a pipe such as
+# echo y | deploy-run cannot confirm. No option or env var changes this. A step keeps the
+# stdin of deploy-run, so it can ask for a password.
+#
+# deploy-run stops at the first step that fails, prints the restart line
+# deploy-run --from N FILE, and exits with the exit code of that step. It appends a
+# header line and the output of the steps to FILE.log.
+#
+# --from N: start at step N.
+# --yes: no confirm. Only for a worker in a repo with the allow deploy policy
+# (lib/deploy-policy.sh), and only in a checkout with no change to a tracked file whose
+# HEAD is the HEAD of the remote origin (git ls-remote): the deploy then runs merged
+# code. The policy comes from the main checkout of the folder of the call, not from a
+# worktree that a worker can edit, and not from the GIT_DIR of the env. The check covers
+# the folder of the call only: --yes trusts each command of FILE, also a command that
+# acts on another repo or host.
+#
+# Exit 0: all steps ran. Exit 1: the user did not answer y. Exit 2: a usage error, no
+# step in FILE, no terminal for the confirm, or a refused --yes. Else the exit code of
+# the step that failed.
+
+set -uo pipefail
+
+# shellcheck source=SCRIPTDIR/lib/deploy-policy.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/deploy-policy.sh"
+
+say() { printf 'deploy-run: %s\n' "$*" >&2; }
+usage() {
+  say "usage: deploy-run [--from N] [--yes] FILE"
+  exit 2
+}
+refuse() {
+  say "refused: $*"
+  exit 2
+}
+
+from=1 yes="" file=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --from)
+      [ $# -ge 2 ] || usage
+      from=$2
+      shift 2
+      ;;
+    --yes)
+      yes=1
+      shift
+      ;;
+    --)
+      shift
+      [ $# -eq 1 ] && [ -z "$file" ] || usage
+      file=$1
+      shift
+      ;;
+    -*) usage ;;
+    *)
+      [ -z "$file" ] || usage
+      file=$1
+      shift
+      ;;
+  esac
+done
+[ -n "$file" ] || usage
+if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+  say "cannot read $file"
+  exit 2
+fi
+
+steps=() titles=() title=""
+while IFS= read -r line || [ -n "$line" ]; do
+  line=${line%$'\r'}
+  bare=${line#"${line%%[![:space:]]*}"}
+  if [ -z "$bare" ]; then
+    title=""
+  elif [ "${bare#\#}" != "$bare" ]; then
+    title=${bare#\#}
+    title=${title#"${title%%[![:space:]]*}"}
+  else
+    steps+=("$line")
+    titles+=("$title")
+    title=""
+  fi
+done <"$file"
+
+last=${#steps[@]}
+if [ "$last" -eq 0 ]; then
+  say "no step in $file"
+  exit 2
+fi
+if ! [[ "$from" =~ ^[0-9]+$ ]] || [ "$from" -lt 1 ] || [ "$from" -gt "$last" ]; then
+  say "--from needs a step number from 1 to $last"
+  exit 2
+fi
+
+if [ -n "$yes" ]; then
+  # GIT_DIR and the other repo vars of the env could name another checkout than the
+  # folder of the call.
+  # shellcheck disable=SC2046 # one name on each line
+  unset $(git rev-parse --local-env-vars)
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || refuse "not in a git checkout"
+  common=$(git rev-parse --path-format=absolute --git-common-dir) || refuse "no git folder"
+  [ "$(basename "$common")" = .git ] || refuse "no main checkout for $common"
+  main=$(dirname "$common")
+  policy=$(deploy_policy "$main") || refuse "the settings of $main are not valid JSON"
+  [ "$policy" = allow ] || refuse "the deploy policy of $main is $policy, not allow"
+  # The HEAD of the remote itself: a local origin/HEAD can name any branch.
+  want=$(git ls-remote origin HEAD | awk '$2 == "HEAD" { print $1 }')
+  [ -n "$want" ] || refuse "no origin/HEAD: git ls-remote origin HEAD gives no commit"
+  [ -z "$(git status --porcelain --untracked-files=no)" ] || refuse "the checkout has changes"
+  [ "$(git rev-parse HEAD)" = "$want" ] || refuse "HEAD is not origin/HEAD ($want)"
+fi
+
+for ((i = from; i <= last; i++)); do
+  if [ -n "${titles[i - 1]}" ]; then
+    printf '%d. %s\n   %s\n' "$i" "${titles[i - 1]}" "${steps[i - 1]}"
+  else
+    printf '%d. %s\n' "$i" "${steps[i - 1]}"
+  fi
+done
+
+if [ -z "$yes" ]; then
+  if ! { : </dev/tty; } 2>/dev/null; then
+    say "no terminal for the confirm. Run it in the pane below."
+    exit 2
+  fi
+  printf 'Run steps %d to %d? [y/N] ' "$from" "$last"
+  answer=""
+  read -r answer </dev/tty || answer=""
+  case $answer in
+    y | Y | yes | Yes | YES) ;;
+    *)
+      say "nothing ran."
+      exit 1
+      ;;
+  esac
+fi
+
+log="$file.log"
+printf 'deploy-run %s: steps %d to %d of %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$from" "$last" "$file" >>"$log" || exit 2
+for ((i = from; i <= last; i++)); do
+  cmd=${steps[i - 1]}
+  printf 'step %d of %d: %s\n' "$i" "$last" "$cmd" | tee -a "$log"
+  bash -c "$cmd" 2>&1 | tee -a "$log"
+  rc=${PIPESTATUS[0]}
+  if [ "$rc" -ne 0 ]; then
+    say "step $i of $last failed with exit $rc: $cmd" 2>&1 | tee -a "$log" >&2
+    say "fix it, then run: deploy-run ${yes:+--yes }--from $i $file"
+    exit "$rc"
+  fi
+done
+printf 'deploy-run: %d steps done.\n' "$((last - from + 1))" | tee -a "$log"

@@ -171,6 +171,11 @@ read_settings() {
 # The folder of this file, with the links resolved: ~/.claude/skills/board-orchestrator is a
 # link to the dotfiles.
 board_lib_dir=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# deploy_policy, which deploy-run of ~/.bin reads too. The skill copy of a VM or a
+# trusted host has no dotfiles: a worker there gets no deploy policy.
+# shellcheck source=../../../bin.symlink/lib/deploy-policy.sh
+[ ! -f "$board_lib_dir/../../../bin.symlink/lib/deploy-policy.sh" ] ||
+  source "$board_lib_dir/../../../bin.symlink/lib/deploy-policy.sh"
 
 # vault_path: the vault folder, from OBSIDIAN_VAULT_PATH, else the vault folder of this OS
 # (claude/vault-path.sh) when it exists. A hook of Claude Code or a Rex key can run with no
