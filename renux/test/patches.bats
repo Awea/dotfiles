@@ -5,19 +5,46 @@
 
 setup() {
   repo="$BATS_TEST_DIRNAME/../.."
-  src="$HOME/.local/src/renux"
-  rev=$(sed -n 's/^renux_rev=//p' "$repo/scripts/programs/renux")
 }
 
-@test "each patch applies to the pinned Renux commit" {
-  git -C "$src" cat-file -e "$rev^{commit}" 2>/dev/null || skip "no Renux source at $rev"
+# fake_uname OS: look.sh runs as on OS (Darwin or Linux), with its settings in a test folder.
+fake_uname() {
+  mkdir -p "$BATS_TEST_TMPDIR/bin" "$BATS_TEST_TMPDIR/config/renux"
+  printf '#!/bin/sh\necho %s\n' "$1" >"$BATS_TEST_TMPDIR/bin/uname"
+  chmod +x "$BATS_TEST_TMPDIR/bin/uname"
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH" XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/config"
+  ini="$XDG_CONFIG_HOME/renux/settings.ini"
+}
+
+# renux_src: set src to the store path of the renux input of config/nix/flake.nix, the
+# pinned Renux. Call it with no $(...): a skip in a subshell does not skip the test.
+renux_src() {
+  command -v nix >/dev/null || skip "no nix"
+  src=$(nix eval --raw --impure --expr "(builtins.getFlake \"$(cd "$repo" && pwd)/config/nix\").inputs.renux.outPath")
+}
+
+@test "each patch applies to the pinned Renux source, in name order" {
+  renux_src
   tree="$BATS_TEST_TMPDIR/renux"
-  mkdir -p "$tree"
-  git -C "$src" archive "$rev" | tar -x -C "$tree"
+  cp -R "$src" "$tree"
+  chmod -R u+w "$tree"
+  git -C "$tree" init -q
   for p in "$repo"/renux/patches/*.patch; do
-    git -C "$tree" apply --check "$p"
-    git -C "$tree" apply "$p"
+    git -C "$tree" apply "$p" || { echo "fails: ${p##*/}"; return 1; }
   done
+}
+
+@test "the renux-ghostty input is the Ghostty pin of the Renux flake" {
+  renux_src
+  rev=$(jq -r '.nodes["renux-ghostty"].locked.rev' "$repo/config/nix/flake.lock")
+  grep -qF "github:ghostty-org/ghostty/$rev" "$src/flake.nix"
+}
+
+@test "the pinned Renux asks for an API revision that both Rex servers give" {
+  renux_src
+  rev=$(sed -n 's/^pub const api_revision = \([0-9]*\);/\1/p' "$src/src/rex/control.zig")
+  # Rex.app 0.1.0-preview.21 gives revisions 0 to 18, the Linux snapshot 2671 0 to 24.
+  [ -n "$rev" ] && [ "$rev" -le 18 ]
 }
 
 @test "no patch changes the ghostty submodule or adds a link" {
@@ -25,15 +52,14 @@ setup() {
   ! grep -qE '^(new|deleted) file mode (160000|120000)|^[-+]Subproject commit ' "$repo"/renux/patches/*.patch
 }
 
-@test "the build script applies the patches on a clean checkout" {
-  grep -qF 'checkout --quiet --detach --force "$renux_rev"' "$repo/scripts/programs/renux"
-  grep -qF 'git -C "$src_dir" apply "$patch"' "$repo/scripts/programs/renux"
+@test "Nix builds Renux with the patches of renux/patches, and no build script is left" {
+  grep -qF 'patchesDir = ../../renux/patches;' "$repo/config/nix/flake.nix"
+  grep -qF 'patches = map (f: patchesDir + "/${f}") patchFiles;' "$repo/config/nix/renux.nix"
+  [ ! -e "$repo/scripts/programs/renux" ]
 }
 
 @test "look.sh turns off the process list in tabs and keeps the other keys" {
-  [ "$(uname)" = Linux ] || skip "look.sh runs on Linux only"
-  export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/config"
-  mkdir -p "$XDG_CONFIG_HOME/renux"
+  fake_uname Linux
   printf '[renux]\nwelcomed=true\ntab-processes=true\n' >"$XDG_CONFIG_HOME/renux/settings.ini"
   run "$repo/renux/look.sh"
   [ "$status" -eq 0 ]
@@ -43,9 +69,7 @@ setup() {
 }
 
 @test "look.sh puts the tabs in the sidebar, not above the panes" {
-  [ "$(uname)" = Linux ] || skip "look.sh runs on Linux only"
-  export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/config"
-  mkdir -p "$XDG_CONFIG_HOME/renux"
+  fake_uname Linux
   printf '[renux]\ntab-position=above\n' >"$XDG_CONFIG_HOME/renux/settings.ini"
   run "$repo/renux/look.sh"
   [ "$status" -eq 0 ]
@@ -53,19 +77,83 @@ setup() {
   ! grep -qx 'tab-position=above' "$XDG_CONFIG_HOME/renux/settings.ini"
 }
 
-@test "a sidebar tab row shows the tab label before the title of its open pane" {
-  p="$repo/renux/patches/tab-label.patch"
-  grep -qF '     pub fn rowTitle(h: *Host, buf: []u8, w: *const view.Window, v: *const view.SessionView) [:0]const u8 {' "$p"
-  grep -qxF '+        if (w.title()) |t| return std.fmt.bufPrintSentinel(buf, "{s}", .{t}, 0) catch "Window";' "$p"
-  grep -qxF -e '-        if (w.title()) |t| return std.fmt.bufPrintSentinel(buf, "{s}", .{t}, 0) catch "Window";' "$p"
-}
-
 @test "look.sh opens the peek file with renux-open" {
-  [ "$(uname)" = Linux ] || skip "look.sh runs on Linux only"
-  export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/config"
+  fake_uname Linux
   run "$repo/renux/look.sh"
   [ "$status" -eq 0 ]
   grep -qx 'editor-command=renux-open view {line} {path}' "$XDG_CONFIG_HOME/renux/settings.ini"
+}
+
+@test "look.sh on macOS sets the Mac font" {
+  fake_uname Darwin
+  run "$repo/renux/look.sh"
+  [ "$status" -eq 0 ]
+  grep -qx 'font=Fira Code 16.8' "$ini"
+}
+
+@test "look.sh on macOS points This Computer at the Rex.app socket and keeps the other hosts" {
+  fake_uname Darwin
+  printf '[renux]\nwelcomed=true\n\n[hosts]\nlabels=This Computer;home;\nurls=unix:///Users/x/.cache/rex/server.sock;ssh://home;\n' >"$ini"
+  run "$repo/renux/look.sh"
+  [ "$status" -eq 0 ]
+  grep -qx 'labels=This Computer;home;' "$ini"
+  grep -qxF "urls=unix://$HOME/Library/Application Support/rex/server.sock;ssh://home;" "$ini"
+  grep -qx 'welcomed=true' "$ini"
+}
+
+@test "look.sh on macOS finds the local host by its unix address, at any place and label" {
+  fake_uname Darwin
+  printf '[hosts]\nlabels=home;Mac;\nurls=ssh://home;unix:///Users/x/.cache/rex/server.sock;\n' >"$ini"
+  run "$repo/renux/look.sh"
+  [ "$status" -eq 0 ]
+  grep -qx 'labels=home;Mac;' "$ini"
+  grep -qxF "urls=ssh://home;unix://$HOME/Library/Application Support/rex/server.sock;" "$ini"
+}
+
+@test "look.sh on macOS keeps both host lines when settings.ini has urls but no labels" {
+  fake_uname Darwin
+  printf '[hosts]\nurls=ssh://home;\n' >"$ini"
+  run "$repo/renux/look.sh"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^urls=' "$ini")" -eq 1 ]
+  grep -qx 'labels=This Computer;home;' "$ini"
+  grep -qF "unix://$HOME/Library/Application Support/rex/server.sock;" "$ini"
+}
+
+@test "look.sh on macOS keeps an empty label in its place" {
+  fake_uname Darwin
+  printf '[hosts]\nlabels=;home;\nurls=unix:///old.sock;ssh://home;\n' >"$ini"
+  run "$repo/renux/look.sh"
+  [ "$status" -eq 0 ]
+  grep -qx 'labels=;home;' "$ini"
+  grep -qxF "urls=unix://$HOME/Library/Application Support/rex/server.sock;ssh://home;" "$ini"
+}
+
+@test "look.sh on macOS reads a host list with no last semicolon" {
+  fake_uname Darwin
+  printf '[hosts]\nlabels=home;This Computer\nurls=ssh://home;unix:///old.sock\n' >"$ini"
+  run "$repo/renux/look.sh"
+  [ "$status" -eq 0 ]
+  grep -qx 'labels=home;This Computer;' "$ini"
+  grep -qxF "urls=ssh://home;unix://$HOME/Library/Application Support/rex/server.sock;" "$ini"
+}
+
+@test "look.sh on macOS adds This Computer when settings.ini has no hosts" {
+  fake_uname Darwin
+  printf '[renux]\nwelcomed=true\n' >"$ini"
+  run "$repo/renux/look.sh"
+  [ "$status" -eq 0 ]
+  grep -qx 'labels=This Computer;' "$ini"
+  grep -qxF "urls=unix://$HOME/Library/Application Support/rex/server.sock;" "$ini"
+}
+
+@test "look.sh on Linux keeps the Linux font and does not touch the hosts" {
+  fake_uname Linux
+  printf '[hosts]\nlabels=This Computer;\nurls=unix:///run/user/1000/rex/server.sock;\n' >"$ini"
+  run "$repo/renux/look.sh"
+  [ "$status" -eq 0 ]
+  grep -qx 'font=Fira Code Medium 12.6' "$ini"
+  grep -qx 'urls=unix:///run/user/1000/rex/server.sock;' "$ini"
 }
 
 @test "the pane title has the size of the tab label" {

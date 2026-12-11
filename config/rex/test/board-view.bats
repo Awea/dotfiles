@@ -41,7 +41,7 @@ setup() {
   [ "$status" -eq 1 ]
 }
 
-# The Rex Mac app runs the ctrl+b w action on the Mac, also for a pane of a remote host.
+# The Mac Renux runs the ctrl+b w action on the Mac, also for a pane of a remote host.
 # So the board check runs in the new pane, on the host of the pane: board-view-open --run.
 fake_switchboard() {
   mkdir -p "$HOME/.local/bin"

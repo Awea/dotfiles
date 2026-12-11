@@ -7,7 +7,7 @@
 #
 # --run: the board view pane that ctrl+b w opens. It runs the switchboard view of the board
 # in this pane. When BLOCK is not a board orchestrator, it closes this pane: the key then
-# shows nothing. The Mac app runs the action on the Mac, so this check runs here, on the
+# shows nothing. The Mac Renux runs the action on the Mac, so this check runs here, on the
 # host of the pane, where the board record is.
 set -euo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"

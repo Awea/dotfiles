@@ -282,7 +282,7 @@ SH
   [[ $output == *"args=--base $FORK $(cd "$sp" && pwd -P)"* ]]
 }
 
-# The Rex Mac app runs the ctrl+b d action on the Mac, also for a pane of a remote host.
+# The Mac Renux runs the ctrl+b d action on the Mac, also for a pane of a remote host.
 # So the pane command does the pick on the host of the pane: reviewr.sh --pick.
 @test "reviewr.sh --pick runs reviewr on the fork of the branch and labels its pane" {
   fake_reviewr

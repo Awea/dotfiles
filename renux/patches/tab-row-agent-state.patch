@@ -1,9 +1,9 @@
 diff --git a/src/app/app.zig b/src/app/app.zig
-index 3055f42..9afbc4e 100644
+index 5d08ca3..bb6181b 100644
 --- a/src/app/app.zig
 +++ b/src/app/app.zig
-@@ -251,7 +251,7 @@ const css =
-     \\window.renux.bare .content .workspace, window.renux.bare .content.alone .workspace { margin: 0; }
+@@ -275,7 +275,7 @@ const css =
+     \\window.renux.bare .overview-button:checked { background-color: mix(@popover_bg_color, @window_fg_color, 0.16); }
  ;
  
 -const Row = struct { host: *Host, session_id: []u8, window_id: []u8, block_id: []u8 = &.{}, label: ?*gtk.Label = null, line: ?*gtk.Box = null, tile: ?*gtk.Widget = null };
@@ -11,7 +11,7 @@ index 3055f42..9afbc4e 100644
  
  /// One row the sidebar should have, worked out from the servers before any widget is touched.
  const RowPlan = struct {
-@@ -280,6 +280,8 @@ const RowMark = struct {
+@@ -304,6 +304,8 @@ const RowMark = struct {
      /// For an agent's row: its status in a word, and how long it has been so.
      sub: ?*gtk.Label = null,
      when: ?*gtk.Label = null,
@@ -20,16 +20,16 @@ index 3055f42..9afbc4e 100644
  };
  
  fn hashParts(parts: []const []const u8) u64 {
-@@ -404,6 +406,8 @@ pub const App = struct {
+@@ -431,6 +433,8 @@ pub const App = struct {
+     agents_clock: c_uint = 0,
      config_timer: c_uint = 0,
-     filter_label: *gtk.Label = undefined,
      filter_menu: *gio.Menu = undefined,
 +    /// The hosts and the filter that the filter menu shows now, as a hash.
 +    filter_menu_for: u64 = 0,
      mode_chip: *gtk.Label = undefined,
      /// The keys that can follow a prefix or work in a key mode, while one is waiting.
      hints: *gtk.Box = undefined,
-@@ -732,6 +736,8 @@ pub const App = struct {
+@@ -761,6 +765,8 @@ pub const App = struct {
          a.hints.as(gtk.Widget).setMarginBottom(62);
          a.hints.as(gtk.Widget).setCanTarget(0);
          layered.addOverlay(a.hints.as(gtk.Widget));
@@ -39,16 +39,16 @@ index 3055f42..9afbc4e 100644
          a.activity.widget().setMarginTop(6);
          a.activity.widget().setMarginBottom(8);
 @@ -977,9 +983,6 @@ pub const App = struct {
-         const a: *App = @ptrCast(@alignCast(data.?));
          a.eye_swap = 0;
          a.agents_only = a.eye_button.getActive() != 0;
+         a.fillSidebarMenu();
 -        // "4 min" beside each agent is kept up to date while they are listed.
 -        if (a.agents_clock != 0) _ = glib.Source.remove(a.agents_clock);
 -        a.agents_clock = if (a.agents_only) glib.timeoutAddSeconds(30, &agentsTick, a) else 0;
          a.rebuildSidebar();
          a.refreshNow();
          a.sidebar.as(gtk.Widget).removeCssClass("swapping");
-@@ -1976,6 +1979,14 @@ pub const App = struct {
+@@ -2021,6 +2024,14 @@ pub const App = struct {
          @memcpy(zbuf[0..n], name[0..n]);
          zbuf[n] = 0;
          setLabel(mark.label, zbuf[0..n :0]);
@@ -63,7 +63,7 @@ index 3055f42..9afbc4e 100644
          const status = if (info) |i| (if (i.has_status) i.status else .other) else .other;
          // The agent's own sentence, in place of Working, Done and Idle. Needs you and Failed
          // stay: the person has to act on them.
-@@ -2029,6 +2040,51 @@ pub const App = struct {
+@@ -2074,6 +2085,51 @@ pub const App = struct {
          };
      }
  
@@ -115,7 +115,7 @@ index 3055f42..9afbc4e 100644
      /// Makes the sidebar show what the servers have now. While the same rows are wanted in the
      /// same order, which is nearly always, each is updated where it is; only when rows come, go
      /// or move is the list built again.
-@@ -2081,20 +2137,17 @@ pub const App = struct {
+@@ -2126,20 +2182,17 @@ pub const App = struct {
      }
  
      /// Shows what changed in a row that stays: its name, and its tile when its panes changed.
@@ -138,7 +138,7 @@ index 3055f42..9afbc4e 100644
              },
          }
      }
-@@ -2206,7 +2259,7 @@ pub const App = struct {
+@@ -2252,7 +2305,7 @@ pub const App = struct {
                  a.sidebar.append(row.as(gtk.Widget));
                  var mark: RowMark = .{ .key = want.key, .label = title, .line = line, .sub = sub, .when = when };
                  fillAgent(&mark, h, want.block_id);
@@ -147,7 +147,7 @@ index 3055f42..9afbc4e 100644
                  a.row_marks.appendAssumeCapacity(mark);
              },
              .window => {
-@@ -2219,10 +2272,26 @@ pub const App = struct {
+@@ -2265,10 +2318,26 @@ pub const App = struct {
                  item.setEllipsize(.end);
                  item.as(gtk.Widget).addCssClass("row-title");
                  item.as(gtk.Widget).setHexpand(1);
@@ -177,7 +177,7 @@ index 3055f42..9afbc4e 100644
                  const more = menuButton(windowMenu(session.id, w.id), "Window");
                  more.as(gtk.Widget).addCssClass("row-more");
                  // Its hover highlight keeps clear of the row's own edge, above, below and beside.
-@@ -2232,13 +2301,26 @@ pub const App = struct {
+@@ -2278,13 +2347,26 @@ pub const App = struct {
                  row.setChild(line.as(gtk.Widget));
                  @import("../ui/hovercard.zig").attach(row.as(gtk.Widget), item, more, h.server, session.id, w.id);
                  a.sidebar.append(row.as(gtk.Widget));
@@ -206,7 +206,7 @@ index 3055f42..9afbc4e 100644
          a.filter_menu.removeAll();
          const all = gio.MenuItem.new(if (a.filter == null) "All hosts  ✓" else "All hosts", null);
          all.setActionAndTargetValue("app.filter", glib.Variant.newString(""));
-@@ -2436,18 +2518,11 @@ pub const App = struct {
+@@ -2480,18 +2562,11 @@ pub const App = struct {
          return windowTitle(buf, w, v);
      }
  

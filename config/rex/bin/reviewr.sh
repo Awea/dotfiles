@@ -8,7 +8,7 @@
 #
 # reviewr opens in the branch scope (config/rex/reviewr). With BASE: on BASE (--base).
 #
-# --pick: the ctrl+b d action of init.lua. The Mac app runs the action on the Mac, also
+# --pick: the ctrl+b d action of init.lua. The Mac Renux runs the action on the Mac, also
 # for a pane of a remote host, so the pick runs here, on the host of the pane. reviewr-pick
 # gives DIR and BASE for the pane BLOCK in the folder CWD (the HOME when CWD is empty or
 # not a folder here). This pane gets the label "reviewr DIR [BASE]" and zooms itself. When

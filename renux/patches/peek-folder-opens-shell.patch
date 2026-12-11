@@ -1,9 +1,9 @@
 diff --git a/src/rex/server.zig b/src/rex/server.zig
-index 085c22f..7b6be0d 100644
+index 8ca4d95..5695dea 100644
 --- a/src/rex/server.zig
 +++ b/src/rex/server.zig
-@@ -1488,6 +1488,18 @@ pub const Server = struct {
-         });
+@@ -1626,6 +1626,18 @@ pub const Server = struct {
+         s.newShell(session_id, .{ .split = .{ .anchor = anchor_id, .horizontal = horizontal, .before = before } }, null);
      }
  
 +    /// Splits the pane showing `anchor_id`, putting a new shell that starts in `folder` below it.

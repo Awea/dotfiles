@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# The actions of init.lua. The Rex Mac app runs them on the Mac, also for a pane of a
+# The actions of init.lua. The Mac Renux runs them on the Mac, also for a pane of a
 # remote host: os.getenv("HOME") there is the HOME of the Mac.
 
 load helper

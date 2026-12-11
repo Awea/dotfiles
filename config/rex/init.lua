@@ -1,28 +1,21 @@
--- The Rex config for Renux on Linux and for the Rex Mac app: the keys, with ctrl+b as a
--- prefix as in tmux, the popups and the actions. A session holds the tabs (session
--- windows), a tab holds the panes.
+-- The Rex config for Renux, on Linux and on the Mac: the keys, with ctrl+b as a prefix as
+-- in tmux, the popups and the actions. A session holds the tabs (session windows), a tab
+-- holds the panes.
 --
 -- Renux matches the typed character and names it as a US keyboard does: on AZERTY, the "
--- key is shift+' and % is shift+5. Renux does not read physical names such as [Digit1].
--- The Mac app knows only the characters of a US keyboard. So for the other keys it reads
--- the US name of the physical key in brackets: on AZERTY, % is shift+[Quote] (the ù key)
--- and " is [Digit3].
+-- key is shift+' and % is shift+5. Renux does not read the key names in brackets.
+-- So this file binds one key set on all hosts.
 --
--- The Mac app has its own cmd keys for the panes, tabs, sessions and the app (cmd+t,
--- cmd+1..9, cmd+d, cmd+w, cmd+/). So on macOS this file binds only the ctrl+b keys, f2,
--- ctrl+z, the popups and the actions, and the other ctrl keys of Linux go to the program
--- in the pane.
+-- On the Mac, Rex.app only runs and updates the Rex server: Renux is the terminal app.
+-- Rex.app reads the US name of the physical key, so these names do not fit it: its cmd
+-- keys work, but its ctrl+b ", ctrl+b % and ctrl+b digits do not.
 -- An app takes the keys and the actions from its home server (rex home), not from the
--- server of the session. The Mac app follows the Mac server, so it gets the Mac keys also
--- on a Linux host, and its actions run on the Mac: rex.exec, os.getenv and the paths of
--- this file are of the Mac. A command for a pane must find its script on the host of the
--- pane (see the reviewr action).
+-- server of the session. So the actions run on the host of the app, also for a pane of a
+-- remote host: rex.exec, os.getenv and the paths of this file are of that host. A command
+-- for a pane must find its script on the host of the pane (see the reviewr action).
 --
 -- Not here: alt-1..9 (Renux has no action to go to a session by number), agent
 -- next/previous, help, the go-to picker, layout switch and paste image.
-
-local uname = rex.exec({ "uname", "-s" }, { timeout = 2 })
-local mac = uname ~= nil and uname.stdout:match("^Darwin") ~= nil
 
 local function bind_all(keys, action, args)
   for _, key in ipairs(keys) do rex.bind(key, action, args) end
@@ -41,50 +34,48 @@ rex.bind("ctrl+z", function(ctx)
   return ((fg.invoked_path or fg.argv0 or ""):match("[^/]*$")) == "claude"
 end)
 
-if not mac then
-  -- Panes
-  for _, d in ipairs({ "left", "down", "up", "right" }) do
-    local vim = ({ left = "h", down = "j", up = "k", right = "l" })[d]
-    rex.bind("alt+" .. vim, "pane.focus", { direction = d })
-    rex.bind("alt+shift+" .. vim, "pane.move", { direction = d })
-  end
-  rex.bind("alt+left", "pane.focus", { direction = "left" })
-  rex.bind("alt+right", "pane.focus", { direction = "right" })
-  rex.bind("ctrl+shift+o", "pane.split", { direction = "right" })
-  rex.bind("ctrl+shift+e", "pane.split", { direction = "down" })
-  rex.bind("ctrl+shift+x", "pane.close")
-  rex.bind("ctrl+shift+z", "pane.zoom")
-
-  -- Tabs
-  for i = 1, 9 do
-    rex.bind("ctrl+" .. i, "client.tab.goto", { index = i })
-  end
-  bind_all({ "ctrl+pagedown", "ctrl+tab" }, "client.tab.next")
-  bind_all({ "ctrl+pageup", "ctrl+shift+tab" }, "client.tab.previous")
-  rex.bind("ctrl+shift+t", "client.tab.new")
-  rex.bind("ctrl+shift+w", "client.tab.close")
-
-  -- Sessions
-  rex.bind("ctrl+shift+pagedown", "session.next")
-  rex.bind("ctrl+shift+pageup", "session.previous")
-  rex.bind("ctrl+shift+n", "session.new")
-
-  -- App
-  rex.bind("ctrl+shift+b", "client.sidebar.toggle")
-  rex.bind("ctrl+shift+p", "client.palette.toggle")
-  rex.bind("ctrl+,", "client.settings")
-  bind_all({ "ctrl+=", "ctrl+shift+=" }, "client.font.increase")
-  rex.bind("ctrl+-", "client.font.decrease")
-  rex.bind("ctrl+0", "client.font.reset")
-
-  -- Terminal
-  rex.bind("ctrl+backspace", "pane.send_key", { key = "ctrl+w" })
-  rex.bind("ctrl+left", "pane.send_key", { key = "alt+b" })
-  rex.bind("ctrl+right", "pane.send_key", { key = "alt+f" })
-  bind_all({ "ctrl+shift+c", "ctrl+insert" }, "pane.copy")
-  bind_all({ "ctrl+shift+v", "shift+insert" }, "pane.paste")
-  rex.bind("ctrl+shift+f", "client.find.open")
+-- Panes
+for _, d in ipairs({ "left", "down", "up", "right" }) do
+  local vim = ({ left = "h", down = "j", up = "k", right = "l" })[d]
+  rex.bind("alt+" .. vim, "pane.focus", { direction = d })
+  rex.bind("alt+shift+" .. vim, "pane.move", { direction = d })
 end
+rex.bind("alt+left", "pane.focus", { direction = "left" })
+rex.bind("alt+right", "pane.focus", { direction = "right" })
+rex.bind("ctrl+shift+o", "pane.split", { direction = "right" })
+rex.bind("ctrl+shift+e", "pane.split", { direction = "down" })
+rex.bind("ctrl+shift+x", "pane.close")
+rex.bind("ctrl+shift+z", "pane.zoom")
+
+-- Tabs
+for i = 1, 9 do
+  rex.bind("ctrl+" .. i, "client.tab.goto", { index = i })
+end
+bind_all({ "ctrl+pagedown", "ctrl+tab" }, "client.tab.next")
+bind_all({ "ctrl+pageup", "ctrl+shift+tab" }, "client.tab.previous")
+rex.bind("ctrl+shift+t", "client.tab.new")
+rex.bind("ctrl+shift+w", "client.tab.close")
+
+-- Sessions
+rex.bind("ctrl+shift+pagedown", "session.next")
+rex.bind("ctrl+shift+pageup", "session.previous")
+rex.bind("ctrl+shift+n", "session.new")
+
+-- App
+rex.bind("ctrl+shift+b", "client.sidebar.toggle")
+rex.bind("ctrl+shift+p", "client.palette.toggle")
+rex.bind("ctrl+,", "client.settings")
+bind_all({ "ctrl+=", "ctrl+shift+=" }, "client.font.increase")
+rex.bind("ctrl+-", "client.font.decrease")
+rex.bind("ctrl+0", "client.font.reset")
+
+-- Terminal
+rex.bind("ctrl+backspace", "pane.send_key", { key = "ctrl+w" })
+rex.bind("ctrl+left", "pane.send_key", { key = "alt+b" })
+rex.bind("ctrl+right", "pane.send_key", { key = "alt+f" })
+bind_all({ "ctrl+shift+c", "ctrl+insert" }, "pane.copy")
+bind_all({ "ctrl+shift+v", "shift+insert" }, "pane.paste")
+rex.bind("ctrl+shift+f", "client.find.open")
 
 -- ctrl+b: the prefix keys that need no popup
 local prefix = {
@@ -108,28 +99,20 @@ local prefix = {
   ["shift+d"] = { "session.close" },
 }
 -- % splits right and " splits down, as in tmux.
-if mac then
-  prefix["shift+[Quote]"] = { "pane.split", { direction = "right" } }
-  prefix["[Digit3]"] = { "pane.split", { direction = "down" } }
-else
-  prefix["shift+5"] = { "pane.split", { direction = "right" } }
-  prefix["shift+'"] = { "pane.split", { direction = "down" } }
-end
+prefix["shift+5"] = { "pane.split", { direction = "right" } }
+prefix["shift+'"] = { "pane.split", { direction = "down" } }
 for key, a in pairs(prefix) do rex.bind("ctrl+b>" .. key, a[1], a[2]) end
 -- After ctrl+b, a digit is shift+digit on AZERTY. Renux names % shift+5 too, so % (split
--- right) takes shift+5 and ctrl+b has no tab 5 on Linux. The Mac app reads the physical
--- digit key, so it has all 9 tabs.
+-- right) takes shift+5 and ctrl+b has no tab 5.
 for i = 1, 9 do
-  if mac then
-    rex.bind("ctrl+b>shift+[Digit" .. i .. "]", "client.tab.goto", { index = i })
-  elseif i ~= 5 then
+  if i ~= 5 then
     rex.bind("ctrl+b>shift+" .. i, "client.tab.goto", { index = i })
   end
 end
 -- host_bin(script, arg1, ...): the command of a pane that runs bin/SCRIPT on the host of
 -- the pane, with the arguments. An empty arg1 (no folder) becomes the HOME of that host.
 -- The other arguments pass as they are: an empty folder there is for the script to handle.
--- The Mac app runs the actions on the Mac, also for a pane of a remote host, so a path
+-- The Mac Renux runs the actions on the Mac, also for a pane of a remote host, so a path
 -- made in Lua is a path of the Mac. sh finds HOME on the host of the pane.
 local host_sh = 'd=${1:-$HOME}; shift; exec "$HOME/.config/rex/bin/$0" "$d" "$@"'
 local function host_bin(script, ...)
@@ -294,7 +277,7 @@ rex.bind("ctrl+b>w", "board_view")
 -- Known limit: after a rebase moves the fork, ctrl+b d opens a second reviewr pane, and
 -- the old pane keeps the old base: close the old pane.
 --
--- The Rex Mac app runs this action on the Mac, also for a pane of a remote host: rex.exec
+-- The Mac Renux runs this action on the Mac, also for a pane of a remote host: rex.exec
 -- and os.getenv run on the Mac, and rex.call goes to the host of the session. So the pick
 -- runs in the new pane, on the host of the pane (host_bin).
 rex.action{

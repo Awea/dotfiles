@@ -268,8 +268,8 @@ $(HOME)/.claude/skills/board-orchestrator:
 	@mkdir -p $(dir $@)
 	ln -s $(PWD)/claude/skills/board-orchestrator $@
 
-## Give Renux, the Linux client of Rex, its look and keys: link the Rex config,
-## link the graphite theme and set the look keys in settings.ini (Linux only).
+## Give Renux, the Rex client, its look and keys: link the Rex config,
+## link the graphite theme and set the look keys in settings.ini (Linux and macOS).
 RENUX_HOME ?= $(HOME)/.config/renux
 .PHONY: renux
 renux: $(HOME)/.config/rex

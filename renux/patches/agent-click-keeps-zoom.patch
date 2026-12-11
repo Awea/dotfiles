@@ -1,8 +1,8 @@
 diff --git a/src/app/app.zig b/src/app/app.zig
-index 917dfee..b3b1438 100644
+index 1f4fa77..375cdb2 100644
 --- a/src/app/app.zig
 +++ b/src/app/app.zig
-@@ -2810,6 +2810,17 @@ pub const App = struct {
+@@ -2852,6 +2852,17 @@ pub const App = struct {
          }
      }
  
@@ -20,7 +20,7 @@ index 917dfee..b3b1438 100644
      fn rowActivated(_: *gtk.ListBox, row: *gtk.ListBoxRow, a: *App) callconv(.c) void {
          if (a.rebuilding) return;
          // Picking a pane in the sidebar leaves the board for it.
-@@ -2820,7 +2831,7 @@ pub const App = struct {
+@@ -2862,7 +2873,7 @@ pub const App = struct {
          a.selectHost(r.host);
          a.auto_picked = false;
          // An agent's row goes to its very pane.
@@ -30,11 +30,11 @@ index 917dfee..b3b1438 100644
          a.openTab(r.host, r.session_id, r.window_id);
          if (a.workspace) |w| w.grabFocus();
 diff --git a/src/ui/activity.zig b/src/ui/activity.zig
-index 23c4f01..6d19693 100644
+index 5ad326c..d889d2b 100644
 --- a/src/ui/activity.zig
 +++ b/src/ui/activity.zig
-@@ -282,7 +282,7 @@ pub const Activity = struct {
-         const t: *Target = @ptrCast(@alignCast(data));
+@@ -457,7 +457,7 @@ pub const Activity = struct {
+     fn go(act: *Activity, t: *Target) void {
          // Only a host that is still here; a row can outlive its host by a moment.
          if (std.mem.indexOfScalar(*app_mod.Host, act.app.hosts.items, t.host) == null) return;
 -        act.app.jumpTo(t.host, t.session_id, t.window_id, t.block_id);
@@ -43,10 +43,10 @@ index 23c4f01..6d19693 100644
  
      fn freeTarget(t: *Target) void {
 diff --git a/src/ui/board.zig b/src/ui/board.zig
-index 0a65b7d..2eaaf8f 100644
+index dace246..90a4023 100644
 --- a/src/ui/board.zig
 +++ b/src/ui/board.zig
-@@ -605,7 +605,7 @@ pub const Board = struct {
+@@ -627,7 +627,7 @@ pub const Board = struct {
          // Only a host that is still here; a card can outlive its host by a moment.
          if (std.mem.indexOfScalar(*app_mod.Host, b.app.hosts.items, c.host) == null) return;
          b.app.showBoard(false);

@@ -65,6 +65,9 @@ in
     # release pinned in leaf.nix. A drag selects text and copies it without the
     # wrap, and @ asks an agent pane about the selection. Config in config/leaf.
     (callPackage ./leaf.nix { })
+    # Renux, the Rex client, with the patches of renux/patches (renux.nix). On the Mac,
+    # Renux.app goes to ~/Applications/Home Manager Apps, so Spotlight finds it.
+    inputs.self.packages.${system}.renux
     # The picture view of the Renux file peek (bin.symlink/picture-view): python3 with
     # Pillow, and mcat to render an svg, or a mermaid diagram when mermaid-cli is not here.
     (writeShellScriptBin "picture-view-python" ''

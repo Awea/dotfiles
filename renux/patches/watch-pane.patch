@@ -1,8 +1,8 @@
 diff --git a/src/app/app.zig b/src/app/app.zig
-index df27c61..251996e 100644
+index 7044ef1..9be1ced 100644
 --- a/src/app/app.zig
 +++ b/src/app/app.zig
-@@ -12,6 +12,7 @@ const gsk = @import("gsk");
+@@ -13,6 +13,7 @@ const gsk = @import("gsk");
  const pango = @import("pango");
  const adw = @import("adw");
  const server_mod = @import("../rex/server.zig");
@@ -10,7 +10,7 @@ index df27c61..251996e 100644
  const updates = @import("../rex/updates.zig");
  const view = @import("../rex/view.zig");
  const termview = @import("../terminal/termview.zig");
-@@ -157,6 +158,9 @@ const css =
+@@ -166,6 +167,9 @@ const css =
      \\.pane-card.joined.focused .pane-title .title { color: @accent_color; }
      \\.pane-title { min-height: 38px; padding: 0 6px 0 12px; }
      \\.pane-tools > * { margin-left: 2px; }
@@ -20,7 +20,7 @@ index df27c61..251996e 100644
      \\.pane-title .title { font-weight: 500; font-size: 1em; }
      \\.pane-card:not(.focused) .pane-title .title { color: @renux_secondary; }
      \\.pane-tools { opacity: 0; transition: opacity 120ms; }
-@@ -2009,8 +2013,11 @@ pub const App = struct {
+@@ -2054,8 +2058,11 @@ pub const App = struct {
                  var headed = false;
                  for (v.windows) |*w| for (w.layers) |l| for (l.blocks) |blk| {
                      if (!blk.isTerminal()) continue;
@@ -34,7 +34,7 @@ index df27c61..251996e 100644
                      if (!headed) {
                          headed = true;
                          plan.append(gpa, .{ .kind = .session, .host = h, .session = session, .key = hashParts(&.{ "session", h.page, session.id, "agents" }) }) catch return;
-@@ -2043,11 +2050,21 @@ pub const App = struct {
+@@ -2095,11 +2102,21 @@ pub const App = struct {
      fn fillState(mark: *RowMark, h: *Host, block_id: []const u8) void {
          const info = h.server.blockInfo(block_id);
          const prog: ?[]const u8 = if (info) |i| ((if (i.has_status) i.status_app else null) orelse i.program) else null;
@@ -59,7 +59,7 @@ index df27c61..251996e 100644
          if (mark.sub) |sub| {
              const word: []const u8 = switch (status) {
                  .working => "Working",
-@@ -2056,7 +2073,7 @@ pub const App = struct {
+@@ -2108,7 +2125,7 @@ pub const App = struct {
                  .done => "Done",
                  .other => "Idle",
              };
@@ -68,7 +68,7 @@ index df27c61..251996e 100644
              var sbuf: [321]u8 = undefined;
              const n2 = @min(said.len, sbuf.len - 1);
              @memcpy(sbuf[0..n2], said[0..n2]);
-@@ -2073,13 +2090,18 @@ pub const App = struct {
+@@ -2125,13 +2142,18 @@ pub const App = struct {
          hasher.update(prog orelse "");
          hasher.update(std.mem.asBytes(&status));
          hasher.update(std.mem.asBytes(&agent));
@@ -88,7 +88,7 @@ index df27c61..251996e 100644
                  const l = gtk.Label.new(switch (status) {
                      .working => "⏳",
                      .blocked => "✋",
-@@ -2109,17 +2131,14 @@ pub const App = struct {
+@@ -2161,17 +2183,14 @@ pub const App = struct {
              // The first pass looks only at the focused pane, the second at the others.
              if ((pass == 0) != std.mem.eql(u8, blk.id, focused)) continue;
              if (!blk.isTerminal()) continue;
@@ -114,7 +114,7 @@ index df27c61..251996e 100644
              };
              if (rank > best_rank) {
                  best = blk.id;
-@@ -3409,6 +3428,7 @@ pub const App = struct {
+@@ -3545,6 +3564,7 @@ pub const App = struct {
              return true;
          }
          if (eql(u8, name, "copy_id")) return a.did(copyPaneId);
@@ -122,7 +122,7 @@ index df27c61..251996e 100644
          if (eql(u8, name, "close")) return a.did(closePane);
          if (eql(u8, name, "float")) return a.did(floatPane);
          if (eql(u8, name, "focus_next")) return a.focusStep(1);
-@@ -3841,6 +3861,7 @@ pub const App = struct {
+@@ -3977,6 +3997,7 @@ pub const App = struct {
              .{ "pane-float", floatPane },
              .{ "pane-minimize", minimizePane },
              .{ "pane-copy-id", copyPaneId },
@@ -130,7 +130,7 @@ index df27c61..251996e 100644
          }) |e| {
              const action = gio.SimpleAction.new(e[0], glib.VariantType.new("s"));
              const Thunk = struct {
-@@ -3947,6 +3968,20 @@ pub const App = struct {
+@@ -4083,6 +4104,20 @@ pub const App = struct {
          a.toast("Pane ID copied");
      }
  
@@ -335,7 +335,7 @@ index 67113c9..545c69f 100644
 +    try t.expect(tabRank(null, .blocked, false) > tabRank(.failed, .other, false));
 +}
 diff --git a/src/rex/server.zig b/src/rex/server.zig
-index d83ab35..741a94a 100644
+index ceff608..f387373 100644
 --- a/src/rex/server.zig
 +++ b/src/rex/server.zig
 @@ -79,6 +79,9 @@ pub const BlockInfo = struct {
@@ -348,7 +348,7 @@ index d83ab35..741a94a 100644
      /// When the status last changed, on the monotonic clock, for "blocked for 4 min"; 0 if never.
      since: i64 = 0,
      /// Whether the details were read from the server; events keep them current after that.
-@@ -530,6 +533,8 @@ pub const Server = struct {
+@@ -549,6 +552,8 @@ pub const Server = struct {
                  gpa.free(e.key);
              }
              s.releaseTerminal(id);
@@ -357,7 +357,7 @@ index d83ab35..741a94a 100644
              s.notify(.block, id);
          } else if (eql(kind, "block_event")) {
              s.handleBlockEvent(session_id, payload orelse return);
-@@ -556,10 +561,19 @@ pub const Server = struct {
+@@ -575,10 +580,19 @@ pub const Server = struct {
      pub fn clearAttention(s: *Server, block_id: []const u8) void {
          const b = s.blocks.getPtr(block_id) orelse return;
          if (!b.attention) return;
@@ -378,7 +378,7 @@ index d83ab35..741a94a 100644
      fn handleBlockEvent(s: *Server, session_id: []const u8, payload: json.Value) void {
          const block = json.str(payload, "block_id") orelse return;
          const name = json.str(payload, "name") orelse return;
-@@ -676,6 +690,13 @@ pub const Server = struct {
+@@ -695,6 +709,13 @@ pub const Server = struct {
          return best;
      }
  
@@ -392,7 +392,7 @@ index d83ab35..741a94a 100644
      fn testStatus(text: []const u8) !?[]const u8 {
          var parsed = try std.json.parseFromSlice(json.Value, std.testing.allocator, text, .{});
          defer parsed.deinit();
-@@ -709,6 +730,50 @@ pub const Server = struct {
+@@ -728,6 +749,50 @@ pub const Server = struct {
          try t.expectEqualStrings("idle", (try testStatus(
              \\{"records":[{"state":"idle","app":"claude-code"},{"id":"turn","state":"done"}]}
          )).?);
@@ -443,7 +443,7 @@ index d83ab35..741a94a 100644
      }
  
      /// What to call a program: the name it was started by when its file is named for its version,
-@@ -790,8 +855,16 @@ pub const Server = struct {
+@@ -809,8 +874,16 @@ pub const Server = struct {
              b.status = .other;
              setStr(&b.message, null);
          }
@@ -460,7 +460,7 @@ index d83ab35..741a94a 100644
          var buf: [256]u8 = undefined;
          const who = b.status_app orelse "A program";
          if (b.status == .blocked) {
-@@ -848,6 +921,7 @@ pub const Server = struct {
+@@ -867,6 +940,7 @@ pub const Server = struct {
                      };
                  }
                  const best = statusRecord(json.array(payload, "records"));
@@ -469,19 +469,19 @@ index d83ab35..741a94a 100644
                  setStr(&b.starter, starterOf(json.array(payload, "records")));
                  s.applyStatus(b, d.session_id, d.block_id, best, d.announce);
 diff --git a/src/ui/palette.zig b/src/ui/palette.zig
-index 577a41c..fecf246 100644
+index f6f4e70..51e0259 100644
 --- a/src/ui/palette.zig
 +++ b/src/ui/palette.zig
 @@ -39,6 +39,7 @@ const small_actions = [_]struct { title: []const u8, name: []const u8, category:
-     .{ .title = "Remove host…", .name = "client.host.remove", .category = "Host" },
      .{ .title = "Refresh sessions", .name = "session.refresh", .category = "Session" },
+     .{ .title = "Close Session…", .name = "session.close", .category = "Session" },
      .{ .title = "Copy pane ID", .name = "pane.copy_id", .category = "Pane" },
 +    .{ .title = "Watch the command of the pane", .name = "pane.watch", .category = "Pane" },
      .{ .title = "Select all in pane", .name = "pane.select_all", .category = "Pane" },
      .{ .title = "Copy from pane", .name = "pane.copy", .category = "Pane" },
      .{ .title = "Paste into pane", .name = "pane.paste", .category = "Pane" },
 diff --git a/src/ui/workspace.zig b/src/ui/workspace.zig
-index f2de133..545ec56 100644
+index 0c88109..f447f1d 100644
 --- a/src/ui/workspace.zig
 +++ b/src/ui/workspace.zig
 @@ -24,6 +24,7 @@ const blockicon = @import("../icons/blockicon.zig");
@@ -490,9 +490,9 @@ index f2de133..545ec56 100644
  const settings = @import("../settings/settings.zig");
 +const small_actions = @import("../app/small_actions.zig");
  const window_bg = @import("window_bg.zig");
+ const wayland = @import("../platform/wayland.zig");
  
- const gpa = std.heap.c_allocator;
-@@ -68,6 +69,9 @@ const Pane = struct {
+@@ -69,6 +70,9 @@ const Pane = struct {
      /// until the server answers, or this moment passes if it never does.
      minimizing_until: i64 = 0,
      minimize_button: ?*gtk.Widget = null,
@@ -502,7 +502,7 @@ index f2de133..545ec56 100644
      rect: view.Rect = .{},
      floating: bool = false,
      /// A floating pane's whole layer, in window fractions; its panes move and resize together.
-@@ -1132,6 +1136,17 @@ pub const Workspace = struct {
+@@ -1133,6 +1137,17 @@ pub const Workspace = struct {
              if (b[0] == icons.Kind.float) float_button = button.as(gtk.Widget);
              if (b[0] == icons.Kind.minimize) minimize_button = button.as(gtk.Widget);
          }
@@ -520,7 +520,7 @@ index f2de133..545ec56 100644
          row.append(tools.as(gtk.Widget));
          const PaneDrag = struct {
              fn begin(g: *gtk.GestureDrag, x: f64, y: f64, w: *Workspace) callconv(.c) void {
-@@ -1239,7 +1254,20 @@ pub const Workspace = struct {
+@@ -1240,7 +1255,20 @@ pub const Workspace = struct {
              .floating = floating,
              .bounds = bounds orelse .{},
              .seen = true,
@@ -542,7 +542,7 @@ index f2de133..545ec56 100644
      }
  
      fn addToTray(ws: *Workspace, layer_id: []const u8, block_id: []const u8) void {
-@@ -1475,6 +1503,7 @@ pub const Workspace = struct {
+@@ -1495,6 +1523,7 @@ pub const Workspace = struct {
          if (ws.paneOf(block_id)) |p| {
              p.tile.queueDraw();
              p.term.updateTitle();
