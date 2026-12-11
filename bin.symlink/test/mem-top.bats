@@ -5,7 +5,9 @@
 
 setup() {
   MT="$BATS_TEST_DIRNAME/../mem-top"
-  T=$BATS_TEST_TMPDIR
+  # The real path: the macOS temp folder is behind the link /var, and git and mem-top give
+  # the real path of a worktree.
+  T=$(cd "$BATS_TEST_TMPDIR" && pwd -P)
   export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
   git config --global user.name test
   git config --global user.email test@example.com

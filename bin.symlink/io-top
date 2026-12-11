@@ -136,7 +136,8 @@ disk_busy() {
 # store_copies: print the new store paths, newest first. No .drv, .lock or hidden entry:
 # they are not copies.
 store_copies() {
-  [ -d "$store" ] || return 0
+  # A window of 0 min holds no copy: the macOS find -cmin -0 finds the paths of this minute.
+  [ -d "$store" ] && [[ "$nix_min" =~ ^[0-9]*[1-9][0-9]*$ ]] || return 0
   local paths=()
   while IFS= read -r p; do paths+=("$p"); done < <(
     find "$store" -mindepth 1 -maxdepth 1 -cmin "-$nix_min" ! -name '.*' ! -name '*.drv' \
@@ -204,8 +205,9 @@ fi
 t1=$(proc_table)
 d1=$(disk_numbers)
 mac_disk=""
-if [ -z "$d1" ] && command -v iostat >/dev/null && [ ! -r /proc/diskstats ]; then
-  # macOS: iostat gives the MB/s of each disk over the sample time.
+if [ -z "${IO_TOP_DISK:-}" ] && [ -z "$d1" ] && command -v iostat >/dev/null &&
+  [ ! -r /proc/diskstats ]; then
+  # macOS: iostat gives the MB/s of each disk over the sample time. IO_TOP_DISK replaces it.
   mac_disk=$(LC_ALL=C iostat -d -w "$div" -c 2 2>/dev/null | sed -n '1,2p;$p' || true)
 else
   sleep "$sec"

@@ -122,9 +122,10 @@ board_notebooks() {
 
 # with_timeout SECS CMD...: run CMD, stop it and its children with TERM after SECS
 # seconds. Exit 124 on a time-out, else the exit of CMD. Pure bash: macOS has no timeout
-# command.
+# command. The caller must not ignore TERM: the watcher then can miss the TERM of a fast
+# CMD and give 124 after SECS.
 with_timeout() {
-  local secs=$1 pid watcher status=0 m=${-//[^m]/}
+  local secs=$1 pid watcher status=0 w=0 m=${-//[^m]/}
   shift
   # Job control puts CMD in its own process group: the TERM also stops its children, so
   # no child keeps an output pipe open.
@@ -132,23 +133,23 @@ with_timeout() {
   "$@" &
   pid=$!
   [ -n "$m" ] || set +m
-  # The watcher kills its sleep when it gets TERM, so no sleep keeps an output open.
+  # The watcher kills its sleep when it gets TERM, so no sleep keeps an output open. It
+  # exits 1 once the time is up, also when it gets TERM after that: CMD can end from the
+  # TERM of the watcher before the watcher exits.
   (
-    trap 'kill "$s" 2>/dev/null; exit 0' TERM
+    fired=0
+    trap 'kill "$s" 2>/dev/null; exit "$fired"' TERM
     sleep "$secs" &
     s=$!
     wait "$s"
+    fired=1
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
     exit 1
   ) >/dev/null 2>&1 &
   watcher=$!
   wait "$pid" || status=$?
-  if kill -0 "$watcher" 2>/dev/null; then
-    kill -TERM "$watcher" 2>/dev/null
-    wait "$watcher" 2>/dev/null || true
-    return "$status"
-  fi
-  # The watcher exits 1 after it sent TERM.
-  if wait "$watcher" 2>/dev/null; then return "$status"; fi
-  return 124
+  kill -TERM "$watcher" 2>/dev/null || true
+  wait "$watcher" 2>/dev/null || w=$?
+  if [ "$w" -eq 1 ]; then return 124; fi
+  return "$status"
 }
