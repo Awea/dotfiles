@@ -74,6 +74,9 @@ in
       exec ${python3.withPackages (ps: [ ps.pillow ])}/bin/python3 "$@"
     '')
     mcat
+    # The use flake of direnv: config/direnv/direnvrc sources its direnvrc from
+    # ~/.nix-profile. direnv itself comes from apt or brew.
+    nix-direnv
   ]
   # mermaid-cli renders a .mmd for picture-view at scale 3. It brings chromium (about
   # 2.3 GB), so only on Linux: macOS uses the mcat render (1x).
