@@ -43,11 +43,11 @@ start() { run --separate-stderr bash "$SKILL_DIR/dispatch.sh" start task "$REPO"
   [ "$(arg_after --cwd)" = /home/awea ]
 }
 
-@test "start on a VM gives the worker claude --autocompact 280k" {
+@test "start on a VM gives the worker claude --autocompact 183k" {
   start
   [ "$status" -eq 0 ]
   mapfile -d '' RUN_ARGS <"$FAKE_DIR/host-sandbox-demo-01/rex-window-new-1.args"
-  [ "$(arg_after --autocompact)" = 280k ]
+  [ "$(arg_after --autocompact)" = 183k ]
 }
 
 @test "vm_url drops a token and keeps only OWNER/REPO" {

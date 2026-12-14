@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Tests for claude/hooks/budget-warn.sh: a session gets one warning at $30 and one at 150k
-# context tokens, from the state file of the status line.
+# context tokens (not a worker), from the state file of the status line.
 # Run: bats claude/hooks/test/
 
 SCRIPT="$BATS_TEST_DIRNAME/../budget-warn.sh"
@@ -88,6 +88,18 @@ text() { jq -r '.hookSpecificOutput.additionalContext' <<<"$output"; }
   budget "30 1000"
   BOARD_ROLE=worker hook
   [[ "$(text)" == *"1. Split the card: finish the current part, and write the rest as new tasks in your report. 2. A new session: write a handoff note in the form of ~/.claude/skills/handoff/SKILL.md, and write one new task \"Continue <card title>\" with the note path on its context line. 3. Continue in this session. For 1 and 2, then write your report with the start question of your first prompt." ]]
+}
+
+@test "a worker gets no context warning and keeps the cost warning" {
+  budget "1 160000"
+  BOARD_ROLE=worker hook
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ ! -e "$DIR/s-1.ctx" ]
+  budget "31 160000"
+  BOARD_ROLE=worker hook
+  [[ "$(text)" == "This session reached \$31.00 of cost. "* ]]
+  [ ! -e "$DIR/s-1.ctx" ]
 }
 
 @test "a session with no board gets the handoff option and no split" {

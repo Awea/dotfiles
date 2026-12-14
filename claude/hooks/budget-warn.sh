@@ -12,6 +12,7 @@
 # can add one warning to a session or hide one. It cannot run a command.
 #
 # No warning for the orchestrator (it has its own compact rules) and for a subagent call.
+# A worker gets no context warning: it compacts by itself near 150k (dispatch.sh).
 # Known limits: a session with no status line (claude -p) gets no warning. A resume or a
 # /clear starts the cost of Claude Code at 0 again.
 set -u
@@ -36,7 +37,7 @@ measures=
 if [ ! -e "$dir/$id.cost" ] && awk -v c="$cost" 'BEGIN { exit !(c + 0 >= 30) }' && mark cost; then
   measures=$(awk -v c="$cost" 'BEGIN { printf "$%.2f of cost", c }')
 fi
-if [ ! -e "$dir/$id.ctx" ] && [ "$tokens" -ge 150000 ] && mark ctx; then
+if [ "${BOARD_ROLE:-}" != worker ] && [ ! -e "$dir/$id.ctx" ] && [ "$tokens" -ge 150000 ] && mark ctx; then
   ctx=$(awk -v t="$tokens" 'BEGIN { printf "%dk tokens of context", int(t / 1000 + 0.5) }')
   measures="${measures:+$measures and }$ctx"
 fi

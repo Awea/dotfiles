@@ -1459,8 +1459,9 @@ vm_stage() {
   printf '%s\n' "$dir"
 }
 
-# A worker compacts at about 247k: claude compacts about 33k below the --autocompact window.
-WORKER_AUTOCOMPACT=280k
+# A worker compacts at about 150k, where budget-warn.sh would ask: claude compacts 33k
+# below the --autocompact window (/context shows a 33k autocompact buffer).
+WORKER_AUTOCOMPACT=183k
 
 # run_worker MODE BOARD CWD NAME SESSION REPORT PROMPT [CLAUDE_FLAGS...]: start the worker
 # claude as a terminal of the caller (a window in Renux). Prints the address.

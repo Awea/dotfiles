@@ -88,13 +88,13 @@ wn_args() { mapfile -d '' RUN_ARGS <"$FAKE_DIR/rex/rex-window-new-${1:-1}.args";
   [ "$(arg_after BOARD_RESOURCES_OFF=1)" = claude ]
 }
 
-@test "start gives the worker claude --autocompact 280k (Rex)" {
+@test "start gives the worker claude --autocompact 183k (Rex)" {
   rex_start_setup
   rex_orchestrator "$RO" garden
   start
   [ "$status" -eq 0 ]
   wn_args
-  [ "$(arg_after --autocompact)" = 280k ]
+  [ "$(arg_after --autocompact)" = 183k ]
 }
 
 @test "start puts -- before the prompt, after --allowedTools (Rex)" {
