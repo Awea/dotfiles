@@ -103,7 +103,7 @@ color() {
   [[ "$(sed $'s/\x1b\\[[0-9;]*m//g' <<<"$output")" == "ctx 0k/200k "* ]]
 }
 
-# The plan file: the rate_limits of the status line input, for the Alloy of the leader.
+# The plan file: the rate_limits of the status line input, for the Alloy of the host.
 CTX='"context_window":{"context_window_size":200000,"used_percentage":23,"current_usage":{"input_tokens":46000}}'
 BOTH='"rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1765000000},"seven_day":{"used_percentage":61,"resets_at":1765400000}}'
 

@@ -301,17 +301,33 @@ else
 	systemctl --user daemon-reload
 endif
 
-## Install the Alloy of the Claude usage, disabled: vault-leader take starts it on the leader host.
-## It reads ~/.config/claude-usage/push-url and push-password (server-playbooks, scripts/leader-push-password.sh).
+## Install the Alloy of the Claude usage, and start it again when the host has a push password.
+## It reads ~/.config/claude-usage/push-url and push-password (server-playbooks, scripts/claude-push-password.sh).
+## launchctl bootstrap fails while the old agent is still loaded: wait for its end, 10 s at most.
 .PHONY: claude-usage-units
 claude-usage-units:
-ifeq ($(os),macos)
-	@echo "claude-usage-units: Linux only, no LaunchAgent yet"
-else
-	@mkdir -p $(HOME)/.config/systemd/user $(HOME)/.config/claude-usage
-	cp system/claude-usage/claude-usage-alloy.service $(HOME)/.config/systemd/user/
+	@mkdir -p $(HOME)/.config/claude-usage
 	cp system/claude-usage/config.alloy $(HOME)/.config/claude-usage/
+ifeq ($(os),macos)
+	@mkdir -p $(HOME)/Library/LaunchAgents
+	cp system/claude-usage/fr.awea.claude-usage-alloy.plist $(HOME)/Library/LaunchAgents/
+	@dom=gui/$$(id -u); label=fr.awea.claude-usage-alloy; \
+	launchctl bootout $$dom/$$label 2>/dev/null || true; \
+	i=0; while launchctl print $$dom/$$label >/dev/null 2>&1 && [ $$i -lt 10 ]; do sleep 1; i=$$((i + 1)); done; \
+	if [ -r $(HOME)/.config/claude-usage/push-password ]; then \
+	  launchctl bootstrap $$dom $(HOME)/Library/LaunchAgents/$$label.plist; \
+	else echo "claude-usage-units: no push password, the Alloy does not run"; fi
+else
+	@mkdir -p $(HOME)/.config/systemd/user
+	cp system/claude-usage/claude-usage-alloy.service $(HOME)/.config/systemd/user/
 	systemctl --user daemon-reload
+	@if [ -r $(HOME)/.config/claude-usage/push-password ]; then \
+	  systemctl --user enable claude-usage-alloy.service && \
+	  systemctl --user restart --no-block claude-usage-alloy.service; \
+	else \
+	  systemctl --user disable --now claude-usage-alloy.service; \
+	  echo "claude-usage-units: no push password, the Alloy does not run"; \
+	fi
 endif
 
 ## Run the bats tests of the board orchestrator

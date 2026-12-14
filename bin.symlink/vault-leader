@@ -9,15 +9,13 @@
 #
 # status: print ~/.local/state/vault-sync/status.json. Exit 0.
 # take: clone the vault when it is missing, write this host to .vault-leader, commit, push
-#   and start the timer of vault-sync and the Alloy of the Claude usage
-#   (claude-usage-alloy, Linux only). When origin/main names no leader and main equals
+#   and start the timer of vault-sync. When origin/main names no leader and main equals
 #   origin/main, the take commit also holds the local changes. When this host is already
 #   the leader, vault-sync commits them. --force takes the role from another host, for
 #   example a machine that is gone. Exit 0 when this host is the leader at the end. Exit 2
 #   when it refuses: another leader without --force, local changes in another case, or
 #   ssh to GitHub fails. Exit 1 on another error.
-# release: run vault-sync, write none to .vault-leader, commit, push and stop the timer
-#   and the Alloy of the Claude usage.
+# release: run vault-sync, write none to .vault-leader, commit, push and stop the timer.
 #   Exit 0 when origin/main names no leader at the end. Exit 1 on an error.
 # VAULT_REMOTE is the remote of the clone (default git@github.com:Awea/second-brain.git).
 
@@ -141,8 +139,6 @@ take() {
   fi
   git merge -q --ff-only origin/main || finish 1 "main and origin/main differ: merge them by hand"
   [ "$leader" = "$host" ] || commit_leader "$host" "vault: $host takes the leader role"
-  # A failure of the Claude usage does not change the leader role: a warning only.
-  vault_usage on >&2 || echo "claude-usage-alloy did not start: run make claude-usage-units" >&2
   vault_timer on >&2 || timer=", but the timer did not start: run make vault-units"
   finish 0 "$host is the leader$timer"
 }
@@ -173,7 +169,6 @@ release() {
     timer_stopped=""
   fi
   vault_timer off >&2 || timer=", but the timer did not stop"
-  vault_usage off >&2 || echo "claude-usage-alloy did not stop" >&2
   finish 0 "no leader now$timer"
 }
 

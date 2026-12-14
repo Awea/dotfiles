@@ -359,38 +359,14 @@ last_line() { printf '%s\n' "$output" | tail -n 1; }
   [ "$(last_line)" = "vault: no leader now, but the timer did not stop" ]
 }
 
-# The Alloy of the Claude usage (system/claude-usage) follows the leader role.
-@test "take starts the Alloy of the Claude usage" {
+# The Alloy of the Claude usage (system/claude-usage) runs on each host with a push
+# password: make claude-usage-units starts it, the leader role does not.
+@test "take and release do not start or stop the Alloy of the Claude usage" {
   make_remote none
   run "$VL" take
   [ "$status" -eq 0 ]
-  grep -q '^systemctl --user enable --now --no-block claude-usage-alloy.service$' "$FAKE_LOG"
-  [ "$(last_line)" = "vault: pop-os is the leader" ]
-}
-
-@test "take is still the leader when the Alloy of the Claude usage does not start" {
-  make_remote none
-  echo claude-usage-alloy >"$FAKE_ACTIVE_RUNS.unit-fails"
-  run "$VL" take
-  [ "$status" -eq 0 ]
-  [ "$(remote_file .vault-leader)" = pop-os ]
-  [ "$(last_line)" = "vault: pop-os is the leader" ]
-  [[ "$output" == *"claude-usage-alloy did not start: run make claude-usage-units"* ]]
-}
-
-@test "release stops the Alloy of the Claude usage" {
-  make_remote pop-os
-  clone_vault
   run "$VL" release
   [ "$status" -eq 0 ]
-  grep -q '^systemctl --user disable --now claude-usage-alloy.service$' "$FAKE_LOG"
   [ "$(last_line)" = "vault: no leader now" ]
-}
-
-@test "take on macOS does not run systemctl for the Alloy of the Claude usage" {
-  export FAKE_OS=Darwin
-  make_remote none
-  run "$VL" take
-  [ "$status" -eq 0 ]
   run ! grep -q 'claude-usage' "$FAKE_LOG"
 }

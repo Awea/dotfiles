@@ -7,10 +7,11 @@
 # yellow and "151k" is red. Before the first message, the line shows 0 tokens.
 #
 # The script also writes the plan limits of the input (rate_limits: the 5-hour and 7-day
-# percents and reset times) to a Prometheus text file. The Alloy of the leader reads it
-# and pushes it to Grafana. The file goes to $CLAUDE_USAGE_STATE_DIR, by default
-# ~/.local/state/claude-usage. With no rate_limits, the old file stays. A temp file and a
-# mv keep a half-written file from Alloy. An error of this write does not change the line.
+# percents and reset times) to a Prometheus text file. The Alloy of the host
+# (system/claude-usage) reads it and pushes it to Grafana. The file goes to
+# $CLAUDE_USAGE_STATE_DIR, by default ~/.local/state/claude-usage. With no rate_limits,
+# the old file stays. A temp file and a mv keep a half-written file from Alloy. An error
+# of this write does not change the line.
 # Claude Code stops a running status line at each new update, and a stop before the mv
 # leaves the temp file. So each write removes the temp files older than 1 minute: a write
 # of another session lasts less than 1 second.

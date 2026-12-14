@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The Alloy of the Claude usage on macOS, as claude-usage-alloy.service on Linux.
+     make claude-usage-units copies it and loads it when the host has a push password.
+     launchd loads each agent of ~/Library/LaunchAgents at login: with no push password,
+     the shell exits 0 and KeepAlive does not start it again. The push user is the
+     LocalHostName: the hostname of macOS changes with the network. launchd gives a short
+     PATH and does not expand $HOME in StandardErrorPath, so the shell does both. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>fr.awea.claude-usage-alloy</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>[ -r "$HOME/.config/claude-usage/push-password" ] || exit 0; PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin:/usr/sbin"; export PATH; CLAUDE_USAGE_PUSH_USER=$(scutil --get LocalHostName) || exit 1; export CLAUDE_USAGE_PUSH_USER; exec alloy run --disable-reporting --server.http.listen-addr=127.0.0.1:12346 --storage.path="$HOME/.local/state/claude-usage/alloy" "$HOME/.config/claude-usage/config.alloy" &gt;&gt;"$HOME/Library/Logs/claude-usage-alloy.log" 2&gt;&amp;1</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>Nice</key>
+  <integer>10</integer>
+</dict>
+</plist>

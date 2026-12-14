@@ -101,18 +101,6 @@ vault_push() {
   return 1
 }
 
-# vault_usage on|off: the Alloy that pushes the Claude usage of the leader to
-# Grafana (system/claude-usage). Linux only: on macOS it does nothing yet.
-vault_usage() {
-  [ "$(vault_os)" = linux ] || return 0
-  if [ "$1" = on ]; then
-    # The unit waits up to 60 s for the clock sync before it starts: take does not wait.
-    systemctl --user enable --now --no-block claude-usage-alloy.service
-  else
-    systemctl --user disable --now claude-usage-alloy.service
-  fi
-}
-
 # vault_timer on|off: the timer of vault-sync (systemd on Linux, launchd on macOS).
 vault_timer() {
   if [ "$(vault_os)" = linux ]; then

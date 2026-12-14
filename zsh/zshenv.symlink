@@ -56,7 +56,7 @@ if [[ -n ${REX_BLOCK:-} && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ]] \
   }
 fi
 
-# The Claude Code telemetry env of the vault leader host. The path of the dotfiles comes
+# The Claude Code telemetry env of a host with a push password. The path of the dotfiles comes
 # from the link target of this file.
 if [[ -r ${${(%):-%x}:A:h}/../claude/otel-env.sh ]]; then
   . ${${(%):-%x}:A:h}/../claude/otel-env.sh
