@@ -356,6 +356,26 @@ renux_src() {
   grep -qF 'renux/watch/$REX_BLOCK' "$repo/zsh/pane-watch.zsh"
 }
 
+@test "the eye of a pane of an SSH host puts its flag on that host over ssh" {
+  p="$repo/renux/patches/watch-ssh-pane.patch"
+  [ -f "$p" ]
+  grep -qxF '+pub fn paneWatch(s: *Server, block_id: []const u8) ?Watch {' "$p"
+  grep -qxF '+pub fn remoteWatchSet(a: ?*App, url: []const u8, block_id: []const u8, on: bool) bool {' "$p"
+  # As the tunnel: no askpass, no port forward, and sh whatever the login shell.
+  grep -qF '"env", "SSH_ASKPASS_REQUIRE=never", "ssh",' "$p"
+  grep -qF '"-oClearAllForwardings=yes", "--", destination, command_z' "$p"
+  grep -qF '"sh -c '"'"'rm -f' "$p"
+  # The ssh calls of one pane run one after the other, and a closed pane drops its flag.
+  grep -qxF '+var remote_pending: std.StringHashMapUnmanaged(?bool) = .empty;' "$p"
+  grep -qF 'nextRemote(pending.*, c.on)' "$p"
+  grep -qF 'remoteWatchSet(null, s.url, id, false)' "$p"
+  # Only a record watch that changes the status ends the eye click.
+  grep -qF '+        if (announce or was_watch) endWatchClick(b, was_watch, was);' "$p"
+  grep -qxF '+        .working => .running,' "$p"
+  grep -qF 'std.mem.startsWith(u8, ws.server.url, "ssh://")' "$p"
+  grep -qF 'state=working' "$repo/zsh/pane-watch.zsh"
+}
+
 @test "the picture patch sends a picture link to the editor-command at once" {
   p="$repo/renux/patches/picture-opens-at-once.patch"
   grep -qF '+    p.auto = !looksLikePdf(where.path);' "$p"

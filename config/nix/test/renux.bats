@@ -13,6 +13,12 @@ setup() {
   grep -qF '$HOME/Library/Application Support/rex' "$RENUX_OUT/bin/renux"
 }
 
+@test "renux redraws the whole window on macOS, and the user can turn it off" {
+  [ "$(uname)" = Darwin ] || skip "macOS only"
+  # An empty GSK_DEBUG turns it off: the - keeps an empty value.
+  grep -qF 'export GSK_DEBUG="${GSK_DEBUG-full-redraw}"' "$RENUX_OUT/bin/renux"
+}
+
 @test "Renux.app runs the wrapped renux, with a PATH that finds rex" {
   [ "$(uname)" = Darwin ] || skip "macOS only"
   app="$RENUX_OUT/Applications/Renux.app/Contents"

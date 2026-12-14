@@ -1,0 +1,542 @@
+diff --git a/src/app/app.zig b/src/app/app.zig
+index 3ed4001..e6f93f2 100644
+--- a/src/app/app.zig
++++ b/src/app/app.zig
+@@ -2059,7 +2059,7 @@ pub const App = struct {
+                 for (v.windows) |*w| for (w.layers) |l| for (l.blocks) |blk| {
+                     if (!blk.isTerminal()) continue;
+                     // A pane whose command the person watches is listed as an agent is.
+-                    if (small_actions.watchState(small_actions.watchIsOn(blk.id), s.blockInfo(blk.id)) == null) {
++                    if (small_actions.paneWatch(s, blk.id) == null) {
+                         const info = s.blockInfo(blk.id) orelse continue;
+                         if (!programs.listsAsAgent(info.program, if (info.has_status) info.status_app else null)) continue;
+                     }
+@@ -2104,7 +2104,7 @@ pub const App = struct {
+         const prog: ?[]const u8 = if (info) |i| ((if (i.has_status) i.status_app else null) orelse i.program) else null;
+         // The watch of the command of the pane (the eye of its title): 👀 while it runs, then
+         // ✅ or ❌ with the command and its exit code until the person looks at the pane.
+-        const watch = small_actions.watchState(small_actions.watchIsOn(block_id), info);
++        const watch = small_actions.paneWatch(h.server, block_id);
+         const status: server_mod.StatusKind = if (watch) |w| switch (w) {
+             .running => .working,
+             .passed => .done,
+@@ -2185,7 +2185,7 @@ pub const App = struct {
+             if ((pass == 0) != std.mem.eql(u8, blk.id, focused)) continue;
+             if (!blk.isTerminal()) continue;
+             // A watched command ranks with the agents: small_actions.tabRank.
+-            const watch = small_actions.watchState(small_actions.watchIsOn(blk.id), s.blockInfo(blk.id));
++            const watch = small_actions.paneWatch(s, blk.id);
+             const rank: u8 = if (watch != null) small_actions.tabRank(watch, .other, false) else agent: {
+                 const info = s.blockInfo(blk.id) orelse continue;
+                 if (!programs.listsAsAgent(info.program, if (info.has_status) info.status_app else null)) continue;
+@@ -4106,14 +4106,20 @@ pub const App = struct {
+     }
+ 
+     /// Starts or stops the watch of the command of the focused pane: the zsh of the pane
+-    /// reports the end of the command (zsh/pane-watch.zsh of the dotfiles). The title and
+-    /// the sidebar show it at once.
++    /// reports the end of the command (zsh/pane-watch.zsh of the dotfiles). The flag of a
++    /// pane of an SSH host goes on that host over ssh. The title and the sidebar show it at
++    /// once.
+     fn watchPane(a: *App) void {
+         const t = a.target() orelse return;
+-        if (a.current) |h| if (h.remote()) return a.toast("A watch needs a pane of this computer");
+-        const on = !small_actions.watchIsOn(t[2]);
+-        small_actions.watchSet(t[2], on);
+-        if (a.current) |h| h.workspace.blockChanged(t[2]);
++        const h = a.current orelse return;
++        const on = small_actions.paneWatch(h.server, t[2]) != .running;
++        if (!h.remote()) {
++            small_actions.watchSet(t[2], on);
++        } else if (!small_actions.remoteWatchSet(a, h.server.url, t[2], on)) {
++            return a.toast("A watch needs a pane of this computer or of an SSH host");
++        }
++        h.server.wantWatch(t[2], on);
++        h.workspace.blockChanged(t[2]);
+         a.refreshRows();
+         a.updateEye();
+         a.toast(if (on) "Watching the command of the pane" else "Watch stopped");
+diff --git a/src/app/small_actions.zig b/src/app/small_actions.zig
+index 545c69f..a9846eb 100644
+--- a/src/app/small_actions.zig
++++ b/src/app/small_actions.zig
+@@ -10,6 +10,8 @@ const BlockInfo = @import("../rex/server.zig").BlockInfo;
+ const settings = @import("../settings/settings.zig");
+ const filterdialog = @import("../ui/filterdialog.zig");
+ const paths = @import("../terminal/paths.zig");
++const proc = @import("../util/proc.zig");
++const ssh = @import("../rex/ssh.zig");
+ const gpa = std.heap.c_allocator;
+ 
+ pub fn perform(a: *App, action: []const u8) bool {
+@@ -79,18 +81,139 @@ pub fn watchSet(block_id: []const u8, on: bool) void {
+ /// code and the person did not look at the pane since.
+ pub const Watch = enum { running, passed, failed };
+ 
+-/// The state of the watch of a pane, from its flag (`on`, watchIsOn) and its status.
++/// The state of the watch of a pane, from its flag (`on`, watchIsOn), the eye click of this
++/// Renux and the status of the pane: the hook writes the record "watch" with state working
++/// when the watched command starts, then done or error.
+ pub fn watchState(on: bool, info: ?*const BlockInfo) ?Watch {
+     if (on) return .running;
+     const i = info orelse return null;
+-    if (!i.has_status or !i.from_watch or !i.attention) return null;
++    if (i.watch_want) |w| return if (w) .running else null;
++    if (!i.has_status or !i.from_watch) return null;
+     return switch (i.status) {
+-        .done => .passed,
+-        .failed => .failed,
++        .working => .running,
++        .done => if (i.attention) .passed else null,
++        .failed => if (i.attention) .failed else null,
+         else => null,
+     };
+ }
+ 
++/// The state of the watch of a pane of a host. Only a pane of this computer has its flag
++/// file here: the flag of a pane of an SSH host is on that host.
++pub fn paneWatch(s: *Server, block_id: []const u8) ?Watch {
++    const here = std.mem.startsWith(u8, s.url, "unix://");
++    return watchState(here and watchIsOn(block_id), s.blockInfo(block_id));
++}
++
++/// The shell command that makes (`on`) or removes the flag file of a pane on an SSH host,
++/// and prints ok. It runs in sh, as the login shell of the host can be fish. Null for an ID
++/// with a char other than a letter, a digit, ':', '-' or '_': the shell of that host reads
++/// the ID.
++pub fn remoteWatchCommand(buf: []u8, block_id: []const u8, on: bool) ?[]const u8 {
++    if (block_id.len == 0 or block_id[0] == '-') return null;
++    for (block_id) |c| if (!std.ascii.isAlphanumeric(c) and c != ':' and c != '-' and c != '_') return null;
++    const dir = "${XDG_STATE_HOME:-$HOME/.local/state}/renux/watch";
++    return if (on)
++        std.fmt.bufPrint(buf, "sh -c 'd=\"{s}\" && mkdir -p \"$d\" && : >\"$d/{s}\" && echo ok'", .{ dir, block_id }) catch null
++    else
++        std.fmt.bufPrint(buf, "sh -c 'rm -f \"{s}/{s}\" && echo ok'", .{ dir, block_id }) catch null;
++}
++
++/// The ssh of the watch flag of a pane of an SSH host that has not answered, by "url block",
++/// with the state that a later click asks for (null: none). The ssh calls of one pane run
++/// one after the other, so the last click wins.
++var remote_pending: std.StringHashMapUnmanaged(?bool) = .empty;
++
++/// One ssh call that makes or removes the flag file of a pane of an SSH host.
++const RemoteWatch = struct {
++    /// Null for a closed pane: a failure then tells nothing.
++    a: ?*App,
++    /// "url block", also the key of remote_pending.
++    key: []u8,
++    url_len: usize,
++    on: bool,
++
++    fn url(c: *const RemoteWatch) []const u8 {
++        return c.key[0..c.url_len];
++    }
++
++    fn block(c: *const RemoteWatch) []const u8 {
++        return c.key[c.url_len + 1 ..];
++    }
++
++    fn spawn(c: *RemoteWatch) bool {
++        const address = ssh.parse(c.url()) catch return false;
++        var cbuf: [256]u8 = undefined;
++        const command = remoteWatchCommand(&cbuf, c.block(), c.on) orelse return false;
++        var dbuf: [256]u8 = undefined;
++        const destination = std.fmt.bufPrintSentinel(&dbuf, "ssh://{s}", .{address.destination}, 0) catch return false;
++        var zbuf: [257]u8 = undefined;
++        const command_z = std.fmt.bufPrintSentinel(&zbuf, "{s}", .{command}, 0) catch return false;
++        // As the tunnel to the host: no question, also from an askpass helper, a known host
++        // key only, no port forward of ~/.ssh/config, and no shared connection that keeps
++        // the output open after the command.
++        const argv = [_][:0]const u8{ "env", "SSH_ASKPASS_REQUIRE=never", "ssh", "-Tn", "-oBatchMode=yes", "-oConnectTimeout=10", "-oStrictHostKeyChecking=yes", "-oControlMaster=no", "-oControlPath=none", "-oClearAllForwardings=yes", "--", destination, command_z };
++        return proc.run(&argv, c, &answered);
++    }
++
++    fn answered(data: ?*anyopaque, output: ?[]const u8) void {
++        const c: *RemoteWatch = @ptrCast(@alignCast(data.?));
++        var ok = if (output) |o| std.mem.startsWith(u8, o, "ok") else false;
++        if (ok) if (remote_pending.getPtr(c.key)) |pending| if (nextRemote(pending.*, c.on)) |n| {
++            pending.* = null;
++            c.on = n;
++            if (c.spawn()) return;
++            ok = false;
++        };
++        if (!ok) if (c.a) |a| {
++            // wantWatch tells the title and the sidebar.
++            for (a.hosts.items) |h| if (std.mem.eql(u8, h.server.url, c.url())) h.server.wantWatch(c.block(), null);
++            a.toast("The watch did not reach the host: ssh failed");
++        };
++        _ = remote_pending.remove(c.key);
++        gpa.free(c.key);
++        gpa.destroy(c);
++    }
++};
++
++/// The state to send after an ssh call that sent `sent`: the state of a later click, when it
++/// differs.
++fn nextRemote(pending: ?bool, sent: bool) ?bool {
++    const n = pending orelse return null;
++    return if (n != sent) n else null;
++}
++
++/// Makes or removes the flag file of a pane of an SSH host over ssh. False when the host is
++/// no SSH host, the ID is refused, or ssh does not start. While an ssh of the pane runs, the
++/// new state waits for its answer. When ssh fails, the eye of the pane shows its status again
++/// and a toast tells it. `a` is null for a closed pane.
++pub fn remoteWatchSet(a: ?*App, url: []const u8, block_id: []const u8, on: bool) bool {
++    if (!ssh.isSsh(url)) return false;
++    _ = ssh.parse(url) catch return false;
++    var cbuf: [256]u8 = undefined;
++    if (remoteWatchCommand(&cbuf, block_id, on) == null) return false;
++    var kbuf: [512]u8 = undefined;
++    const key = std.fmt.bufPrint(&kbuf, "{s} {s}", .{ url, block_id }) catch return false;
++    if (remote_pending.getPtr(key)) |next| {
++        next.* = on;
++        return true;
++    }
++    const c = gpa.create(RemoteWatch) catch return false;
++    c.* = .{ .a = a, .key = gpa.dupe(u8, key) catch {
++        gpa.destroy(c);
++        return false;
++    }, .url_len = url.len, .on = on };
++    remote_pending.put(gpa, c.key, null) catch {
++        gpa.free(c.key);
++        gpa.destroy(c);
++        return false;
++    };
++    if (c.spawn()) return true;
++    _ = remote_pending.remove(c.key);
++    gpa.free(c.key);
++    gpa.destroy(c);
++    return false;
++}
++
+ /// How urgent the state of a pane is for the row of its tab: the most urgent pane of the
+ /// tab shows. A worker in its turn (working, blocked or just done) shows over a watched
+ /// command that runs, and the watch shows over a worker at rest. The end of the watch counts
+@@ -401,6 +524,61 @@ test watchState {
+     try t.expectEqual(@as(?Watch, null), watchState(false, &i));
+ }
+ 
++test "watchState reads the working record and the eye click of this Renux" {
++    const t = std.testing;
++    // The hook of a pane of any computer tells that the watched command runs.
++    var i: BlockInfo = .{ .has_status = true, .status = .working, .from_watch = true };
++    try t.expectEqual(@as(?Watch, .running), watchState(false, &i));
++    // A click on the eye shows until the next status of the pane.
++    i.watch_want = false;
++    try t.expectEqual(@as(?Watch, null), watchState(false, &i));
++    i = .{ .watch_want = true };
++    try t.expectEqual(@as(?Watch, .running), watchState(false, &i));
++    // A working status that no watch gave.
++    i = .{ .has_status = true, .status = .working };
++    try t.expectEqual(@as(?Watch, null), watchState(false, &i));
++}
++
++test "paneWatch reads the flag file only for a pane of this computer" {
++    const t = std.testing;
++    const tmp = glib.Dir.makeTmp("renux-watch-XXXXXX", null) orelse return error.NoTempFolder;
++    defer glib.free(tmp);
++    watch_test_dir = std.mem.span(tmp);
++    defer watch_test_dir = null;
++    watchSet("block:01a2", true);
++    defer watchSet("block:01a2", false);
++    var here_url = "unix:///run/user/1000/rex/server.sock".*;
++    var there_url = "ssh://home".*;
++    var here: Server = .{ .url = &here_url, .client_label = &.{} };
++    var there: Server = .{ .url = &there_url, .client_label = &.{} };
++    try t.expectEqual(@as(?Watch, .running), paneWatch(&here, "block:01a2"));
++    try t.expectEqual(@as(?Watch, null), paneWatch(&there, "block:01a2"));
++}
++
++test remoteWatchCommand {
++    const t = std.testing;
++    var buf: [512]u8 = undefined;
++    try t.expectEqualStrings(
++        \\sh -c 'd="${XDG_STATE_HOME:-$HOME/.local/state}/renux/watch" && mkdir -p "$d" && : >"$d/block:01a2-b_c" && echo ok'
++    , remoteWatchCommand(&buf, "block:01a2-b_c", true).?);
++    try t.expectEqualStrings(
++        \\sh -c 'rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/renux/watch/block:01a2" && echo ok'
++    , remoteWatchCommand(&buf, "block:01a2", false).?);
++    // The remote shell reads the ID: only plain chars go in.
++    for ([_][]const u8{ "", "-x", "a b", "a\"b", "a$b", "a;b", "a/b", "..", "a`b", "a'b" }) |id|
++        try t.expect(remoteWatchCommand(&buf, id, true) == null);
++}
++
++test nextRemote {
++    const t = std.testing;
++    // No click during the call.
++    try t.expectEqual(@as(?bool, null), nextRemote(null, true));
++    // On, then off during the call: off goes next. On, off, on: nothing more.
++    try t.expectEqual(@as(?bool, false), nextRemote(false, true));
++    try t.expectEqual(@as(?bool, null), nextRemote(true, true));
++    try t.expectEqual(@as(?bool, true), nextRemote(true, false));
++}
++
+ test tabRank {
+     const t = std.testing;
+     // A worker in its turn shows over a watched command that runs.
+diff --git a/src/rex/server.zig b/src/rex/server.zig
+index 954503b..deb8483 100644
+--- a/src/rex/server.zig
++++ b/src/rex/server.zig
+@@ -79,9 +79,14 @@ pub const BlockInfo = struct {
+     progress: ?i32 = null,
+     /// Finished, failed, needs you, or rang the bell, and not looked at since.
+     attention: bool = false,
+-    /// The status comes from the record "watch": the end of a command that the person
+-    /// watches from the eye of the pane title (zsh/pane-watch.zsh of the dotfiles).
++    /// The status comes from the record "watch": the start or the end of a command that the
++    /// person watches from the eye of the pane title (zsh/pane-watch.zsh of the dotfiles).
+     from_watch: bool = false,
++    /// The eye click of this Renux: the watch is on (true) or off (false) until a record
++    /// "watch" changes the status of the pane. The flag of a pane of an SSH host is on that
++    /// host, and its hook writes a record only when the command starts or ends. A click of
++    /// another Renux on that pane shows here only from the next record "watch".
++    watch_want: ?bool = null,
+     /// When the status last changed, on the monotonic clock, for "blocked for 4 min"; 0 if never.
+     since: i64 = 0,
+     /// Whether the details were read from the server; events keep them current after that.
+@@ -548,12 +553,16 @@ pub const Server = struct {
+             const id = json.str(payload, "block_id") orelse return;
+             if (s.blocks.fetchRemove(id)) |e| {
+                 var info = e.value;
++                // A closed pane of an SSH host whose watch this Renux saw on keeps no watch
++                // flag on that host.
++                if ((info.watch_want orelse false) or (info.from_watch and info.has_status and info.status == .working))
++                    _ = @import("../app/small_actions.zig").remoteWatchSet(null, s.url, id, false);
+                 info.deinit();
+                 gpa.free(e.key);
+             }
+             s.releaseTerminal(id);
+-            // A closed pane keeps no watch flag.
+-            @import("../app/small_actions.zig").watchSet(id, false);
++            // A closed pane of this computer keeps no watch flag.
++            if (std.mem.startsWith(u8, s.url, "unix://")) @import("../app/small_actions.zig").watchSet(id, false);
+             s.notify(.block, id);
+         } else if (eql(kind, "block_event")) {
+             s.handleBlockEvent(session_id, payload orelse return);
+@@ -566,6 +575,13 @@ pub const Server = struct {
+         return s.blocks.getPtr(block_id);
+     }
+ 
++    /// Records the eye click of this Renux on a pane (BlockInfo.watch_want); null forgets it.
++    pub fn wantWatch(s: *Server, block_id: []const u8, on: ?bool) void {
++        const b = s.blocks.getPtr(block_id) orelse return;
++        b.watch_want = on;
++        s.notify(.block, block_id);
++    }
++
+     fn infoFor(s: *Server, block_id: []const u8) ?*BlockInfo {
+         if (s.blocks.getPtr(block_id)) |b| return b;
+         const key = gpa.dupe(u8, block_id) catch return null;
+@@ -688,6 +704,8 @@ pub const Server = struct {
+         var best: ?json.Value = null;
+         var best_rank: u8 = 0;
+         var turn: ?json.Value = null;
++        // The best rank of an agent: a watched command of the shell is no agent.
++        var agent_rank: u8 = 0;
+         for (records) |rec| {
+             if (json.str(rec, "id")) |id| {
+                 if (eql(id, "summary") or eql(id, "starter")) continue;
+@@ -702,15 +720,26 @@ pub const Server = struct {
+                 best = rec;
+                 best_rank = rank;
+             }
++            if (!isWatchRecord(rec)) agent_rank = @max(agent_rank, rank);
+         }
+         // Only over working: a turn record that stays after an exit or a crash, with no
+-        // other record or with idle, done or failed, changes nothing.
+-        if (turn != null and best != null and best_rank == 2) return turn;
++        // other record or with idle, done or failed, changes nothing. A watched command of
++        // the shell is no turn of an agent.
++        if (turn != null and best_rank == 2 and agent_rank == 2) return turn;
+         return best;
+     }
+ 
+-    /// Whether a record tells the end of a watched command: the record "watch" that
+-    /// zsh/pane-watch.zsh of the dotfiles writes.
++    /// Ends the eye click of this Renux (BlockInfo.watch_want) after a status read, when a
++    /// watched command starts or ends: from then on the hook tells the watch. A fast command
++    /// can end before the read of its start, so any new watch status counts. The end of an
++    /// old command that the person saw (markSeen) and that a later event reads again counts
++    /// too: the read cannot tell it from a fast command.
++    fn endWatchClick(b: *BlockInfo, was_watch: bool, was: StatusKind) void {
++        if (b.has_status and b.from_watch and (!was_watch or b.status != was)) b.watch_want = null;
++    }
++
++    /// Whether a record tells the start or the end of a watched command: the record "watch"
++    /// that zsh/pane-watch.zsh of the dotfiles writes.
+     fn isWatchRecord(rec: ?json.Value) bool {
+         const id = json.str(rec orelse return false, "id") orelse return false;
+         return eql(id, "watch");
+@@ -777,11 +806,83 @@ pub const Server = struct {
+         var server: Server = .{ .url = &.{}, .client_label = &.{} };
+         var b: BlockInfo = .{ .from_watch = true };
+         defer b.deinit();
+-        server.applyStatus(&b, "s", "b", parsed.value, false);
++        server.applyStatus(&b, "s", "b", parsed.value, false, false);
+         try t.expect(!b.has_status);
+         try t.expect(!b.attention);
+     }
+ 
++    test "a turn record left by a crash does not hide a watched command that runs" {
++        const t = std.testing;
++        try t.expectEqualStrings("working", (try testStatus(
++            \\{"records":[{"id":"turn","state":"done","app":"claude-code"},{"id":"watch","state":"working","app":"make"}]}
++        )).?);
++        // A watched claude: its turn record still counts over its working record.
++        try t.expectEqualStrings("done", (try testStatus(
++            \\{"records":[{"id":"watch","state":"working","app":"claude"},{"state":"working","app":"claude-code"},{"id":"turn","state":"done","app":"claude-code"}]}
++        )).?);
++    }
++
++    test "a watched command that runs shows again on a reconnect" {
++        const t = std.testing;
++        var parsed = try std.json.parseFromSlice(json.Value, t.allocator,
++            \\{"id":"watch","state":"working","app":"make"}
++        , .{});
++        defer parsed.deinit();
++        var server: Server = .{ .url = &.{}, .client_label = &.{} };
++        var b: BlockInfo = .{ .from_watch = true };
++        defer b.deinit();
++        server.applyStatus(&b, "s", "b", parsed.value, false, false);
++        try t.expect(b.has_status);
++        try t.expectEqual(StatusKind.working, b.status);
++    }
++
++    test "a watched command that ended while the host was away ends the eye click" {
++        const t = std.testing;
++        var parsed = try std.json.parseFromSlice(json.Value, t.allocator,
++            \\{"id":"watch","state":"done","app":"make"}
++        , .{});
++        defer parsed.deinit();
++        var server: Server = .{ .url = &.{}, .client_label = &.{} };
++        var b: BlockInfo = .{ .watch_want = true, .has_status = true, .status = .working, .from_watch = true };
++        defer b.deinit();
++        // The read after a reconnect: no news, so the end stays hidden.
++        server.applyStatus(&b, "s", "b", parsed.value, false, true);
++        try t.expectEqual(@as(?bool, null), b.watch_want);
++        try t.expect(!b.has_status);
++        // An old end that the person saw (markSeen), then a click at the prompt: a reconnect
++        // reads the old end again and keeps the click.
++        b.watch_want = true;
++        server.applyStatus(&b, "s", "b", parsed.value, false, false);
++        try t.expectEqual(@as(?bool, true), b.watch_want);
++    }
++
++    test endWatchClick {
++        const t = std.testing;
++        // A status that no watch gave keeps the click, also an agent that works.
++        var b: BlockInfo = .{ .watch_want = true };
++        endWatchClick(&b, false, .other);
++        try t.expectEqual(@as(?bool, true), b.watch_want);
++        b = .{ .watch_want = true, .has_status = true, .status = .working };
++        endWatchClick(&b, false, .other);
++        try t.expectEqual(@as(?bool, true), b.watch_want);
++        // The watched command starts, also over an agent that works.
++        b = .{ .watch_want = true, .has_status = true, .status = .working, .from_watch = true };
++        endWatchClick(&b, false, .working);
++        try t.expectEqual(@as(?bool, null), b.watch_want);
++        // A click off while it runs stays over the same record read again.
++        b = .{ .watch_want = false, .has_status = true, .status = .working, .from_watch = true };
++        endWatchClick(&b, true, .working);
++        try t.expectEqual(@as(?bool, false), b.watch_want);
++        // The watched command ends.
++        b = .{ .watch_want = false, .has_status = true, .status = .done, .from_watch = true };
++        endWatchClick(&b, true, .working);
++        try t.expectEqual(@as(?bool, null), b.watch_want);
++        // A fast command: both reads after the click give its end.
++        b = .{ .watch_want = true, .has_status = true, .status = .done, .from_watch = true };
++        endWatchClick(&b, false, .other);
++        try t.expectEqual(@as(?bool, null), b.watch_want);
++    }
++
+     test isWatchRecord {
+         const t = std.testing;
+         var parsed = try std.json.parseFromSlice(json.Value, t.allocator,
+@@ -865,8 +966,9 @@ pub const Server = struct {
+     }
+ 
+     /// Takes the most pressing of a pane's records as its status, or none when it has no record
+-    /// left, and when that is news marks the pane and raises the alert for it.
+-    fn applyStatus(s: *Server, b: *BlockInfo, session_id: []const u8, block: []const u8, best: ?json.Value, announce: bool) void {
++    /// left, and when that is news marks the pane and raises the alert for it. `was_watch`: the
++    /// status before came from the record "watch".
++    fn applyStatus(s: *Server, b: *BlockInfo, session_id: []const u8, block: []const u8, best: ?json.Value, announce: bool, was_watch: bool) void {
+         const had = b.has_status;
+         const was = b.status;
+         if (best) |rec| s.setStatus(b, rec) else {
+@@ -874,9 +976,13 @@ pub const Server = struct {
+             b.status = .other;
+             setStr(&b.message, null);
+         }
++        // Before the hide below: a reconnect ends the click only for a command that this
++        // Renux saw start, as Rex keeps the old end, which it reads again, until the next
++        // command.
++        if (announce or was_watch) endWatchClick(b, was_watch, was);
+         // The end of a watched command shows only as news: read again on a reconnect, it is
+         // an end that the person may have seen already.
+-        if (b.from_watch and !announce) {
++        if (b.from_watch and !announce and b.status != .working) {
+             b.has_status = false;
+             b.status = .other;
+         }
+@@ -940,10 +1046,11 @@ pub const Server = struct {
+                     };
+                 }
+                 const best = statusRecord(json.array(payload, "records"));
++                const was_watch = b.has_status and b.from_watch;
+                 b.from_watch = isWatchRecord(best);
+                 setStr(&b.summary, summary);
+                 setStr(&b.starter, starterOf(json.array(payload, "records")));
+-                s.applyStatus(b, d.session_id, d.block_id, best, d.announce);
++                s.applyStatus(b, d.session_id, d.block_id, best, d.announce, was_watch);
+             },
+             .title => setStr(&b.title, json.str(payload, "title")),
+             .process => s.setProgram(b, json.get(payload, "foreground")),
+diff --git a/src/ui/workspace.zig b/src/ui/workspace.zig
+index f447f1d..b999722 100644
+--- a/src/ui/workspace.zig
++++ b/src/ui/workspace.zig
+@@ -71,7 +71,8 @@ const Pane = struct {
+     minimizing_until: i64 = 0,
+     minimize_button: ?*gtk.Widget = null,
+     /// The eye of the title row: it watches the command of the pane (app.pane-watch). Null
+-    /// for a pane of another computer: its zsh does not see the flag file of this one.
++    /// for a pane of a host that is not this computer and not an SSH host: Renux cannot put
++    /// the flag file there.
+     watch_button: ?*gtk.Widget = null,
+     rect: view.Rect = .{},
+     floating: bool = false,
+@@ -1138,7 +1139,8 @@ pub const Workspace = struct {
+             if (b[0] == icons.Kind.minimize) minimize_button = button.as(gtk.Widget);
+         }
+         var watch_button: ?*gtk.Widget = null;
+-        if (std.mem.startsWith(u8, ws.server.url, "unix://")) {
++        // The flag of a pane of an SSH host goes on that host over ssh: no eye for another host.
++        if (std.mem.startsWith(u8, ws.server.url, "unix://") or std.mem.startsWith(u8, ws.server.url, "ssh://")) {
+             const wb = gtk.Button.newWithLabel("👁");
+             wb.as(gtk.Widget).addCssClass("flat");
+             wb.as(gtk.Widget).addCssClass("pane-watch");
+@@ -1264,7 +1266,7 @@ pub const Workspace = struct {
+     /// or ❌ (small_actions.watchState).
+     fn showWatch(ws: *Workspace, p: *const Pane) void {
+         const b = p.watch_button orelse return;
+-        const w = small_actions.watchState(small_actions.watchIsOn(p.block_id), ws.server.blockInfo(p.block_id));
++        const w = small_actions.paneWatch(ws.server, p.block_id);
+         const button = gobject.ext.cast(gtk.Button, b) orelse return;
+         button.setLabel(if (w) |x| small_actions.watchEmoji(x).ptr else "👁");
+         if (w == null) b.addCssClass("off") else b.removeCssClass("off");
+diff --git a/src/util/proc.zig b/src/util/proc.zig
+index bbbe5b4..5f2186b 100644
+--- a/src/util/proc.zig
++++ b/src/util/proc.zig
+@@ -9,7 +9,7 @@ const gpa = std.heap.c_allocator;
+ 
+ /// A command that hasn't answered by now is stuck, and is ended.
+ const patience_ms = 10_000;
+-const max_args = 12;
++const max_args = 16;
+ 
+ /// Hears what the command printed, or null if it failed to answer. The text lives only for the call.
+ pub const Done = *const fn (ctx: ?*anyopaque, output: ?[]const u8) void;

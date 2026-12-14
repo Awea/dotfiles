@@ -70,7 +70,7 @@ msg_of() {
 
 @test "a command after an empty Enter still reports" {
   run shell '_pane_watch_preexec ls; (exit 0); _pane_watch_precmd; touch $FLAG; (exit 0); _pane_watch_precmd; _pane_watch_preexec false; (exit 1); _pane_watch_precmd'
-  [ "$(grep -o 'state=[a-z]*' "$OUT")" = "state=error" ]
+  [ "$(grep -o 'state=[a-z]*' "$OUT" | tr '\n' ' ')" = "state=working state=error " ]
   [ "$(msg_of "$OUT")" = "false · exit 1" ]
 }
 
@@ -78,6 +78,30 @@ msg_of() {
   touch "$FLAG"
   run shell '_pane_watch_preexec "./deploy.sh"; (exit 0); _pane_watch_precmd; : >$OUT; _pane_watch_preexec ls; _pane_watch_precmd; _pane_watch_preexec pwd'
   [ "$(cat "$OUT")" = $'\e]7501;id=watch:state=clear\e\\' ]
+}
+
+@test "a watched command reports working when it starts, and keeps the flag" {
+  touch "$FLAG"
+  run shell '_pane_watch_preexec "make deploy"'
+  [ "$status" -eq 0 ]
+  [ "$(cat "$OUT")" = $'\e]7501;id=watch:state=working:app=make\e\\' ]
+  [ -e "$FLAG" ]
+}
+
+@test "a watched next command reports working in place of the clear" {
+  touch "$FLAG"
+  run shell '_pane_watch_preexec ls; (exit 0); _pane_watch_precmd; touch $FLAG; : >$OUT; _pane_watch_preexec pwd'
+  [ "$(cat "$OUT")" = $'\e]7501;id=watch:state=working:app=pwd\e\\' ]
+}
+
+@test "a watch stopped while its command runs clears the record at the end" {
+  touch "$FLAG"
+  run shell '_pane_watch_preexec make; rm $FLAG; : >$OUT; (exit 0); _pane_watch_precmd'
+  [ "$status" -eq 0 ]
+  [ "$(cat "$OUT")" = $'\e]7501;id=watch:state=clear\e\\' ]
+  # The next command has no record to clear.
+  run shell '_pane_watch_preexec make; rm $FLAG; (exit 0); _pane_watch_precmd; : >$OUT; _pane_watch_preexec ls; (exit 0); _pane_watch_precmd'
+  [ ! -s "$OUT" ]
 }
 
 @test "a command line with a newline and a quote gives one base64 msg" {
@@ -104,6 +128,7 @@ msg_of() {
 @test "the app ignores the GLOB_SUBST and KSH_ARRAYS options of the shell" {
   touch "$FLAG"
   run shell 'setopt globsubst ksharrays; _pane_watch_preexec "rm foo*bar"; (exit 0); _pane_watch_precmd'
+  grep -qF ']7501;id=watch:state=working:app=rm' "$OUT"
   grep -qF ']7501;id=watch:state=done:app=rm:msg=' "$OUT"
 }
 
@@ -121,7 +146,7 @@ msg_of() {
 @test "the flag goes after the record, so rex-pane wait finds the record" {
   touch "$FLAG"
   run shell 'rm() { [[ -s $OUT ]] && : >"$OUT.before-rm"; command rm "$@"; }
-    _pane_watch_preexec "make"; (exit 0); _pane_watch_precmd'
+    _pane_watch_preexec "make"; : >"$OUT"; (exit 0); _pane_watch_precmd'
   [ "$status" -eq 0 ]
   [ -e "$OUT.before-rm" ]
   [ ! -e "$FLAG" ]

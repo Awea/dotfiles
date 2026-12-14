@@ -53,6 +53,14 @@ rex_status_records() { printf '{"records":%s}\n' "$2" >"$FAKE_DIR/rex/status-$1.
   jq -e '.status == {app: "claude-code", state: "done"}' <<<"$output"
 }
 
+# The record "watch" of zsh/pane-watch.zsh tells a watched command of a shell: no agent.
+@test "rex_get gives no status for the record of a watched command" {
+  source "$SKILL_DIR/lib.sh"
+  rex_status_records "$W" '[{"id":"watch","state":"working","app":"make"}]'
+  run rex_get "$W"
+  jq -e '.status == {}' <<<"$output"
+}
+
 @test "rex_get takes the root record, not the first record" {
   source "$SKILL_DIR/lib.sh"
   rex_status_records "$W" '[{"id":"b1","state":"working","app":"claude-code"},

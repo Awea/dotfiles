@@ -226,10 +226,11 @@ rex_get() {
   # Claude reports its version as the process name, so the name comes from the path.
   # The status: the root record of the agent (no id). Claude keeps it on working while a
   # background shell or subagent runs, also when its turn ended. The record "turn" of
-  # claude/hooks/turn-status.sh then tells that the agent waits for the user: done.
+  # claude/hooks/turn-status.sh then tells that the agent waits for the user: done. The
+  # record "watch" of zsh/pane-watch.zsh is the watched command of a shell, not an agent.
   jq -cn --arg a "$full" --argjson p "$proc" --argjson st "$st" --argjson r "$rec" "$REX_TOP_JQ"'
     def base: split("/") | last;
-    def agent_status: [.records[]? | select(.app != null)] as $all
+    def agent_status: [.records[]? | select(.app != null and .id != "watch")] as $all
       | ([$all[] | select(.id == null)][0] // [$all[] | select(.id != "turn")][0]) as $root
       | if $root == null then {}
         elif $root.state == "working" and any($all[]; .id == "turn") then {app: $root.app, state: "done"}

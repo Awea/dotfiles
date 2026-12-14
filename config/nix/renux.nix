@@ -31,12 +31,13 @@
 # the record "turn" of claude/hooks/turn-status.sh counts over the working records. The
 # eye of a pane title watches the command of the pane: the sidebar shows 👀 while it runs,
 # then ✅ or ❌ until you look at the pane, from the record "watch" of zsh/pane-watch.zsh,
-# with no desktop notification. On a tab row, a worker in its turn shows over 👀, and 👀
-# shows over a worker at rest. An ssh:// host on a Mac gets online: Rex there gives its
-# socket path as Application%20Support. Upstream Renux refuses a path with a %, so the
-# host stays offline with no log line. Only the focused pane of the active window puts an
-# OSC 52 copy on the clipboard: a worker in a tab at the back or a pane on the Mac no
-# longer replaces the copy of the user.
+# with no desktop notification. The eye of a pane of an SSH host puts the flag file on that
+# host over ssh, and the hook tells each Renux when the watched command starts. On a tab
+# row, a worker in its turn shows over 👀, and 👀 shows over a worker at rest. An ssh://
+# host on a Mac gets online: Rex there gives its socket path as Application%20Support.
+# Upstream Renux refuses a path with a %, so the host stays offline with no log line. Only
+# the focused pane of the active window puts an OSC 52 copy on the clipboard: a worker in a
+# tab at the back or a pane on the Mac no longer replaces the copy of the user.
 #
 # Linux: Nix programs find the GPU drivers in /run/opengl-driver (targets.genericLinux.gpu
 # in home.nix), as the old build in ~/.local did.
@@ -48,7 +49,9 @@
 # Rex.app server listens in ~/Library/Application Support/rex. Renux.app opens it from
 # Spotlight and the Dock: an app from launchd gets only /usr/bin:/bin:/usr/sbin:/sbin, so
 # its launch script puts the folder of rex first in PATH. Renux runs rex itself. The
-# shell of a pane, where renux-open runs, has the PATH of the zsh startup files.
+# shell of a pane, where renux-open runs, has the PATH of the zsh startup files. GTK 4.22
+# on macOS left holes in the window after a partial redraw, so renux redraws the whole
+# window on each frame (GSK_DEBUG=full-redraw), for more CPU. GSK_DEBUG= turns it off.
 {
   lib,
   stdenv,
@@ -122,6 +125,7 @@ stdenv.mkDerivation {
 
   preFixup = lib.optionalString stdenv.hostPlatform.isDarwin ''
     gappsWrapperArgs+=(--run 'export REX_RUNTIME_DIR="''${REX_RUNTIME_DIR:-$HOME/Library/Application Support/rex}"')
+    gappsWrapperArgs+=(--run 'export GSK_DEBUG="''${GSK_DEBUG-full-redraw}"')
   '';
 
   postInstall = lib.optionalString stdenv.hostPlatform.isDarwin ''

@@ -44,6 +44,15 @@ shim() { "$BIN/herdr-shim" "$@"; }
   [ "$(jq -r '.result.agents[0].agent_status' <<<"$output")" = "done" ]
 }
 
+# The record "watch" of zsh/pane-watch.zsh tells a watched command of a shell: no agent.
+@test "agent list does not give a shell whose command the user watches" {
+  printf '%s\n' '{"records":[{"id":"watch","state":"working","app":"make"}]}' \
+    >"$FAKE_DIR/rex/status-b1.json"
+  run shim agent list
+  [ "$status" -eq 0 ]
+  jq -e '[.result.agents[].pane_id] | index("b1") == null' <<<"$output"
+}
+
 @test "agent list in a tab with an agent reads only the blocks of that tab" {
   run shim agent list
   [ "$status" -eq 0 ]
