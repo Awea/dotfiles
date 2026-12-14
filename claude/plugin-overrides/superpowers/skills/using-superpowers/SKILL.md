@@ -54,9 +54,9 @@ When your human partner asks for a cheaper subagent-driven-development run, read
 - When the user approves a plan, run `~/.bin/self-compact "<focus>"` before you execute
   it. The focus gives the plan path, the spec path, the execution choice and the
   decisions of the user that the plan does not hold. Then end the turn with the line that
-  it prints: at the end of the turn, it types `/compact <focus>` in your pane, and after
-  the compact a line that tells you to continue. Outside Renux, it tells you to ask the
-  user for the `/compact`.
+  it prints: at the end of the turn, it types a short `/compact` line that keeps the
+  focus in your pane, and after the compact a line that tells you to continue. Outside
+  Renux, it tells you to ask the user for the `/compact`.
 - After native execution, the final whole-branch review of the `branch-review` skill
   replaces the Final Review of executing-plans. Start one `reviewer` on `base..HEAD` with
   the goal, the plan path, the Review Focus section of the plan and the `Ruling:` lines of

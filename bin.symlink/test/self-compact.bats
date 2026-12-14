@@ -14,6 +14,8 @@ setup() {
   DIR="$XDG_STATE_HOME/self-compact"
   REQ="$DIR/$CLAUDE_CODE_SESSION_ID.request"
   MARK="$DIR/$CLAUDE_CODE_SESSION_ID.continue"
+  COMPACT="/compact Keep in full the focus of the last ~/.bin/self-compact call."
+  CONTINUE="The compact ended. The end line 'I compact the context, then I continue.' is done: do not write it again and do not run self-compact again. Continue the work of the summary."
 }
 
 # hook MODE [SESSION]: run self-compact MODE with the hook JSON of SESSION on stdin.
@@ -55,7 +57,7 @@ sent_text() { tr '\0' '\n' <"$FAKE_DIR/rex/rex-send-${1:-1}.args" | tail -n 1; }
   run "$SC" "Plan docs/plan.md"
   [ "$status" -eq 0 ]
   [ ! -e "$REQ" ]
-  [[ "$output" == *"/compact Plan docs/plan.md"* ]]
+  [[ "$output" == *"type: $COMPACT"* ]]
 }
 
 @test "request with no focus exits 2" {
@@ -70,16 +72,25 @@ sent_text() { tr '\0' '\n' <"$FAKE_DIR/rex/rex-send-${1:-1}.args" | tail -n 1; }
   [ "$status" -eq 2 ]
 }
 
-@test "stop sends /compact with the focus and enter" {
+@test "stop sends the short /compact line and enter" {
   "$SC" "Plan docs/plan.md" >/dev/null
   hook stop
   [ "$status" -eq 0 ]
   wait_log 2
-  grep -qxF "rex send -b block:fake-1 -- /compact Plan docs/plan.md" "$FAKE_LOG"
+  [ "$(sed -n 1p "$FAKE_LOG")" = "rex send -b block:fake-1 -- $COMPACT" ]
   [ "$(sed -n 2p "$FAKE_LOG")" = "rex send-key -b block:fake-1 enter" ]
-  [ "$(sent_text)" = "/compact Plan docs/plan.md" ]
+  [ "$(sent_text)" = "$COMPACT" ]
   [ ! -e "$REQ" ]
   [ -e "$MARK" ]
+}
+
+# Claude Code takes a paste of more than about 820 chars as text, not as a command
+# (measure of 2026-12-14: 819 chars ran inline, 859 became [Pasted text #1]).
+@test "stop sends a short line for a long focus" {
+  "$SC" "$(printf 'Decision %d of the user: keep the old step. ' $(seq 1 60))" >/dev/null
+  hook stop
+  wait_log 2
+  [ "$(sent_text)" = "$COMPACT" ]
 }
 
 @test "stop with no request sends nothing" {
@@ -127,7 +138,7 @@ sent_text() { tr '\0' '\n' <"$FAKE_DIR/rex/rex-send-${1:-1}.args" | tail -n 1; }
   wait_log 2
   hook resume
   wait_log 4
-  [ "$(sent_text 2)" = "The compact after the plan approval ended. Continue the work of the summary." ]
+  [ "$(sent_text 2)" = "$CONTINUE" ]
 }
 
 @test "a second stop sends nothing" {
@@ -155,9 +166,40 @@ sent_text() { tr '\0' '\n' <"$FAKE_DIR/rex/rex-send-${1:-1}.args" | tail -n 1; }
   hook resume
   [ "$status" -eq 0 ]
   wait_log 2
-  [ "$(sent_text 2)" = "The compact after the plan approval ended. Continue the work of the summary." ]
+  [ "$(sent_text 2)" = "$CONTINUE" ]
+  [[ "$(sent_text 2)" == *"'I compact the context, then I continue.' is done"* ]]
   [ "$(sed -n 2p "$FAKE_LOG")" = "rex send-key -b block:fake-1 enter" ]
   [ ! -e "$MARK" ]
+}
+
+@test "a request after a resume types no second /compact" {
+  "$SC" "Plan docs/plan.md" >/dev/null
+  hook stop
+  wait_log 2
+  hook resume
+  wait_log 4
+  : >"$FAKE_LOG"
+  run "$SC" "Plan docs/plan.md"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Do not compact again"* ]]
+  [ ! -e "$REQ" ]
+  hook stop
+  sleep 0.3
+  [ ! -s "$FAKE_LOG" ]
+}
+
+@test "a request 30 minutes after a resume works" {
+  "$SC" "Plan docs/plan.md" >/dev/null
+  hook stop
+  wait_log 2
+  hook resume
+  wait_log 4
+  touch -t 202001010000 "$DIR/$CLAUDE_CODE_SESSION_ID.done"
+  run "$SC" "Plan docs/plan.md"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"End your turn now"* ]]
+  [ -e "$REQ" ]
+  [ ! -e "$DIR/$CLAUDE_CODE_SESSION_ID.done" ]
 }
 
 @test "resume with no mark sends nothing" {

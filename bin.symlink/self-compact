@@ -13,17 +13,21 @@
 # (folder 0700). Outside Renux (REX_BLOCK not set) it keeps nothing and tells the agent to
 # ask the user for /compact.
 # stop: when the session of the hook input has a request of less than 30 minutes, the
-# request becomes a continue mark, and a detached job types "/compact FOCUS" and Enter in
-# REX_BLOCK. So a second Stop of the same turn (a Stop hook that blocks the stop) types
-# nothing. An older request goes away: an Esc interrupt fires no Stop.
+# request becomes a continue mark, and a detached job types the fixed short /compact line
+# and Enter in REX_BLOCK. So a second Stop of the same turn (a Stop hook that blocks the
+# stop) types nothing. An older request goes away: an Esc interrupt fires no Stop.
+# The /compact line points to the FOCUS in the self-compact call of the transcript: Claude
+# Code takes a paste of more than about 820 chars as text, and sends it as a prompt.
 # resume: when the session has a continue mark of less than 10 minutes from the Stop, a
 # detached job types a fixed line and Enter in REX_BLOCK: a /compact ends with no turn of
-# the agent.
+# the agent. The line says that the end line is done: the summary keeps it as a pending
+# step. A done mark then refuses a new request of the session for 30 minutes.
 # The hooks always exit 0 and print nothing: the stdout of SessionStart goes into the
 # context of the model.
 #
 # The hooks trust the request file: a process of the user can write one for a session.
-# Then that pane gets one /compact with its text as the focus, and the fixed line.
+# Then that pane gets the fixed /compact line and the continue line. The text of the
+# file is never typed.
 #
 # Runs on Linux and macOS (bash 3.2). REX_BIN is the rex command (default rex).
 # SELF_COMPACT_DELAY is the wait in seconds before the job types (default 1): the input of
@@ -31,9 +35,11 @@
 
 set -u
 
+compact_line="/compact Keep in full the focus of the last ~/.bin/self-compact call."
+
 rex=("${REX_BIN:-rex}")
 dir="${XDG_STATE_HOME:-$HOME/.local/state}/self-compact"
-continue_line="The compact after the plan approval ended. Continue the work of the summary."
+continue_line="The compact ended. The end line 'I compact the context, then I continue.' is done: do not write it again and do not run self-compact again. Continue the work of the summary."
 
 # session_of_hook: the session ID of the hook input, or nothing for a bad ID.
 session_of_hook() {
@@ -62,10 +68,9 @@ case "${1:-}" in
       exit 0
     fi
     # mv is the lock: of two Stop hooks at the same time, one only moves the request.
-    focus=$(cat "$request" 2>/dev/null) || exit 0
     mv "$request" "$dir/$session.continue" 2>/dev/null || exit 0
     touch "$dir/$session.continue"
-    type_line "/compact $focus"
+    type_line "$compact_line"
     exit 0
     ;;
   resume)
@@ -77,6 +82,7 @@ case "${1:-}" in
     fresh=$(find "$mark" -mmin -10 2>/dev/null)
     rm -f "$mark"
     [ -n "$fresh" ] || exit 0
+    touch "$dir/$session.done"
     type_line "$continue_line"
     exit 0
     ;;
@@ -89,9 +95,14 @@ if [ -z "$focus" ] || ! [[ "$session" =~ ^[A-Za-z0-9-]+$ ]]; then
   exit 2
 fi
 if [ -z "${REX_BLOCK:-}" ]; then
-  printf 'self-compact: not in Renux. Ask the user to type: /compact %s\n' "$focus"
+  printf 'self-compact: not in Renux. Ask the user to type: %s\n' "$compact_line"
   exit 0
 fi
+if [ -n "$(find "$dir/$session.done" -mmin -30 2>/dev/null)" ]; then
+  printf 'self-compact: this session compacted less than 30 minutes ago. Do not compact again: continue the work.\n'
+  exit 0
+fi
+rm -f "$dir/$session.done"
 mkdir -p "$dir" && chmod 700 "$dir" || exit 1
 printf '%s\n' "$focus" >"$dir/$session.request" || exit 1
 printf 'self-compact: the compact starts at the end of this turn. End your turn now with one line: I compact the context, then I continue.\n'
