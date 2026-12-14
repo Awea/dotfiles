@@ -169,8 +169,9 @@ rex_blocks() {
 @test "guard lets a worker type into its job tab and close it" {
   rex_blocks
   for c in "rex send -b $J 'y'" "rex block send -b $J 'y'" "rex block close $J" "rex send --block=$J y" \
-    "rex send -vb$J y" "rex send -b $W 'y'" 'rex send -b "$REX_BLOCK" y' "printf 'y\\n' | rex block send -b $J" \
-    "rex split -b $J --split=below --focus=false -- htop" 'rex split -b "$REX_BLOCK" --split=below -- htop' \
+    "rex send -vb$J y" "rex send -b $W 'y'" 'rex send -b "$REX_BLOCK" y' "rex send -b $J \$'make test\\n'" \
+    "rex send -b $J -- '-x y'" "rex send -b $J \"a\\\"b\" 'cost \$5' \$'it\\'s' \"cost \$\"" \
+    "~/.bin/self-compact 'plan docs/p.md: rex send of a key'" "rex split -b $J --split=below --focus=false -- htop" 'rex split -b "$REX_BLOCK" --split=below -- htop' \
     "rex split -s rs2 -b $J --label x --cwd /tmp -- make test"; do
     guard "$c"
     [ "$status" -eq 0 ] || { echo "blocked: $c: $output"; return 1; }
@@ -180,7 +181,7 @@ rex_blocks() {
 
 @test "guard refuses a worker typing into the orchestrator or the pane" {
   rex_blocks
-  for c in "rex send -b $O 'x'" "rex send -b $P 'x'" "rex block send -b $O" "rex send --block $P x" \
+  for c in "rex send -b $O 'x'" "rex send -b $P 'x'" "rex block send -b $O x" "rex send --block $P x" \
     "rex send -b $J -b $O x"; do
     guard "$c"
     blocked 'change the orchestrator window' || { echo "not blocked: $c: $output"; return 1; }
@@ -301,6 +302,59 @@ rex_blocks() {
   blocked 'change the Renux window (rex send-key)'
   guard 'rex block send-key -b b2 enter'
   blocked 'change the Renux window (rex block send-key)'
+}
+
+# Each line of the heredocs is a command, with @J for the job tab of the worker.
+@test "guard refuses a rex send that types a key, as rex send-key" {
+  rex_blocks
+  while IFS= read -r c; do
+    guard "${c//@J/$J}"
+    blocked 'type a key with rex send (a key code or an Enter alone)' || { echo "not blocked: $c: $output"; return 1; }
+  done <<'EOF'
+rex send -b @J $'\e[B'
+rex send -b @J $'\r'
+rex block send -b @J $'\x1b'
+rex send -b @J -- $'y\r'
+rex send -b @J $'\n'
+rex send -b "$REX_BLOCK" $'\e'
+rex send -b @J $'\u001b[A'
+rex send -b @J "x"$'\cM'
+rex send -b @J $'\033'
+rex send -b @J $'\t'
+rex send -b @J ' '
+EOF
+  guard "rex send -b $J '"$'\e'"[B'"
+  blocked 'type a key with rex send (a key code or an Enter alone)'
+  guard "rex send -b $J '"$'\n'"'"
+  blocked 'type a key with rex send (a key code or an Enter alone)'
+  for c in "rex send -b $J \"\\"$'\e'"[B\"" "rex send -b $J \\"$'\r' "rex send -b $J \"\\"$'\r'"\"" \
+    "rex send -b $J "$'\xc2\x9b'"A"; do
+    guard "$c"
+    blocked 'type a key with rex send (a key code or an Enter alone)' || { echo "not blocked: $c: $output"; return 1; }
+  done
+}
+
+@test "guard refuses a rex send of a text that it cannot read" {
+  rex_blocks
+  while IFS= read -r c; do
+    guard "${c//@J/$J}"
+    blocked 'type a text that it cannot read with rex send (stdin, a variable, a glob or a $( ))' ||
+      { echo "not blocked: $c: $output"; return 1; }
+  done <<'EOF'
+printf 'y\n' | rex block send -b @J
+printf '\e[B' | rex send -b @J
+rex send -b @J <<<$'\r'
+rex send -b @J "$(printf '\r')"
+k=$'\r'; rex send -b @J "$k"
+rex send -b @J `printf x`
+rex send -b @J -- "a${k}"
+printf '\r' | xargs -I{} rex send -b @J {}
+printf '\r' | rex send -b @J ''
+rex send -b @J ?[B
+rex send -b @J [^a-z][[]B
+rex send -b @J *
+rex send -b @J 'make 'te?t
+EOF
 }
 
 @test "guard allows grep rex file" {

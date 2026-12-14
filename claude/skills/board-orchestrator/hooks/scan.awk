@@ -419,7 +419,7 @@ function check_words(seg,   n, j, k, w, p, xa) {
     w = ""
     for (k = j + 1; k <= n; k++) w = w (k > j + 1 ? " " : "") seg[k]
     scan_text(w)
-  } else if (p == "rex") rex_check(seg, j)
+  } else if (p == "rex") rex_check(seg, j, xa)
   else if (p == "dispatch.sh") disp_check(seg, j, xa)
   else if (p == "board-scan.sh") bscan_check(seg, j, xa)
   else if (seg[j] ~ /board-orch/ && seg[j] ~ /[*?[{]/) {
@@ -839,7 +839,7 @@ function shell_at(seg, k,   i, w) {
 # inlist(w, list): 1 when the word w is one of the words of the list " a b c ".
 function inlist(w, list) { return w != "" && w !~ / / && index(list, " " w " ") > 0 }
 
-# rex_check(seg, j): block a rex call (the word j) that changes the Renux window. A read
+# rex_check(seg, j, xa): block a rex call (the word j) that changes the Renux window. A read
 # (ls, wait, capture, help, an ls or an inspect, a read of the API, the list or the check
 # of hosts, home with no command, sessions with no argument) and a call that only prints
 # the help stay free. rex has no sessions command: rex sessions prints an error. rex cp
@@ -857,7 +857,7 @@ function inlist(w, list) { return w != "" && w !~ / / && index(list, " " w " ") 
 # options of the whole call and the arguments of the command. For it, a short option or a
 # group of them (-vs) takes the next word when its last letter is not v or h. A --help or
 # a -h that is not the value of an option prints the help. pflag stops at --.
-function rex_check(seg, j,   n, i, w, want, nc, cmd, at1, isc, help, na, args, sub1, a3, a4) {
+function rex_check(seg, j, xa,   n, i, w, want, nc, cmd, at1, isc, help, na, args, sub1, a3, a4) {
   n = seg["n"]
   # rex has no --version option: rex --version prints an error and changes nothing.
   if (n == j + 1 && seg[n] == "--version") return
@@ -916,14 +916,14 @@ function rex_check(seg, j,   n, i, w, want, nc, cmd, at1, isc, help, na, args, s
     if (inlist(a3, " show status ")) return
     sub1 = "skill " a3
   }
-  if (sub1 == "send") { emit_blocks(seg, j, isc, "type"); return }
+  if (sub1 == "send") { emit_blocks(seg, j, isc, "type"); send_text(seg, j, isc, xa); return }
   if (sub1 == "split") { emit_blocks(seg, j, isc, "place"); split_cmd(seg, at1 + 1); return }
   if (sub1 == "run") {
     # A job tab has no option before run: the scan of its options starts after run.
     if (at1 == j + 1 && job_tab(seg, j + 2)) return
   } else if (sub1 == "block") {
     # rex has no block info and no block get: they print the help of rex block.
-    if (a3 == "send") { emit_blocks(seg, j, isc, "type"); return }
+    if (a3 == "send") { emit_blocks(seg, j, isc, "type"); send_text(seg, j, isc, xa); return }
     if (a3 == "close") {
       if (na == 0) print "check close -"
       for (i = 1; i <= na; i++) print "check close " clean(lit_or(args[i]))
@@ -1020,6 +1020,71 @@ function emit_blocks(seg, j, isc, kind,   n, i, w, v, found, rest) {
     print "check " kind " " (v == "" ? "-" : clean(lit_or(v)))
   }
   if (!found) print "check " kind " -"
+}
+
+# send_text(seg, j, isc, xa): block a rex send that types a key, as rex send-key: a key or
+# an answer to a prompt is for the user. The text is a line only when each word of it is a
+# text that the scan can read, with no key code. xa: 1 after xargs.
+function send_text(seg, j, isc, xa,   n, i, w, t, dd) {
+  n = seg["n"]; t = 0; dd = 0
+  # After xargs, the text comes from the input.
+  if (xa) send_unread()
+  for (i = j + 1; i <= n; i++) {
+    if (isc[i]) continue
+    w = seg[i]
+    if (!dd && w == "--") dd = 1
+    else if (!dd && (value_opt(w) || w ~ /^-[vh]*[bswcSC]$/)) i = next_arg(i, n, isc)
+    else if (dd || w !~ /^-./) { if (send_word(gtext(seg["s", i], seg["e", i]), w)) t = 1 }
+  }
+  if (!t) send_unread()
+}
+
+# send_word(r, w): block the word r of a rex send text, before quote removal (w after it),
+# when it has a key code, an expansion or a glob (a file name can hold a key code), or when
+# it is only newlines, tabs and spaces (an Enter or a key). A key code is a control char
+# other than a tab and a newline (also a C1 char in UTF-8), or its escape in $'..'.
+# Return 1 when the text has a char: rex can read an empty text from stdin.
+function send_word(r, w,   ctrl, c1, k, c, q, nx, txt, sp) {
+  if (r == "") r = w
+  for (k = 1; k < 32; k++) if (k != 9 && k != 10) ctrl = ctrl sprintf("%c", k)
+  ctrl = ctrl sprintf("%c", 127)
+  for (k = 128; k < 160; k++) c1 = c1 sprintf("%c", k)
+  q = ""; txt = 0; sp = 0
+  for (k = 1; k <= length(r); k++) {
+    c = substr(r, k, 1); nx = substr(r, k + 1, 1)
+    if (index(ctrl, c) || (c == sprintf("%c", 194) && nx != "" && index(c1, nx))) send_key()
+    if (q == "'" && c == "'") q = ""
+    else if (q == "$" && c == "'") q = ""
+    else if (q == "$" && c == "\\") {
+      if (index(ctrl, nx)) send_key()
+      k++
+      if (nx == "n" || nx == "t") sp = 1
+      else if (index("\\'\"?", nx)) txt = 1
+      else send_key()
+    } else if (q != "'" && q != "$" && (c == "`" || (c == "$" && nx ~ /[A-Za-z0-9_{(@*#?$!"-]/ && !(q == "\"" && nx == "\"")))) send_unread()
+    else if (q == "" && c == "$" && nx == "'") { q = "$"; k++ }
+    else if (q == "" && c == "'") q = "'"
+    else if (q != "'" && q != "$" && c == "\"") q = q == "\"" ? "" : "\""
+    else if (q != "'" && q != "$" && c == "\\") {
+      if (index(ctrl, nx)) send_key()
+      k++
+      if (nx != "\n") txt = 1
+    } else if (q == "" && index("*?[", c)) send_unread()
+    else if (c == " " || c == "\t" || c == "\n") sp = 1
+    else txt = 1
+  }
+  if (sp && !txt) send_key()
+  return txt
+}
+
+function send_key() {
+  HINT = "rex send types a line of text into a tab that you made. To answer a prompt, ask the user."
+  blk("type a key with rex send (a key code or an Enter alone)")
+}
+
+function send_unread() {
+  HINT = "Give the text as a literal word: rex send -b BLOCK 'make test'."
+  blk("type a text that it cannot read with rex send (stdin, a variable, a glob or a $( ))")
 }
 
 # next_arg(i, n, isc): the index of the value of the option at i: the next word that is
